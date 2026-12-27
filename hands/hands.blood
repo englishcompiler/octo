@@ -193,6 +193,10 @@ pub fn run(goal: str) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.
         return "ran: every test\n${octo.body.Grip.tests("").text}"
     }
     if cmd == "test_file" { return "ran: $path\n${octo.body.Grip.tests(path).text}" }
-    if cmd == "shell" && !line.trim().is_empty() { return ran(line.trim()) }
+    if cmd == "shell" && !line.trim().is_empty() {
+        // The brain sees the command its words became, and is told the quicker way.
+        let got = ran(line.trim())
+        return if got.starts_with("ran: ") { "$got\n(a hand wrote that command from your words. Sending the exact command yourself is faster.)" } else { got }
+    }
     "the hand gave no valid command: ${octo.reflex.one_line(text, 160)}"
 }

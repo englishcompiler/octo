@@ -72,3 +72,14 @@ test "a conversation can be saved and picked up again" {
     // Text that is not a saved conversation is not one.
     assert Mind.load("") is .None && Mind.load("hello") is .None && Mind.load("{\"role\":\"user\",\"content\":\"x\"}\n{\"role\":\"user\",\"content\":\"y\"}") is .None
 }
+
+test "the tentacles' tools are offered only to a brain that was told about them" {
+    let plain = Mind.new(system_prompt(60, 0, true, false, ""), "fix it")
+    assert !plain.request().contains("tentacle_act")
+    let wide = Mind.new(system_prompt(60, 0, true, true, ""), "open the notes app")
+    let req = wide.request()
+    assert req.contains("\"name\":\"tentacle_see\"") && req.contains("\"name\":\"tentacle_act\"") && req.contains("\"name\":\"hand_run\"")
+    // The request is still one valid JSON object with seven or eight tools.
+    let tools = std.json.Cursor.new(req).field("tools")?
+    assert tools.index(7)?.field("function")?.field("name")?.as_str()? == "tentacle_act"
+}

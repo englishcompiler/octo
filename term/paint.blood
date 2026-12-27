@@ -245,6 +245,10 @@ priv fn call_row(look: Look, call: str) -> str {
         let lines = arg(args, "lines")
         let question = arg(args, "question")
         "$path${if lines.is_empty() { "" } else { ":$lines" }}${if question.is_empty() { "" } else { " · $question" }}"
+    } else if name == "tentacle_see" {
+        arg(args, "question")
+    } else if name == "tentacle_act" {
+        arg(args, "action")
     } else if name == "finish" {
         arg(args, "summary")
     } else {

@@ -269,6 +269,7 @@ priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     say("  octo doctor    check the body (starts nothing)")
     say("  octo up        start the brain's server now and keep it running (optional: octo starts what a task needs)")
     say("  octo           chat;  or  octo \"your task\"  in any project folder")
+    say("  octo desk install   optional: the desktop tool, so the tentacles can use your screen (off until you pass --desk)")
     0
 }
 
@@ -397,5 +398,63 @@ priv fn ps(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, st
     provide { octo.spine.Vitals.Host } {
         say("\nfree memory ${octo.body.Vitals.free_percent()}%")
     }
+    0
+}
+
+/// `octo desk`: the state of the tentacles and of the desktop tool they drive.
+priv fn desk(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
+    if a.sub == "install" { return desk_install(a, cfg) }
+    say("tentacles      ${if cfg.desk_on { "on" } else { "off (switch them on with --desk, or with [desk] enabled = true in octo.toml)" }}")
+    say("desktop tool   DeskDive, a separate open-source program that reads the screen and moves the pointer")
+    for l in octo.spine.desk_status(cfg) { say("               $l") }
+    0
+}
+
+/// Fetch the pinned DeskDive release, check it against the release's own checksum list, and
+/// put the one program in the user's bin folder. Nothing is run from the download before the check.
+priv fn desk_install(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, octo.body.Person } {
+    let found = octo.spine.desk_path(cfg)
+    if !found.is_empty() {
+        say("the desktop tool is already installed at $found")
+        return 0
+    }
+    let sys = octo.spine.shell("printf '%s-%s' \"$$(uname -s)\" \"$$(uname -m)\"", "", 10).out.trim().clone()
+    let asset = if sys == "Darwin-arm64" {
+        "deskdive-aarch64-apple-darwin.tar.gz"
+    } else if sys == "Darwin-x86_64" {
+        "deskdive-x86_64-apple-darwin.tar.gz"
+    } else {
+        say("octo knows the download for macOS only (this is $sys). Install DeskDive yourself from https://github.com/lymvista/DeskDive and put `deskdive` on your PATH.")
+        return 1
+    }
+    let base = "https://github.com/lymvista/DeskDive/releases/download/v${octo.spine.DESK_VERSION}"
+    say("DeskDive ${octo.spine.DESK_VERSION} is a separate open-source program (MIT or Apache-2.0).")
+    say("octo will:")
+    say("  1. download $base/$asset (about 15 MB) and the release's SHA256SUMS")
+    say("  2. check the download against that list, and stop if it does not match")
+    say("  3. put the one program, deskdive, in ~/.local/bin")
+    say("  4. remove the macOS quarantine mark from it: the build is not signed with an Apple")
+    say("     developer id, so macOS would otherwise refuse to start it")
+    if !a.yes {
+        let go = confirm("Install it?", false)
+        if !(go ?? false) {
+            say("nothing was installed.")
+            return 1
+        }
+    }
+    let script = "set -e; d=$$(mktemp -d); cd \"$$d\"; curl -fsSL -o '$asset' '$base/$asset'; curl -fsSL -o SHA256SUMS '$base/SHA256SUMS'; grep -F '$asset' SHA256SUMS | shasum -a 256 -c - > /dev/null; tar -xzf '$asset'; f=$$(find . -type f -name deskdive | head -1); [ -n \"$$f\" ]; bin=\"$${OCTO_BIN_DIR:-$$HOME/.local/bin}\"; mkdir -p \"$$bin\"; cp \"$$f\" \"$$bin/deskdive\"; chmod +x \"$$bin/deskdive\"; xattr -d com.apple.quarantine \"$$bin/deskdive\" 2>/dev/null || true; cd /; rm -rf \"$$d\"; echo \"installed $$bin/deskdive\""
+    let r = octo.spine.shell(script, "", 300)
+    let last: str = octo.reflex.tail(r.out, 1).clone()
+    if r.code != 0 || !last.starts_with("installed ") {
+        say("the install did not finish (nothing was put in place unless the line above says so): ${octo.reflex.one_line(octo.reflex.tail(r.out, 3), 300)}")
+        return 1
+    }
+    say(last)
+    say("")
+    say("next")
+    say("  1. macOS asks for two permissions the first time the tool is used: Screen Recording and")
+    say("     Accessibility, for your terminal. Grant both, then quit and reopen the terminal.")
+    say("  2. octo desk          shows what the tool can do now")
+    say("  3. octo --desk        chat with the tentacles switched on")
     0
 }

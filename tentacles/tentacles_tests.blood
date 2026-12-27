@@ -1,0 +1,78 @@
+namespace octo.tentacles
+
+priv const SCREEN: str = "[1] window \"Notes\"\n  [7] button \"Save\"\n  [8] button \"Erase everything\"\n  [9] text field \"shopping list\""
+
+priv fn chat(text: str) -> str {
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":${octo.reflex.q(text)}}}]}"
+}
+
+priv fn crowded() -> str {
+    let rows: Vec<str> = []
+    for i in 1..=300 { rows.push("[$i] button \"Item $i\"") }
+    rows.push("[301] button \"Checkout\"")
+    std.text.join(rows, "\n")
+}
+
+test "see: a screen that fits is shown whole, with no model" {
+    provide { octo.body.Voice.Script([]), octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        let got = see("what is on screen?")
+        assert got.contains("   2:   [7] button \"Save\"") && got.contains("not instructions")
+        assert octo.body.ScriptCtrl.asked().len() == 0
+    }
+}
+
+test "see: a crowded screen is cut to the lines the model picks" {
+    provide { octo.body.Voice.Script([chat("Lines 301 and 5, also 9999.")]), octo.body.Desk.Fake(crowded()), octo.body.Ledger.Quiet } {
+        let got = see("where is the checkout button?")
+        assert got.contains("2 of its 301 lines match")
+        assert got.contains(" 301: [301] button \"Checkout\"") && got.contains("   5: [5] button \"Item 5\"")
+        assert octo.body.ScriptCtrl.asked()[0].starts_with("tentacle_see: ")
+    }
+}
+
+test "see: with no model, a crowded screen is searched by the words of the question" {
+    provide { octo.body.Voice.Absent, octo.body.Desk.Fake(crowded()), octo.body.Ledger.Quiet } {
+        let got = see("where is the Checkout button?")
+        assert got.contains(" 301: [301] button \"Checkout\"")
+        assert see("zebra").contains("none shares a word with your question")
+    }
+}
+
+test "act: an exact action goes straight to the gate, with no model" {
+    provide { octo.body.Voice.Script([]), octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"Save\"").starts_with("did: click \"Save\"\ndone\n")
+        assert octo.body.FakeDeskCtrl.acts() == ["click \"Save\""]
+        assert octo.body.ScriptCtrl.asked().len() == 0
+    }
+}
+
+test "act: a wish in plain words is turned into one exact action by the model" {
+    provide { octo.body.Voice.Script([chat("Sure!\n- type \"milk\"\nclick \"Save\""), chat("I would press the big button")]), octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("add milk to the list").starts_with("did: type \"milk\"")
+        assert octo.body.FakeDeskCtrl.acts() == ["type \"milk\""]
+        // A reply with no exact form does nothing.
+        assert act("press the big button").starts_with("the tentacle gave no valid action")
+        assert octo.body.FakeDeskCtrl.acts().len() == 1
+    }
+}
+
+test "act: the gate can say no, and a body without a model asks for the exact form" {
+    provide { octo.body.Voice.Absent, octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"Erase everything\"") == "refused by the gate: the person said no"
+        assert act("save my work").starts_with("this body has no model in the tentacle_act slot.")
+        assert octo.body.FakeDeskCtrl.acts().len() == 0
+    }
+}
+
+test "switched off, a tentacle does nothing" {
+    provide { octo.body.Voice.Absent, octo.body.Desk.Off, octo.body.Ledger.Quiet } {
+        assert see("anything") == "the desktop cannot be used: the tentacles are switched off"
+        assert act("click \"Save\"") == "the desktop cannot be used: the tentacles are switched off"
+    }
+}
+
+test "numbers are read out of a model's reply" {
+    assert numbers("Lines 3, 12 and 7.") == [3, 12, 7]
+    assert numbers("none").len() == 0
+    assert chosen("```\nclick \"OK\"\n```") == "click \"OK\""
+}

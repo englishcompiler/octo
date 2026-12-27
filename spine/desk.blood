@@ -1,0 +1,208 @@
+/// The real desktop, reached through DeskDive: a separate open-source program that reads the
+/// screen and moves the pointer. octo starts it for one look or one action at a time and speaks
+/// to it over its standard tool protocol (JSON lines on a pipe).
+///
+/// This file is the tentacles' gate. The rules it keeps, whatever a model says:
+///   - nothing happens unless the person switched the tentacles on
+///   - read-only mode never acts
+///   - every action is shown to the person and needs a yes (only `ask = false` together with
+///     auto mode skips the question)
+///   - only the few exact action forms exist: nothing else can be passed through
+/// DeskDive keeps its own rules on top: risky steps wait for a Confirm on its overlay.
+namespace octo.spine
+
+/// The DeskDive release `octo desk install` fetches. Pinned: a newer one may speak differently.
+pub const DESK_VERSION: str = "0.5.2"
+
+/// The reply to request `id`: reads lines until one carries that id, or the time is up.
+/// Each line is read as JSON, so the tool's spacing does not matter and id 1 is not taken for id 10.
+priv fn wire_reply(mut c: std.sys.IoChild, mut pending: str, id: u64, wait_ms: u64) -> str needs { std.sys.Clock } {
+    let t0 = std.sys.Clock.now()
+    loop {
+        let nl: Option<u64> = try pending.find("\n")
+        if nl is .Some(at) {
+            let line: str = pending[0..at].clone()
+            let rest: str = pending[at + 1..].clone()
+            pending = rest
+            let got: Option<u64> = try std.json.Cursor.new(line).u64_or("id", 0)
+            if (got ?? 0) == id { break line }
+            continue
+        }
+        if (std.sys.Clock.now() - t0) / 1_000_000 > wait_ms { break "" }
+        let chunk = std.bytes.Bytes.new()
+        let got: Option<u64> = try c.read_stdout_within(mut chunk, 200_000_000)
+        if (got ?? 0) > 0 { pending.push(std.text.from_utf8_lossy(chunk.view_of())) }
+    }
+}
+
+priv fn wire_send(mut c: std.sys.IoChild, line: str) {
+    let _ = try c.write_all(std.bytes.of_str("$line\n").view_of())
+}
+
+/// Call one tool and wait for its reply. Empty when none came in time.
+priv fn wire_call(mut c: std.sys.IoChild, mut pending: str, id: u64, tool: str, args: str, wait_ms: u64) -> str needs { std.sys.Clock } {
+    wire_send(mut c, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}")
+    wire_reply(mut c, mut pending, id, wait_ms)
+}
+
+/// Close the pipe and let the tool leave; one that does not is stopped.
+priv fn wire_shut(move c: std.sys.IoChild) needs { std.sys.Process } {
+    let child = c
+    child.close_stdin()
+    let left: Option<Option<std.sys.Exit>> = try child.wait_within(3_000_000_000)
+    if left is .Some(.Some(_)) {
+        let _ = try child.close()
+    } else {
+        child.abort()
+    }
+}
+
+/// Start the tool's server and shake hands. `hud` shows its overlay, which a Confirm needs.
+priv fn wire_open(program: str, hud: bool) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command(program)
+    cmd.args.push("mcp")
+    if !hud { cmd.args.push("--headless") }
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = match try std.sys.spawn_io(cmd, opts) {
+        .Ok(c) => c,
+        .Err(_) => return .None,
+    }
+    let pending = ""
+    wire_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"octo\",\"version\":\"0\"}}}")
+    let hello = wire_reply(mut child, mut pending, 1, 8000)
+    if hello.is_empty() {
+        wire_shut(move child)
+        return .None
+    }
+    wire_send(mut child, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+    .Some(child)
+}
+
+/// Where the desktop tool is: on the PATH, or in ~/.local/bin. Empty when it is not installed.
+pub fn desk_path(cfg: Config) -> str needs { std.sys.Process } {
+    let name = cfg.desk_cmd.clone()
+    for i in 0..name.len() {
+        let b: u8 = name.byte(i)
+        if !(octo.reflex.is_ident_byte(b) || b == '.' || b == '/' || b == '-') { return "" }
+    }
+    if name.is_empty() { return "" }
+    shell("command -v '$name' 2>/dev/null || { [ -x \"$$HOME/.local/bin/$name\" ] && echo \"$$HOME/.local/bin/$name\"; }", "", 10).out.trim().clone()
+}
+
+priv fn desk_ready(cfg: Config) -> str needs { std.sys.Process } {
+    if !cfg.desk_on { return "the tentacles are switched off. The person can switch them on with --desk, or with [desk] enabled = true in octo.toml" }
+    if desk_path(cfg).is_empty() { return "the desktop tool (${cfg.desk_cmd}) is not installed. The person can install it with: octo desk install" }
+    ""
+}
+
+priv fn desk_look(cfg: Config) -> str needs { std.sys.Process, std.sys.Clock } fails { octo.body.Refused } {
+    let why = desk_ready(cfg)
+    if !why.is_empty() { fail octo.body.Refused { why } }
+    let child = match wire_open(desk_path(cfg), false) {
+        .Some(c) => c,
+        .None => fail octo.body.Refused { why: "the desktop tool did not start" },
+    }
+    let pending = ""
+    let got = wire_call(mut child, mut pending, 2, "desktop_observe", "{\"include_image\":false}", 20000)
+    wire_shut(move child)
+    if got.is_empty() { fail octo.body.Refused { why: "the desktop tool did not answer" } }
+    let err = octo.reflex.tool_error(got)
+    if !err.is_empty() { fail octo.body.Refused { why: "the desktop tool could not read the screen: ${octo.reflex.one_line(err, 300)}. `octo desk` shows what it still needs" } }
+    let lines = octo.reflex.screen_lines(octo.reflex.tool_text(got) ?? "", 1500)
+    if lines.len() == 0 { fail octo.body.Refused { why: "the desktop tool returned no text for the screen" } }
+    std.text.join(lines, "\n")
+}
+
+priv fn desk_act(cfg: Config, words: str) -> str needs { std.sys.Process, std.sys.Clock, octo.body.Person } fails { octo.body.Refused } {
+    let why = desk_ready(cfg)
+    if !why.is_empty() { fail octo.body.Refused { why } }
+    if cfg.mode == "read-only" { fail octo.body.Refused { why: "read-only mode: nothing on the desktop may be changed" } }
+    let action = octo.reflex.action_of(words)
+    if action.is_empty() { fail octo.body.Refused { why: "that is not one of the exact action forms" } }
+    if cfg.mode != "auto" || cfg.desk_ask {
+        octo.body.Person.tell("A tentacle wants to act on your desktop:\n  ${words.trim()}")
+        let said = octo.body.Person.ask("Allow this action? [y/N]")
+        let yes = match said {
+            .Some(t) => {
+                let v = std.text.lower(t.trim())
+                v == "y" || v == "yes"
+            },
+            .None => false,
+        }
+        if !yes { fail octo.body.Refused { why: "the person did not allow it" } }
+    }
+    let child = match wire_open(desk_path(cfg), true) {
+        .Some(c) => c,
+        .None => fail octo.body.Refused { why: "the desktop tool did not start" },
+    }
+    let pending = ""
+    // The tool acts on the latest screen it delivered, so it is shown the screen first.
+    let _ = wire_call(mut child, mut pending, 2, "desktop_observe", "{\"include_image\":false}", 20000)
+    let rid = std.sys.Clock.now() / 1_000_000
+    let got = wire_call(mut child, mut pending, 3, "desktop_act", "{\"request_id\":\"$rid\",\"action\":$action}", 30000)
+    let err: str = octo.reflex.tool_error(got)
+    let text: str = octo.reflex.tool_text(got) ?? ""
+    // A step that waits for the person's Confirm on the tool's own overlay settles later.
+    let tries: u64 = 0
+    while err.is_empty() && (text.contains("\"reviewing\"") || text.contains("\"pending\"")) && tries < 6 {
+        if tries == 0 { octo.body.Person.tell("DeskDive is waiting for your Confirm on its overlay.") }
+        let more = wire_call(mut child, mut pending, 10 + tries, "session_status", "{\"get_result\":\"$rid\",\"wait_ms\":10000}", 15000)
+        let settled: Option<str> = octo.reflex.tool_text(more)
+        if settled is .Some(t) { text = t }
+        tries += 1
+    }
+    wire_shut(move child)
+    if got.is_empty() { fail octo.body.Refused { why: "the desktop tool did not answer" } }
+    if !err.is_empty() { fail octo.body.Refused { why: "the desktop tool refused: ${octo.reflex.one_line(err, 300)}" } }
+    "the desktop tool says: ${octo.reflex.one_line(text, 500)}"
+}
+
+/// What the desktop tool can do right now, for `octo desk` and `octo doctor`: one line each.
+pub fn desk_status(cfg: Config) -> Vec<str> needs { std.sys.Process, std.sys.Clock } {
+    let out: Vec<str> = []
+    let path = desk_path(cfg)
+    if path.is_empty() {
+        out.push("not installed (${cfg.desk_cmd} is not on the PATH or in ~/.local/bin). Install it with: octo desk install")
+        return out
+    }
+    out.push("installed at $path (${shell("'$path' --version 2>/dev/null | head -1", "", 10).out.trim()})")
+    let child = match wire_open(path, false) {
+        .Some(c) => c,
+        .None => {
+            out.push("its tool server did not start")
+            return out
+        },
+    }
+    let pending = ""
+    let got = wire_call(mut child, mut pending, 2, "session_status", "{}", 10000)
+    wire_shut(move child)
+    let text: str = octo.reflex.tool_text(got) ?? ""
+    let can: Vec<str> = []
+    let cannot: Vec<str> = []
+    for op in ["observe", "semantic_only", "act"] {
+        let on: Option<bool> = try desk_op(text, op)
+        let label = if op == "observe" { "capture the screen" } else if op == "semantic_only" { "read the screen as text" } else { "click and type" }
+        if on ?? false { can.push(label) } else { cannot.push(label) }
+    }
+    if text.is_empty() {
+        out.push("its tool server gave no status")
+        return out
+    }
+    if can.len() > 0 { out.push("it can: ${std.text.join(can, ", ")}") }
+    if cannot.len() > 0 {
+        out.push("it cannot yet: ${std.text.join(cannot, ", ")}")
+        out.push("on macOS, allow your terminal under System Settings > Privacy & Security > Screen Recording and > Accessibility, then quit and reopen the terminal")
+    }
+    out
+}
+
+priv fn desk_op(status: str, op: str) -> bool fails { std.json.Bad } {
+    std.json.Cursor.new(status).field("host_capabilities")?.field("operations")?.field(op)?.as_bool()?
+}
+
+/// The tentacles' gate.
+pub layer Desk.Live(cfg: Config): octo.body.Desk needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
+    fn ready() -> str { desk_ready(cfg) }
+    fn look() -> str fails { octo.body.Refused } { desk_look(cfg)? }
+    fn act(action: str) -> str fails { octo.body.Refused } { desk_act(cfg, action)? }
+}

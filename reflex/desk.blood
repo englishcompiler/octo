@@ -1,0 +1,211 @@
+/// The desktop's reflexes: the few exact forms an action may take, and the screen as plain lines.
+/// Nothing here touches a screen: these are the rules, kept pure so they can be tested.
+namespace octo.reflex
+
+/// The forms a desktop action may take. The brain may write one itself; a tentacle's model must.
+pub const ACTION_FORMS: str = "click \"<the words on the control>\"\ndouble click \"<the words on the control>\"\nright click \"<the words on the control>\"\ntype \"<the text to type>\"\npress <key>  or  press <key>+<key>   (for example: press Enter, press cmd+s)\nscroll down <1 to 20>  or  scroll up <1 to 20>\nwait <1 to 5>   (seconds)"
+
+priv fn unquote(s: str) -> str {
+    let t: str = s.trim().clone()
+    let n = t.len()
+    if n >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'")) || (t.starts_with("`") && t.ends_with("`"))) {
+        // A quote inside the quotes may be written with a backslash.
+        let inner: str = t[1..n - 1].clone()
+        return std.text.replace(inner, "\\\"", "\"").clone()
+    }
+    t
+}
+
+priv fn whole(s: str) -> u64 {
+    let n: Option<u64> = try std.num.parse_u64(s.trim())
+    n ?? 0
+}
+
+priv fn click(target: str, button: str, count: u64) -> str {
+    let what: str = unquote(target)
+    if what.is_empty() || what.len() > 120 { return "" }
+    "{\"click\":{\"target\":{\"query\":${q(what)}},\"button\":\"$button\",\"count\":$count}}"
+}
+
+/// One action in its exact form, as the JSON the desktop tool takes. Empty when `words` is not
+/// one of the forms: then it is a wish in plain words, and somebody has to turn it into a form.
+pub fn action_of(words: str) -> str {
+    let w: str = words.trim().clone()
+    if w.contains("\n") { return "" }
+    let low = std.text.lower(w)
+    if low.starts_with("double click ") { return click(w[13..], "left", 2) }
+    if low.starts_with("right click ") { return click(w[12..], "right", 1) }
+    if low.starts_with("click ") { return click(w[6..], "left", 1) }
+    if low.starts_with("type ") {
+        let text: str = unquote(w[5..])
+        if text.is_empty() || text.len() > 256 { return "" }
+        return "{\"text\":${q(text)}}"
+    }
+    if low.starts_with("press ") {
+        let keys: Vec<str> = []
+        let rest: str = w[6..].clone()
+        for k in rest.split("+") {
+            let name: str = unquote(k)
+            if name.is_empty() || name.contains(" ") || name.len() > 16 { return "" }
+            keys.push(q(name))
+        }
+        if keys.len() == 0 || keys.len() > 4 { return "" }
+        return "{\"key\":{\"chord\":[${std.text.join(keys, ",")}]}}"
+    }
+    if low.starts_with("scroll down ") || low.starts_with("scroll up ") {
+        let down = low.starts_with("scroll down ")
+        let n = whole(if down { w[12..] } else { w[10..] })
+        if n < 1 || n > 20 { return "" }
+        return "{\"scroll\":{\"target\":{\"point\":{\"x\":0.5,\"y\":0.5}},\"delta\":${if down { "-" } else { "" }}$n}}"
+    }
+    if low.starts_with("wait ") {
+        let n = whole(w[5..])
+        if n < 1 || n > 5 { return "" }
+        return "{\"wait\":{\"secs\":$n,\"nanos\":0}}"
+    }
+    ""
+}
+
+priv const NAMES: [str; 5] = ["name", "title", "label", "text", "description"]
+priv const VALUES: [str; 2] = ["value", "placeholder"]
+priv const KINDS: [str; 4] = ["role", "kind", "type", "class"]
+priv const IDS: [str; 4] = ["node", "node_id", "id", "index"]
+
+priv fn key_in(key: str, list: [str]) -> bool {
+    for k in list {
+        if k == key { return true }
+    }
+    false
+}
+
+/// Walk any JSON and write one line for every object that says what it is (a role, a name).
+/// The desktop tool's own field names are not relied on beyond the common ones above.
+priv fn walk(c: std.json.Cursor, depth: u64, mut out: Vec<str>, cap: u64) fails { std.json.Bad } {
+    if out.len() >= cap { return }
+    let kind = c.kind()?
+    if kind is .Array {
+        let it = c
+        loop {
+            let e: Option<std.json.Cursor> = it.next_elem()?
+            match e {
+                .Some(x) => walk(x, depth, mut out, cap)?,
+                .None => break,
+            }
+        }
+        return
+    }
+    if !(kind is .Object) { return }
+    let it = c
+    let what = ""
+    let name = ""
+    let value = ""
+    let id = ""
+    let inner: Vec<std.json.Cursor> = []
+    loop {
+        let f: Option<std.json.Field> = it.next_field()?
+        let field = f ?? break
+        let key = std.text.from_utf8_lossy(field.key_raw)
+        let k = field.value.kind()?
+        if k is .Str {
+            let v: str = field.value.as_str()?
+            if !v.trim().is_empty() {
+                if what.is_empty() && key_in(key, KINDS) { what = one_line(v, 40) }
+                if name.is_empty() && key_in(key, NAMES) { name = one_line(v, 120) }
+                if value.is_empty() && key_in(key, VALUES) { value = one_line(v, 160) }
+            }
+        } else if k is .Number {
+            if id.is_empty() && key_in(key, IDS) { id = std.text.from_utf8_lossy(field.value.raw()?).trim().clone() }
+        } else if k is .Array || k is .Object {
+            inner.push(field.value)
+        }
+    }
+    let shown = !name.is_empty() || !value.is_empty() || (!what.is_empty() && depth <= 2)
+    if shown {
+        let pad_by = std.text.repeat("  ", std.num.min(depth, 6))
+        let tag = if id.is_empty() { "" } else { "[$id] " }
+        // What a field holds is shown after its name: text field "note" = "milk".
+        out.push("$pad_by$tag${if what.is_empty() { "item" } else { what.clone() }}${if name.is_empty() { "" } else { " \"$name\"" }}${if value.is_empty() { "" } else { " = \"$value\"" }}")
+    }
+    for x in inner { walk(x, if shown { depth + 1 } else { depth }, mut out, cap)? }
+}
+
+/// The screen as plain lines, from whatever JSON the desktop tool gave: one line per window or
+/// control that has a role or a name, indented by depth, at most `cap` lines.
+/// Text that is not JSON comes back as it is.
+pub fn screen_lines(snapshot: str, cap: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let walked: Option<()> = try walk(std.json.Cursor.new(snapshot), 0, mut out, cap)
+    if walked is .None || out.len() == 0 {
+        let plain: Vec<str> = []
+        for l in snapshot.lines() {
+            if plain.len() >= cap { break }
+            if !l.trim().is_empty() { plain.push(clip(std.text.trim_end(l), 200)) }
+        }
+        return plain
+    }
+    out
+}
+
+/// The lines of `screen` (1-based) that share a word with `question`, at most `cap`. A word that
+/// is on almost every line (such as "button") says nothing, so it only counts when no rarer word hits.
+pub fn screen_matches(screen: Vec<str>, question: str, cap: u64) -> Vec<u64> {
+    let lows: Vec<str> = []
+    for l in screen { lows.push(std.text.lower(l)) }
+    let rare: Vec<str> = []
+    let common: Vec<str> = []
+    for w in keywords(question) {
+        let word = std.text.lower(w)
+        let hits: u64 = 0
+        for l in lows {
+            if l.contains(word) { hits += 1 }
+        }
+        if hits > 0 {
+            if lows.len() > 10 && hits * 5 > lows.len() * 2 { common.push(word) } else { rare.push(word) }
+        }
+    }
+    let words = if rare.len() > 0 { rare } else { common }
+    let picks: Vec<u64> = []
+    for i in 0..lows.len() {
+        if picks.len() >= cap { break }
+        if words.any({ w => lows[i].contains(w) }) { picks.push(i + 1) }
+    }
+    picks
+}
+
+/// What a tool call gave back: the text parts of an MCP result, joined. `.None` when the reply
+/// is not a result at all (an error, or nothing).
+pub fn tool_text(reply: str) -> Option<str> {
+    let got: Option<str> = try tool_text_of(reply)
+    got
+}
+
+priv fn tool_text_of(reply: str) -> str fails { std.json.Bad } {
+    let parts = std.json.Cursor.new(reply).field("result")?.field("content")?
+    let out: Vec<str> = []
+    let it = parts
+    loop {
+        let e: Option<std.json.Cursor> = it.next_elem()?
+        let item = e ?? break
+        let t: Option<str> = item.opt_str("text")?
+        if t is .Some(text) { out.push(text) }
+    }
+    std.text.join(out, "\n")
+}
+
+/// The message of an MCP error reply. Empty when the reply is not an error.
+pub fn tool_error(reply: str) -> str {
+    let got: Option<str> = try tool_error_of(reply)
+    got ?? ""
+}
+
+priv fn tool_error_of(reply: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(reply)
+    let e: Option<std.json.Cursor> = c.opt_field("error")?
+    match e {
+        .Some(err) => err.str_or("message", "the desktop tool reported an error")?,
+        .None => {
+            let r = c.field("result")?
+            if r.bool_or("isError", false)? { tool_text_of(reply)? } else { "" }
+        },
+    }
+}

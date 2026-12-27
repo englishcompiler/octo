@@ -5,6 +5,8 @@
 #   brain   may only speak to its model            (Voice)
 #   legs    may only speak and look                (Voice, Eyes, Ledger)
 #   hands   may speak, look, and ask the gate      (Voice, Eyes, Grip, Ledger)
+#   tentacles may speak and ask the desktop's gate (Voice, Desk, Ledger): no Eyes, no Grip,
+#           so they can do nothing to the project; and no other part may reach the desktop
 #   reflex  may do nothing but compute
 #
 # How the rule is held: in Blood every function lists the services it uses in a
@@ -64,6 +66,7 @@ check() {
 check brain  'octo\.body\.Voice'
 check legs   'octo\.body\.(Voice|Eyes|Ledger)'
 check hands  'octo\.body\.(Voice|Eyes|Grip|Ledger)'
+check tentacles 'octo\.body\.(Voice|Desk|Ledger)'
 check reflex 'NOTHING'
 # What the screen shows is decided by pure functions too: they are tested without a terminal.
 check term   'NOTHING'

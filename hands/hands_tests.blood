@@ -74,7 +74,7 @@ test "run: the hand picks the tests" {
 test "run: a shell line goes through the gate, even wrapped in a code fence" {
     let fenced = "```json\n{\"cmd\": \"shell\", \"line\": \"ls -la\"}\n```"
     provide { octo.body.Voice.Script([chat(fenced), chat("{\"cmd\":\"shell\",\"line\":\"rm -rf .\"}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        assert run("list the files") == "ran: ls -la\nexit code: 0\noutput:\nran ls -la"
+        assert run("list the files") == "ran: ls -la\nexit code: 0\noutput:\nran ls -la\n(a hand wrote that command from your words. Sending the exact command yourself is faster.)"
         assert octo.body.FakeGripCtrl.lines() == ["ls -la"]
         assert run("clean up") == "refused by the gate: this command is on the deny list."
         assert octo.body.FakeGripCtrl.lines().len() == 1

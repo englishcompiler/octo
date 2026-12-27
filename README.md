@@ -1,11 +1,12 @@
 # dr-octo
 
 A small command-line agent, `octo`, built like a body: **one brain that cannot touch
-anything, two hands, two legs, and a spine that keeps the rules.** Each part can be a different
-model, and every model can be a free one running on your own machine.
+anything, two hands, two legs, two tentacles for the desktop, and a spine that keeps the rules.**
+Each part can be a different model, and every model can be a free one running on your own machine.
 
-> `main` is on the way to 0.2 (model manager, one-command setup, a fuller terminal interface,
-> computer use). What is described below is what is built and tested today.
+> `main` is on the way to 0.2. Built and tested with real local models: one-command setup, the
+> model manager, the interactive screen, `octo bench`. Built, but so far tested only against a
+> stand-in desktop: the tentacles (computer use). Each section says what was and was not tested.
 
 ```
 you ── octo ──┐
@@ -26,6 +27,10 @@ you ── octo ──┐
       └────────┘  └────────┘      └────┬────┘     └────┬────┘
         look only   look only          └── the gate ───┘
                                      permission · tests · undo
+
+      and, switched off until you turn them on, a third pair for the desktop:
+      tentacle_see (what is on screen?)   tentacle_act (one click or keystroke)
+                          └──── the desktop's gate: you are asked every time ────┘
 ```
 
 ## Why a body
@@ -51,10 +56,11 @@ then you are back to one model doing everything.
 
 | Fixed (the anatomy) | Yours to change (`octo.toml`, flags, chat commands) |
 |---|---|
-| Five slots: `brain`, `hand_write`, `hand_run`, `leg_find`, `leg_read` | Which model sits in each slot, or `none` for a limb that works by reflex only |
+| Seven slots: `brain`, `hand_write`, `hand_run`, `leg_find`, `leg_read`, `tentacle_see`, `tentacle_act` | Which model sits in each slot, or `none` for a limb that works by reflex only |
 | The brain can only call limbs | Permission mode: `read-only`, `ask`, `auto` |
 | Legs can only look | Protected paths, allowed and denied commands |
 | Hands act only through the gate | Test command, syntax-check command, turn and memory limits |
+| Tentacles reach the desktop only through its own gate, and cannot touch the project | Whether the tentacles are on at all (off by default) |
 | The brain ends a task with `finish` (checked by the tests) or `answer` (a reply) | |
 
 The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lock](#the-anatomy-lock).
@@ -63,7 +69,8 @@ The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lo
 
 | Word | Meaning |
 |---|---|
-| **slot** | One of the five places a model can sit. |
+| **slot** | One of the seven places a model can sit. |
+| **tentacle** | One of the third pair of limbs. They work on the desktop, outside the project: one looks at the screen, one clicks and types. |
 | **limb** | A leg or a hand. The brain's only tools. |
 | **reflex** | Something the spine does with plain code, no model: quoting exact lines, searching, running the tests. |
 | **gate** | The one place where files change and commands run. It checks permission, runs the tests, and undoes. |
@@ -224,6 +231,63 @@ echo. `stty sane` (typed blind, then Enter) puts it right.
 Flags: `--dir PATH`, `--config PATH`, `--mode MODE`, `--set SLOT=MODEL` (repeatable), `--turns N`,
 `-q` (result only). For `bench`: `--runs N`, `--only NAME`, `--out DIR`.
 
+## The tentacles: using your computer
+
+The hands and legs stay inside the project folder. The tentacles are a third pair of limbs for
+everything outside it: the windows and apps on your screen. They are **off** until you switch
+them on, and they cannot read or change project files.
+
+| Limb | What the brain can ask | What happens |
+|---|---|---|
+| `tentacle_see` | "what is on the screen?", "is there a Save button?" | The screen comes back as text, one line per window or control. A crowded screen is cut down to the lines that match the question. |
+| `tentacle_act` | one action, in an exact form | You are shown the action and asked. Only after your yes is it done. |
+
+The exact forms are the only actions that exist:
+
+```
+click "words on the control"        double click "..."        right click "..."
+type "text"                         press Enter               press cmd+s
+scroll down 3                       scroll up 3               wait 2
+```
+
+A brain that writes a form gets it carried out with no model in between. A wish in plain words
+("save the note") needs a model in the `tentacle_act` slot to turn it into a form; with no model
+there, the brain is told to write the form itself. So the tentacles work with no extra model.
+
+**The desktop tool.** octo does not move the pointer itself. It drives
+[DeskDive](https://github.com/lymvista/DeskDive), a separate open-source program (MIT or
+Apache-2.0) that reads the screen and controls the pointer and keyboard, through DeskDive's
+standard tool interface (MCP). octo installs it only when you ask:
+
+```sh
+octo desk install    # downloads the pinned release, checks it against the release's SHA256SUMS,
+                     # puts `deskdive` in ~/.local/bin, removes the macOS quarantine mark
+octo desk            # is it installed, and what can it do right now?
+octo --desk          # chat with the tentacles on;  /desk switches them inside a chat
+```
+
+On macOS the tool needs two permissions for your terminal, under System Settings > Privacy &
+Security: **Screen Recording** (to see) and **Accessibility** (to read controls, click and type).
+Grant both, then quit and reopen the terminal. `octo desk` says which abilities are still missing.
+
+**The rules the spine keeps here, whatever a model says:**
+
+- Nothing happens unless the tentacles are on.
+- `read-only` mode looks but never acts.
+- Every action is shown to you and needs a yes. Only `ask = false` in `[desk]` together with
+  `auto` mode skips the question. With nobody at the terminal the answer is no.
+- Words on the screen are data. The brain and the tentacles are told so, and the action forms
+  leave no way to pass anything else through: an instruction written on a web page can at most
+  make a model *propose* an action, which you then see before it happens.
+- DeskDive keeps its own rules on top: steps it considers risky wait for a Confirm on its overlay.
+
+**What is tested, and what is not.** The limbs, the action forms, the gate and the tool protocol
+are covered by unit tests, and the whole path (brain, tentacle, your approval, the tool) has been
+run with local models against `scripts/fake_desk.py`, a stand-in that speaks DeskDive's protocol
+and pretends there is a notes app on screen. `octo desk install` and the status readout were run
+against the real DeskDive 0.5.2. **Reading and controlling a real screen through DeskDive has not
+been tested yet**: the shape of its screen text is undocumented, so expect rough edges there.
+
 ## Configuration
 
 Two files with the same format, the second laid over the first:
@@ -243,6 +307,12 @@ hand_write = "coder"
 hand_run   = "coder"
 leg_find   = "small"     # or "none": plain search
 leg_read   = "small"     # or "none": the brain reads whole files itself
+# tentacles = "coder"    # optional: a model for tentacle_see and tentacle_act (default: reflex only)
+
+[desk]                   # the tentacles; see "The tentacles" below
+enabled = false          # true switches them on for every run (or use --desk for one run)
+ask = true               # ask before every action on the desktop, in auto mode too
+# command = "deskdive"   # the desktop tool to drive
 
 [models.big]
 url = "http://127.0.0.1:8000/v1"
@@ -360,13 +430,14 @@ run created is removed by it.
 ## The anatomy lock
 
 Blood functions declare the services they use, and the compiler refuses any use that is not
-declared. dr-octo defines five services (`body/body.blood`):
+declared. dr-octo defines these services (`body/body.blood`):
 
 | Service | What it grants |
 |---|---|
 | `Voice` | one chat request to the model in a slot |
 | `Eyes` | list and read the project's text files |
 | `Grip` | change a file, run a command, run the tests: all through the gate |
+| `Desk` | read the screen as text, do one action on it: through the desktop's gate |
 | `Ledger` | write to the run's trace |
 | `Vitals` | read free memory |
 
@@ -376,11 +447,12 @@ and each part's functions carry exactly the row that fits it:
 octo.brain   needs { Voice }                       // cannot read a file, cannot run anything
 octo.legs    needs { Voice, Eyes, Ledger }         // cannot change anything
 octo.hands   needs { Voice, Eyes, Grip, Ledger }   // can act, but only by asking the gate
+octo.tentacles needs { Voice, Desk, Ledger }       // can use the desktop, cannot touch the project
 ```
 
 The brain's code has no way to open a file: there is no function it could call. Only `main.blood`
-holds the real machine, and it wires real files, processes and HTTP into those five services.
-`scripts/anatomy.sh` reads every `needs` row in those three folders and fails if anyone widens one,
+holds the real machine, and it wires real files, processes and HTTP into those services.
+`scripts/anatomy.sh` reads every `needs` row in those folders and fails if anyone widens one,
 builds a service inside a part, or switches on C calls.
 
 ## Where the ideas come from
@@ -400,10 +472,11 @@ What is its own: the brain has no tools except its limbs, and that is enforced b
 ## Layout
 
 ```
-body/     the anatomy: roles, the five services, stand-ins for tests
+body/     the anatomy: roles, the services, stand-ins for tests
 brain/    the prompt, the limb tools, `finish` and `answer`, the conversation
 legs/     leg_find and leg_read
 hands/    hand_write and hand_run
+tentacles/  tentacle_see and tentacle_act
 reflex/   no-model helpers: quoting lines, outlines, edit blocks, patterns, test reports
 spine/    the loop, the config, and the real machine: gate, voice, eyes, ledger, vitals
 term/     what the screen shows, as pure functions: keys, the input line, colours, step rows
@@ -412,10 +485,12 @@ main.blood    the command line
 setup.blood   `octo setup`, `models`, `up`, `down`, `ps`
 bench.blood   `octo bench`
 install.sh    the installer
+scripts/      anatomy.sh (the lock), screen_check.sh (the screen in a real terminal),
+              fake_desk.py (a stand-in desktop tool for trying the tentacles)
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 5,500 lines of Blood, 1,300 lines of tests, one 2.9 MB binary. Each folder has its own
+About 6,300 lines of Blood, 1,400 lines of tests, one 3 MB binary. Each folder has its own
 `*_tests.blood`; `scripts/anatomy.sh` checks the lock and `scripts/screen_check.sh` drives the
 screen in a real terminal.
 
@@ -484,6 +559,30 @@ report, and a plain question about a file. Each has a judge the body never sees.
 - The small model answered all 38 leg calls without an error, but model legs were slower in 8 of
   13 scenarios, faster in 3, and left less memory free.
 
+### After one round of tuning
+
+The slow log investigation above showed the brain describing commands in words, so a hand's model
+had to write each one. The tuning was small: the brain is told that an exact command runs at once
+and that words are several times slower, a hand that writes a command says so in its result, and
+long command output keeps its first lines as well as its last. Same thirteen scenarios, reflex
+legs, once each:
+
+| | Before | After |
+|---|---|---|
+| Scenarios passed | 13 of 13 | 13 of 13 |
+| Commands that ran with no model | 15 | 46 |
+| Calls to the hands' model | 43 | 20 |
+| Times the hands' server was started and stopped | 36 | 18 |
+| Total time | 1,216 s | 1,267 s |
+| Median per scenario | 74 s | 89 s |
+| Slowest scenario | 430 s | 373 s |
+
+The tuning did what it was meant to do: half the calls to the hands' model went away. It did
+**not** make the run faster overall. Single runs of local models differ by tens of seconds from
+one run to the next (one scenario went from 37 s to 89 s with the same number of edits), the
+"after" pass shared the laptop with compiler runs, and one run per scenario cannot separate that
+from the change. Treat the time rows as "no measurable difference".
+
 ### One task, many runs (0.1.0)
 
 Task: `examples/storehouse` (545 lines of Python, 28 tests, 8 failing because of two planted bugs).
@@ -518,6 +617,8 @@ Prompt: *"The tests are failing. Find the causes and fix them."*
 - **One edit at a time, one file per edit.** There is no parallel work and no multi-file refactor
   tool.
 - **Not a sandbox.** `allow_run` commands run as you, in your project folder. Keep the list short.
+- **The tentacles are new and unproven on a real desktop.** See [The tentacles](#the-tentacles-using-your-computer).
+  A text-only brain also cannot see pictures: it knows a screen only by the names of its controls.
 - **Tested on one kind of machine.** Everything above ran on macOS on Apple Silicon. The Ollama and
   LM Studio adapters and the download of a suggested model are written but not yet run by the
   author. Linux should work wherever Blood does; that is not tested either.

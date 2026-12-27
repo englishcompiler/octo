@@ -1,0 +1,48 @@
+namespace octo.reflex
+
+test "an action in its exact form becomes the desktop tool's JSON" {
+    assert action_of("click \"Save\"") == "{\"click\":{\"target\":{\"query\":\"Save\"},\"button\":\"left\",\"count\":1}}"
+    assert action_of("  Double click 'report.txt' ") == "{\"click\":{\"target\":{\"query\":\"report.txt\"},\"button\":\"left\",\"count\":2}}"
+    assert action_of("right click Trash") == "{\"click\":{\"target\":{\"query\":\"Trash\"},\"button\":\"right\",\"count\":1}}"
+    assert action_of("type \"hello, \\\"world\\\"\"") == "{\"text\":\"hello, \\\"world\\\"\"}"
+    assert action_of("press cmd+s") == "{\"key\":{\"chord\":[\"cmd\",\"s\"]}}"
+    assert action_of("press Enter") == "{\"key\":{\"chord\":[\"Enter\"]}}"
+    assert action_of("scroll down 3") == "{\"scroll\":{\"target\":{\"point\":{\"x\":0.5,\"y\":0.5}},\"delta\":-3}}"
+    assert action_of("scroll up 2") == "{\"scroll\":{\"target\":{\"point\":{\"x\":0.5,\"y\":0.5}},\"delta\":2}}"
+    assert action_of("wait 2") == "{\"wait\":{\"secs\":2,\"nanos\":0}}"
+}
+
+test "a wish in plain words is not an action" {
+    for wish in ["save the file", "click", "type ", "press the big red button", "scroll down a lot", "scroll down 99", "wait 60", "click \"a\"\ntype \"b\"", "open the browser and click Save"] {
+        assert action_of(wish) == ""
+    }
+}
+
+test "the screen becomes one line per named thing" {
+    let snap = "{\"windows\":[{\"role\":\"window\",\"title\":\"Notes\",\"node\":1,\"children\":[{\"role\":\"button\",\"name\":\"Save\",\"node\":7,\"bounds\":{\"x\":1,\"y\":2}},{\"role\":\"group\",\"children\":[{\"role\":\"text field\",\"value\":\"shopping list\",\"node\":9}]}]}]}"
+    assert screen_lines(snap, 50) == ["[1] window \"Notes\"", "  [7] button \"Save\"", "  group", "    [9] text field = \"shopping list\""]
+    let field = "{\"role\":\"text field\",\"name\":\"note\",\"value\":\"milk\",\"node\":3}"
+    assert screen_lines(field, 5) == ["[3] text field \"note\" = \"milk\""]
+    assert screen_lines(snap, 2).len() == 2
+    // Text that is not JSON is kept as lines.
+    assert screen_lines("window Notes\n\n  button Save\n", 50) == ["window Notes", "  button Save"]
+}
+
+test "lines of the screen are found by the words of a question" {
+    let screen: Vec<str> = ["[1] window \"Notes\"", "  [7] button \"Save\"", "  [8] button \"Cancel\"", "[2] window \"Mail\""]
+    assert screen_matches(screen, "is there a Save button?", 10) == [2, 3]
+    assert screen_matches(screen, "the Mail app", 10) == [4]
+    assert screen_matches(screen, "zebra", 10).len() == 0
+}
+
+test "a tool reply is read as its text, or as its error" {
+    let ok = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"image\",\"data\":\"x\"},{\"type\":\"text\",\"text\":\"two\"}]}}"
+    assert tool_text(ok) == Option.Some("one\ntwo")
+    assert tool_error(ok) == ""
+    let bad = "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32602,\"message\":\"unknown tool\"}}"
+    assert tool_text(bad) is .None
+    assert tool_error(bad) == "unknown tool"
+    let refused = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"policy_denied\"}]}}"
+    assert tool_error(refused) == "policy_denied"
+    assert tool_text("") is .None && tool_error("") == ""
+}

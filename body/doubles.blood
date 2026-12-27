@@ -188,3 +188,45 @@ priv fn fake_grip_new() -> std.sync.Mutex<FakeGripState> {
 priv fn fake_grip_failing(st: std.sync.Mutex<FakeGripState>) -> u64 {
     std.sync.Mutex.with<FakeGripState, u64>(st, |mut s: FakeGripState| -> u64 { s.failing })
 }
+
+/// No desktop: the tentacles are switched off.
+pub layer Desk.Off: Desk {
+    fn ready() -> str { "the tentacles are switched off" }
+    fn look() -> str fails { Refused } {
+        fail Refused { why: "the tentacles are switched off" }
+    }
+    fn act(action: str) -> str fails { Refused } {
+        let _ = action
+        fail Refused { why: "the tentacles are switched off" }
+    }
+}
+
+pub struct FakeDeskState {
+    acts: Vec<str> = []
+}
+
+/// A desktop for tests: one fixed screen, a record of what was done to it, and a person who
+/// refuses anything that mentions "Erase".
+pub layer Desk.Fake(screen: str): Desk, FakeDeskCtrl {
+    let st: std.sync.Mutex<FakeDeskState> = fake_desk_new()
+
+    fn ready() -> str { "" }
+    fn look() -> str fails { Refused } { screen.clone() }
+    fn act(action: str) -> str fails { Refused } {
+        if action.contains("Erase") { fail Refused { why: "the person said no" } }
+        std.sync.Mutex.with<FakeDeskState, ()>(st, |mut s: FakeDeskState| -> () { s.acts.push(action.clone()) })
+        "done"
+    }
+    fn acts() -> Vec<str> {
+        std.sync.Mutex.with<FakeDeskState, Vec<str>>(st, |mut s: FakeDeskState| -> Vec<str> { s.acts.clone() })
+    }
+}
+
+/// Lets a test see what the fake desktop was asked to do.
+pub service FakeDeskCtrl {
+    fn acts() -> Vec<str>;
+}
+
+priv fn fake_desk_new() -> std.sync.Mutex<FakeDeskState> {
+    std.sync.Mutex.new<FakeDeskState>(FakeDeskState {})
+}

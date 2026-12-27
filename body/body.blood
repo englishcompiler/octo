@@ -4,10 +4,13 @@
 ///   brain  needs { Voice }                 it can talk to its model and nothing else
 ///   legs   needs { Voice, Eyes, Ledger }   they can look, never change or run
 ///   hands  needs { Voice, Eyes, Grip, .. } they act, but only through the gate behind `Grip`
+///   tentacles needs { Voice, Desk, .. }    they reach outside the project, to the desktop, through `Desk`
 /// Only `main` can hand out the real machine, so these rows are checked by the compiler.
 namespace octo.body
 
-/// The five places a model can sit. The slots are fixed; which model fills each one is configuration.
+/// The seven places a model can sit. The slots are fixed; which model fills each one is configuration.
+/// The tentacles are the third pair of limbs: they work on the desktop, outside the project, and
+/// stay switched off until the person turns them on.
 @derive(Copy, Eq)
 pub enum Role {
     Brain
@@ -15,9 +18,11 @@ pub enum Role {
     HandRun
     LegFind
     LegRead
+    TentacleSee
+    TentacleAct
 }
 
-pub const ROLES: [Role; 5] = [Role.Brain, Role.HandWrite, Role.HandRun, Role.LegFind, Role.LegRead]
+pub const ROLES: [Role; 7] = [Role.Brain, Role.HandWrite, Role.HandRun, Role.LegFind, Role.LegRead, Role.TentacleSee, Role.TentacleAct]
 
 /// The slot's name as it is written in `octo.toml` and on the command line.
 pub fn Role.name(r: Role) -> str {
@@ -27,6 +32,8 @@ pub fn Role.name(r: Role) -> str {
         .HandRun => "hand_run",
         .LegFind => "leg_find",
         .LegRead => "leg_read",
+        .TentacleSee => "tentacle_see",
+        .TentacleAct => "tentacle_act",
     }
 }
 
@@ -95,6 +102,17 @@ pub service Grip {
     fn tests(only: str) -> Tests;
     /// How many tests were failing the last time the whole suite ran.
     fn failing() -> u64;
+}
+
+/// The desktop: everything on screen outside the project. Looking is free; every action goes
+/// through the gate that implements this, and through the person.
+pub service Desk {
+    /// Empty when the desktop can be used. Otherwise why not, in words the brain can pass on.
+    fn ready() -> str;
+    /// The screen as text: its windows and controls, one per line.
+    fn look() -> str fails { Refused };
+    /// Do one action, written in one of the exact forms of `octo.reflex.ACTION_FORMS`. Returns what happened.
+    fn act(action: str) -> str fails { Refused };
 }
 
 /// The run's memory: what happened, in order.

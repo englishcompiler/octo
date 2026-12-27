@@ -18,6 +18,8 @@ usage:
   octo undo                  put back every file the last run changed (and remove the ones it created)
   octo runs                  list earlier runs
   octo bench DIR             run every scenario in DIR and let each scenario's own check judge the result
+  octo desk                  the tentacles: whether the desktop tool is installed and what it can do
+  octo desk install          download the desktop tool (DeskDive), check it, and put it in ~/.local/bin
 
 config: two files, the second laid over the first
   ~/.config/dr-octo/octo.toml   the machine: models, body, your usual permissions
@@ -28,8 +30,11 @@ options:
   --config PATH              use this file as the machine's config
   --mode read-only|ask|auto  what the gate allows (default: from the config)
   --set SLOT=MODEL           put a model in a slot for this run; repeatable
-                             slots: brain, hand_write, hand_run, leg_find, leg_read, hands, legs
+                             slots: brain, hand_write, hand_run, leg_find, leg_read, hands, legs,
+                             tentacle_see, tentacle_act, tentacles
                              MODEL is a name from [models.*], or none for a limb that works by reflex
+  --desk                     switch the tentacles on for this run: the brain may look at the screen and,
+                             after asking you each time, click and type on it
   --turns N                  brain turns per task
   --runs N  --only NAME  --out DIR   for bench: repeat each scenario, pick scenarios by name, where results go
   -c, --continue             chat: pick up the last conversation in this project
@@ -46,6 +51,7 @@ const CHAT_HELP: str = """
   /mode MODE            read-only | ask | auto      (Shift+Tab steps through them)
   /model SLOT=MODEL     put a model in a slot, or none: /model legs=none
   /status               the body, its models and the free memory
+  /desk                 switch the tentacles on or off (starts a fresh conversation)
   /undo                 put back every file the last run changed
   /runs                 earlier runs
   /resume               pick up the last conversation in this project
@@ -73,6 +79,9 @@ pub struct Args {
     /// For `setup`: answer yes to every question, and a model to fetch by id.
     yes: bool = false
     get: str = ""
+    /// Switch the tentacles on for this run; and the word after `desk` ("install" or nothing).
+    desk: bool = false
+    sub: str = ""
     /// For `bench`: the folder of scenarios, how often to run each, a name filter, where results go.
     target: str = ""
     runs: u64 = 1
@@ -125,6 +134,8 @@ pub fn parse_args(argv: Vec<str>) -> Args {
                 a.yes = true
             } else if x == "--plain" {
                 a.plain = true
+            } else if x == "--desk" {
+                a.desk = true
             } else if x == "-c" || x == "--continue" {
                 a.resume = true
             } else if x == "-h" || x == "--help" {
@@ -152,6 +163,15 @@ pub fn parse_args(argv: Vec<str>) -> Args {
             return a
         }
         a.target = words[1].clone()
+    }
+    if words.len() >= 1 && words[0] == "desk" && a.command.is_empty() && a.task.is_empty() {
+        a.command = "desk"
+        if words.len() == 2 && words[1] == "install" {
+            a.sub = "install"
+        } else if words.len() != 1 {
+            a.bad = "desk takes one word, install, or nothing to show its state"
+            return a
+        }
     }
     if a.command.is_empty() && a.task.is_empty() { a.task = std.text.join(words, " ") }
     a
@@ -204,6 +224,7 @@ priv fn load(a: Args, root: str) -> (octo.spine.Config, str) needs { std.sys.Fs,
     if !a.mode.is_empty() { cfg.set_mode(a.mode)? }
     for pair in a.sets { cfg.set(pair)? }
     if a.turns > 0 { cfg.turns = a.turns }
+    if a.desk { cfg.desk_on = true }
     // A model's key is read here, once: the part that speaks to models has no access to the environment.
     for i in 0..cfg.models.len() {
         if !cfg.models[i].key_env.is_empty() { cfg.models[i].key = std.sys.Env.var(cfg.models[i].key_env) ?? "" }
@@ -235,7 +256,10 @@ priv fn body_report(cfg: octo.spine.Config) -> (Vec<str>, Vec<str>) needs { http
     let rows: Vec<str> = []
     let problems: Vec<str> = []
     for role in octo.body.ROLES {
-        let label = pad(role.name(), 11)
+        // The tentacles are listed with the desktop tool, and only while they are switched on.
+        let tentacle = role == octo.body.Role.TentacleSee || role == octo.body.Role.TentacleAct
+        if tentacle && cfg.model_for(role) is .None { continue }
+        let label = pad(role.name(), 12)
         match cfg.model_for(role) {
             .None => rows.push("  $label -          reflex only (no model)"),
             .Some(m) => {
@@ -264,7 +288,7 @@ priv fn body_report(cfg: octo.spine.Config) -> (Vec<str>, Vec<str>) needs { http
     (rows, problems)
 }
 
-priv fn doctor(cfg: octo.spine.Config, path: str, root: str) -> u8 needs { http.Client, std.sys.Process, octo.body.Person, octo.body.Vitals } {
+priv fn doctor(cfg: octo.spine.Config, path: str, root: str) -> u8 needs { http.Client, std.sys.Process, std.sys.Clock, octo.body.Person, octo.body.Vitals } {
     say("octo $VERSION")
     say("  project    $root")
     say("  config     $path")
@@ -276,6 +300,14 @@ priv fn doctor(cfg: octo.spine.Config, path: str, root: str) -> u8 needs { http.
     let report = body_report(cfg)
     for r in report.0 { say(r) }
     let problems = report.1
+    if cfg.desk_on {
+        say("")
+        say("  tentacles   on: see ${in_slot(cfg, .TentacleSee)}, act ${in_slot(cfg, .TentacleAct)}${if cfg.desk_ask { ", every action is asked about" } else { "" }}")
+        for l in octo.spine.desk_status(cfg) { say("              $l") }
+        if octo.spine.desk_path(cfg).is_empty() { problems.push("the tentacles are on but the desktop tool is not installed: run `octo desk install`") }
+    } else {
+        say("  tentacles   off (switch them on with --desk)")
+    }
     if free < cfg.min_free { problems.push("free memory is under ${cfg.min_free}%: a task would wait and then stop") }
     say("")
     if problems.len() == 0 {
@@ -385,7 +417,7 @@ priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind
     }
     provide { octo.spine.Vitals.Host, octo.spine.Eyes.Project(root) } {
         provide { octo.spine.Ledger.Trail(dir, quiet) } {
-            provide { octo.spine.Grip.Gate(root, cfg, dir), octo.spine.Voice.Live(cfg, state) } {
+            provide { octo.spine.Grip.Gate(root, cfg, dir), octo.spine.Voice.Live(cfg, state), octo.spine.Desk.Live(cfg) } {
                 if swept > 0 { octo.body.Ledger.note("spine", "stopped $swept model server${if swept == 1 { "" } else { "s" }} left over from an interrupted run") }
                 // The gate needs to know how things stand before the first edit, and the brain should not
                 // spend a turn finding out.
@@ -471,7 +503,7 @@ priv fn watched(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut m
 priv fn status_of(cfg: octo.spine.Config) -> str {
     let hands = if in_slot(cfg, .HandWrite) == in_slot(cfg, .HandRun) { in_slot(cfg, .HandWrite) } else { "${in_slot(cfg, .HandWrite)}, ${in_slot(cfg, .HandRun)}" }
     let legs = if in_slot(cfg, .LegFind) == in_slot(cfg, .LegRead) { in_slot(cfg, .LegFind) } else { "${in_slot(cfg, .LegFind)}, ${in_slot(cfg, .LegRead)}" }
-    "${cfg.mode}${if cfg.trust_edits && cfg.mode == "ask" { " (edits approved)" } else { "" }} · brain ${in_slot(cfg, .Brain)} · hands $hands · legs $legs"
+    "${cfg.mode}${if cfg.trust_edits && cfg.mode == "ask" { " (edits approved)" } else { "" }} · brain ${in_slot(cfg, .Brain)} · hands $hands · legs $legs${if cfg.desk_on { " · tentacles on" } else { "" }}"
 }
 
 /// The slash commands, for the input's menu.
@@ -481,6 +513,7 @@ pub fn chat_cmds() -> Vec<octo.term.Cmd> {
         octo.term.Cmd { name: "/mode", hint: "read-only | ask | auto", takes: true },
         octo.term.Cmd { name: "/model", hint: "put a model in a slot: legs=none", takes: true },
         octo.term.Cmd { name: "/status", hint: "the body, its models, the free memory" },
+        octo.term.Cmd { name: "/desk", hint: "switch the tentacles (the desktop) on or off" },
         octo.term.Cmd { name: "/undo", hint: "put back what the last run changed" },
         octo.term.Cmd { name: "/runs", hint: "earlier runs" },
         octo.term.Cmd { name: "/resume", hint: "pick up the last conversation here" },
@@ -503,7 +536,7 @@ priv fn system_for(cfg: octo.spine.Config, root: str) -> str needs { std.sys.Fs 
     let notes: Option<str> = try std.sys.Fs.read_text(std.path.join(root, "AGENTS.md"))
     // What the brain is told must match what the reading leg will do.
     let cap = if cfg.model_for(.LegRead) is .None { std.num.max(cfg.exact_cap, octo.legs.NO_LEG_CAP) } else { cfg.exact_cap }
-    octo.brain.system_prompt(cap, cfg.exact_budget, !cfg.suite.is_empty(), octo.reflex.clip(notes ?? "", 1500))
+    octo.brain.system_prompt(cap, cfg.exact_budget, !cfg.suite.is_empty(), cfg.desk_on, octo.reflex.clip(notes ?? "", 1500))
 }
 
 priv fn chat(root: str, start: octo.spine.Config, quiet: bool, resume: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person, octo.spine.Halt, octo.spine.Stage, std.tasks.Tasks } {
@@ -570,6 +603,11 @@ priv fn chat(root: str, start: octo.spine.Config, quiet: bool, resume: bool) -> 
             for p in report.1 { say("problem: $p") }
         } else if text == "/model" || text == "/mode" {
             say(slot_line(cfg))
+        } else if text == "/desk" {
+            // The brain is told about its limbs once, at the start: a new set of limbs is a new conversation.
+            cfg.desk_on = !cfg.desk_on
+            minds = []
+            say(if cfg.desk_on { "tentacles on: the brain may look at your screen and, after asking you each time, click and type. A fresh conversation starts." } else { "tentacles off. A fresh conversation starts." })
         } else if text == "/mode next" {
             // Shift+Tab: the status row shows the new mode, nothing is printed.
             let next = if cfg.mode == "ask" { "auto" } else if cfg.mode == "auto" { "read-only" } else { "ask" }
@@ -643,6 +681,14 @@ priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, s
     if a.command == "setup" { return setup(a) }
     if a.command == "models" { return models(a) }
     if a.command == "down" { return down() }
+    if a.command == "desk" {
+        // The desktop tool can be installed and looked at before any model is set up.
+        let known: Option<(octo.spine.Config, str)> = try load(a, root)
+        return match known {
+            .Some(pair) => desk(a, pair.0),
+            .None => desk(a, octo.spine.Config {}),
+        }
+    }
     if a.command == "runs" { return list_runs(root) }
     if a.command == "undo" { return undo(root) }
     let loaded = match try load(a, root) {

@@ -29,7 +29,13 @@ pub struct Model {
 pub struct Config {
     models: Vec<Model> = []
     /// Model name per slot, in `octo.body.ROLES` order. Empty means no model: that limb works by reflex.
-    slots: Vec<str> = ["", "", "", "", ""]
+    slots: Vec<str> = ["", "", "", "", "", "", ""]
+    /// The tentacles: off unless the person switches them on (`[desk] enabled = true`, or `--desk`).
+    desk_on: bool = false
+    /// The desktop tool octo drives. It is a separate program, installed on request.
+    desk_cmd: str = "deskdive"
+    /// Ask the person before every action on the desktop, in `auto` mode too.
+    desk_ask: bool = true
     /// `read-only`, `ask` or `auto`.
     mode: str = "ask"
     /// Paths no hand may change, in any mode. Tests are the judge, so they are protected by default.
@@ -70,6 +76,8 @@ priv fn slot_index(role: octo.body.Role) -> u64 {
         .HandRun => 2,
         .LegFind => 3,
         .LegRead => 4,
+        .TentacleSee => 5,
+        .TentacleAct => 6,
     }
 }
 
@@ -104,10 +112,12 @@ pub fn Config.set(mut c: Config, pair: str) fails { BadConfig } {
         [.HandWrite, .HandRun]
     } else if slot == "legs" {
         [.LegFind, .LegRead]
+    } else if slot == "tentacles" {
+        [.TentacleSee, .TentacleAct]
     } else {
         match octo.body.Role.parse(slot) {
             .Some(r) => [r],
-            .None => fail BadConfig { why: "no slot named '$slot' (slots: brain, hand_write, hand_run, leg_find, leg_read, or hands / legs for a pair)" },
+            .None => fail BadConfig { why: "no slot named '$slot' (slots: brain, hand_write, hand_run, leg_find, leg_read, tentacle_see, tentacle_act, or hands / legs / tentacles for a pair)" },
         }
     }
     for r in targets {
@@ -178,7 +188,7 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
         }
     }
     if doc.get_table("body") is .Some(body) {
-        for key in ["brain", "hands", "legs", "hand_write", "hand_run", "leg_find", "leg_read"] {
+        for key in ["brain", "hands", "legs", "tentacles", "hand_write", "hand_run", "leg_find", "leg_read", "tentacle_see", "tentacle_act"] {
             if body.get_str(key) is .Some(name) { c.set("$key=$name")? }
         }
     }
@@ -197,6 +207,13 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
         }
         if p.get_str("test_one") is .Some(t) { c.test_one = t }
         if p.get_str("check") is .Some(t) { c.check = t }
+    }
+    if doc.get_table("desk") is .Some(d) {
+        if d.get_bool("enabled") is .Some(on) { c.desk_on = on }
+        if d.get_bool("ask") is .Some(ask) { c.desk_ask = ask }
+        if d.get_str("command") is .Some(cmd) {
+            if !cmd.trim().is_empty() { c.desk_cmd = cmd.trim().clone() }
+        }
     }
     if doc.get_table("limits") is .Some(l) {
         c.turns = number(l, "turns", c.turns)
