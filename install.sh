@@ -1,7 +1,8 @@
 #!/bin/sh
 # dr-octo installer. It puts one program, `octo`, into a folder on your PATH and then runs
-# `octo setup`, which looks at this machine and writes a config. Nothing else is installed
-# here: `octo setup` asks before it installs a model runtime or downloads a model.
+# `octo setup`, which looks at this machine, asks one question, and writes a config. Nothing
+# else is installed here: `octo setup` asks before it installs a model runtime or downloads a
+# model. Skipping it loses nothing: the first `octo` offers the same setup.
 #
 #   curl -fsSL https://raw.githubusercontent.com/englishcompiler/dr-octo/main/install.sh | sh
 #
@@ -71,7 +72,7 @@ case ":$PATH:" in
 esac
 
 if [ "${OCTO_NO_SETUP:-}" = "1" ]; then
-  say "Next: octo setup"
+  say "Next: type  octo  (the first run offers to set the body up)."
   exit 0
 fi
 
@@ -79,5 +80,5 @@ fi
 if [ -r /dev/tty ]; then
   "$bin_dir/octo" setup </dev/tty || true
 else
-  say "Next: run  octo setup  in a terminal."
+  say "Next: type  octo  in a terminal (the first run offers to set the body up)."
 fi
