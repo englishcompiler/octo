@@ -1,0 +1,650 @@
+/// The real machine behind the body's services. Only `main` can provide these, because only `main`
+/// holds the filesystem, the process table and the network.
+namespace octo.spine
+
+priv fn q(s: str) -> str { octo.reflex.q(s) }
+
+// ---------- running commands ----------
+
+priv fn exit_code(e: std.sys.Exit) -> u64 {
+    match e {
+        .Code(code) => code.to_u64(),
+        .Signal(number) => 128 + number.to_u64(),
+        .Unknown => 255,
+    }
+}
+
+/// Run one shell line with no terminal attached, in `cwd`, for at most `seconds`.
+pub fn shell(line: str, cwd: str, seconds: u64) -> octo.body.Ran needs { std.sys.Process } {
+    let c = std.sys.command("/bin/sh")
+    c.args.push("-c")
+    c.args.push("exec < /dev/null; $line")
+    if !cwd.is_empty() { c.cwd = cwd.clone() }
+    c.timeout_ns = seconds * 1_000_000_000
+    match try std.sys.Process.run_status(c) {
+        .Ok(o) => {
+            let out = o.stdout.clone()
+            out.push(o.stderr)
+            octo.body.Ran { code: if o.timed_out { 124 } else { exit_code(o.status) }, out, timed_out: o.timed_out }
+        },
+        .Err(e) => octo.body.Ran { code: 127, out: "the command could not be started (${e.path})" },
+    }
+}
+
+// ---------- the person ----------
+
+pub struct InputState {
+    buf: str = ""
+    eof: bool = false
+}
+
+priv fn input_new() -> std.sync.Mutex<InputState> {
+    std.sync.Mutex.new<InputState>(InputState {})
+}
+
+priv fn take_line(mut s: InputState) -> Option<str> {
+    let at = s.buf.find("\n") ?? {
+        if !s.eof || s.buf.is_empty() { return .None }
+        let rest = s.buf.clone()
+        s.buf = ""
+        return .Some(rest)
+    }
+    let line = s.buf[0..at].trim()
+    s.buf = s.buf[at + 1..].clone()
+    .Some(line)
+}
+
+priv fn terminal_ask(st: std.sync.Mutex<InputState>, prompt: str) -> Option<str> needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(prompt)
+    loop {
+        let line = std.sync.Mutex.with<InputState, Option<str>>(st, |mut s: InputState| -> Option<str> { take_line(mut s) })
+        if line is .Some(text) { return .Some(text) }
+        let done = std.sync.Mutex.with<InputState, bool>(st, |mut s: InputState| -> bool { s.eof })
+        if done { return .None }
+        let chunk = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in(mut chunk) ?? 0
+        let text = std.text.from_utf8_lossy(chunk)
+        std.sync.Mutex.with<InputState, ()>(st, |mut s: InputState| -> () {
+            if n == 0 { s.eof = true } else { s.buf.push(text) }
+        })
+    }
+}
+
+/// A person at a terminal. One shared input buffer, so a permission prompt and the chat prompt
+/// never steal each other's lines.
+pub layer Person.Terminal: octo.body.Person needs { std.sys.Stdio } {
+    let st: std.sync.Mutex<InputState> = input_new()
+
+    fn ask(prompt: str) -> Option<str> {
+        terminal_ask(st, prompt)
+    }
+    fn tell(text: str) {
+        let _ = try std.sys.Stdio.write_out("$text\n")
+    }
+}
+
+// ---------- vitals ----------
+
+priv fn percent_in(line: str) -> Option<u64> {
+    let at = line.find("%") ?? return .None
+    let start = loop (i: u64 = at) {
+        if i == 0 || !std.text.is_ascii_digit(line.byte(i - 1)) { break i }
+        continue(i - 1)
+    }
+    if start == at { return .None }
+    .Some(std.num.parse_u64(line[start..at]) ?? return .None)
+}
+
+priv fn meminfo_kb(text: str, key: str) -> u64 {
+    for l in text.lines() {
+        if l.starts_with(key) {
+            for part in l.split(" ") {
+                let n: Option<u64> = try std.num.parse_u64(part)
+                if n is .Some(kb) { return kb }
+            }
+        }
+    }
+    0
+}
+
+/// Free memory in percent, or 100 where the system offers no cheap way to ask.
+priv fn host_free_percent() -> u64 needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let out = shell("memory_pressure", "", 20).out
+        for l in out.lines() {
+            if l.contains("free percentage") { return percent_in(l) ?? 100 }
+        }
+        return 100
+    }
+    let info = std.sys.Fs.read_text("/proc/meminfo") ?? ""
+    let total = meminfo_kb(info, "MemTotal:")
+    if total == 0 { return 100 }
+    meminfo_kb(info, "MemAvailable:") * 100 / total
+}
+
+pub layer Vitals.Host: octo.body.Vitals needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    fn free_percent() -> u64 {
+        host_free_percent()
+    }
+    fn rest(ms: u64) {
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    }
+}
+
+// ---------- eyes ----------
+
+const SKIP_DIRS: [str; 9] = ["__pycache__", "node_modules", "target", "dist", "build", "venv", "vendor", "out", "coverage"]
+const SKIP_ENDINGS: [str; 22] = [".pyc", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".zip", ".gz", ".tar", ".so", ".dylib", ".o", ".a", ".class", ".jar", ".exe", ".bin", ".ico", ".woff", ".woff2", ".lock", ".weights"]
+
+priv fn looks_like_text(name: str) -> bool {
+    for e in SKIP_ENDINGS {
+        if name.ends_with(e) { return false }
+    }
+    true
+}
+
+/// A path inside the project, or nothing when it tries to leave.
+pub fn safe_rel(path: str) -> Option<str> {
+    let p = path.trim()
+    let rel = if p.starts_with("./") { p[2..].clone() } else { p }
+    if rel.is_empty() || rel.starts_with("/") || rel.contains("\\") { return .None }
+    for seg in rel.split("/") {
+        if seg == ".." { return .None }
+    }
+    .Some(std.path.normalize(rel))
+}
+
+priv fn project_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let todo: Vec<str> = [""]
+    while todo.len() > 0 && out.len() < 3000 {
+        let dir = todo.pop() ?? ""
+        let full = if dir.is_empty() { root.clone() } else { std.path.join(root, dir) }
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(full) ?? []
+        for e in entries {
+            let rel = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+            if e.hidden || e.name.starts_with(".") {
+                // hidden files and folders are not part of what the body looks at
+            } else if e.kind is .Dir {
+                if !SKIP_DIRS.any({ d => d == e.name }) { todo.push(rel) }
+            } else if e.kind is .File && looks_like_text(e.name) {
+                let small = match try std.sys.Fs.stat(std.path.join(root, rel)) {
+                    .Ok(info) => info.len <= 400_000,
+                    .Err(_) => false,
+                }
+                if small { out.push(rel) }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn project_read(root: str, path: str) -> str needs { std.sys.Fs } fails { octo.body.Blind } {
+    let rel = safe_rel(path) ?? fail octo.body.Blind { why: "the path is outside the project" }
+    let real = match try std.path.resolve(std.path.join(root, rel)) {
+        .Ok(p) => p,
+        .Err(_) => fail octo.body.Blind { why: "no such file" },
+    }
+    if !real.starts_with("$root/") { fail octo.body.Blind { why: "the path leads outside the project" } }
+    std.sys.Fs.read_text(real) catch {
+        std.sys.IoError { .. } => fail octo.body.Blind { why: "it cannot be read" },
+        std.Malformed { .. } => fail octo.body.Blind { why: "it is not a text file" },
+    }
+}
+
+/// Eyes over a real folder. `root` must already be resolved to its real path.
+pub layer Eyes.Project(root: str): octo.body.Eyes needs { std.sys.Fs } {
+    fn files() -> Vec<str> {
+        project_files(root)
+    }
+    fn read(path: str) -> str fails { octo.body.Blind } {
+        project_read(root, path)?
+    }
+}
+
+// ---------- ledger ----------
+
+pub struct Part {
+    who: str
+    calls: u64 = 0
+    ms: u64 = 0
+    tokens_in: u64 = 0
+    tokens_out: u64 = 0
+}
+
+pub struct TrailState {
+    t0: u64
+    rows: Vec<str> = []
+    parts: Vec<Part> = []
+    fallbacks: Vec<str> = []
+    lowest_free: u64 = 100
+}
+
+priv fn trail_new() -> std.sync.Mutex<TrailState> needs { std.sys.Clock } {
+    std.sync.Mutex.new<TrailState>(TrailState { t0: std.sys.Clock.now() })
+}
+
+priv fn trail_note(st: std.sync.Mutex<TrailState>, dir: str, quiet: bool, who: str, text: str) needs { std.sys.Fs, std.sys.Clock, octo.body.Vitals, octo.body.Person } {
+    let free = octo.body.Vitals.free_percent()
+    let now = std.sys.Clock.now()
+    let all = std.sync.Mutex.with<TrailState, str>(st, |mut s: TrailState| -> str {
+        let tenths = (now - s.t0) / 100_000_000
+        s.rows.push("{\"t\":${tenths / 10}.${tenths % 10},\"who\":${q(who)},\"free\":$free,\"note\":${q(text)}}")
+        if free < s.lowest_free { s.lowest_free = free }
+        std.text.join(s.rows, "\n")
+    })
+    if !dir.is_empty() { let _ = try std.sys.write_text(std.path.join(dir, "trace.jsonl"), "$all\n") }
+    if !quiet {
+        let name = who.clone()
+        if name.len() < 10 { name.push(std.text.repeat(" ", 10 - name.len())) }
+        octo.body.Person.tell("  [$name] free=$free%  ${octo.reflex.one_line(text, 130)}")
+    }
+}
+
+priv fn trail_spent(st: std.sync.Mutex<TrailState>, who: str, ms: u64, tokens_in: u64, tokens_out: u64) {
+    std.sync.Mutex.with<TrailState, ()>(st, |mut s: TrailState| -> () {
+        let at = loop (i: u64 = 0) {
+            if i >= s.parts.len() || s.parts[i].who == who { break i }
+            continue(i + 1)
+        }
+        if at == s.parts.len() { s.parts.push(Part { who: who.clone() }) }
+        s.parts[at].calls += 1
+        s.parts[at].ms += ms
+        s.parts[at].tokens_in += tokens_in
+        s.parts[at].tokens_out += tokens_out
+    })
+}
+
+/// Lets `main` read the totals for the run summary.
+pub service Tally {
+    /// Model use per part.
+    fn parts() -> Vec<Part>;
+    /// Every time a reflex stood in for a model.
+    fn fallbacks() -> Vec<str>;
+    fn lowest_free() -> u64;
+}
+
+/// The ledger on disk: every step goes to `trace.jsonl` in `dir` and, unless quiet, to the person.
+pub layer Ledger.Trail(dir: str, quiet: bool): octo.body.Ledger, Tally needs { std.sys.Fs, std.sys.Clock, octo.body.Vitals, octo.body.Person } {
+    let st: std.sync.Mutex<TrailState> = trail_new()
+
+    fn note(who: str, text: str) {
+        trail_note(st, dir, quiet, who, text)
+    }
+    fn fallback(what: str) {
+        std.sync.Mutex.with<TrailState, ()>(st, |mut s: TrailState| -> () { s.fallbacks.push(what.clone()) })
+    }
+    fn spent(who: str, ms: u64, tokens_in: u64, tokens_out: u64) {
+        trail_spent(st, who, ms, tokens_in, tokens_out)
+    }
+    fn parts() -> Vec<Part> {
+        std.sync.Mutex.with<TrailState, Vec<Part>>(st, |mut s: TrailState| -> Vec<Part> { s.parts.clone() })
+    }
+    fn fallbacks() -> Vec<str> {
+        std.sync.Mutex.with<TrailState, Vec<str>>(st, |mut s: TrailState| -> Vec<str> { s.fallbacks.clone() })
+    }
+    fn lowest_free() -> u64 {
+        std.sync.Mutex.with<TrailState, u64>(st, |mut s: TrailState| -> u64 { s.lowest_free })
+    }
+}
+
+// ---------- the gate ----------
+
+pub struct GateState {
+    /// Whether the whole suite has run yet, so `failing` means something.
+    known: bool = false
+    failing: Vec<str> = []
+    saved: Vec<str> = []
+    writes: u64 = 0
+    undone: u64 = 0
+}
+
+priv fn gate_new() -> std.sync.Mutex<GateState> {
+    std.sync.Mutex.new<GateState>(GateState {})
+}
+
+/// Ask the person. No answer at all (nobody at the terminal) is a refusal with its own reason.
+priv fn approve(question: str) needs { octo.body.Person } fails { octo.body.Refused } {
+    let answer = octo.body.Person.ask("$question [y/N] ") ?? fail octo.body.Refused { why: "nobody is at the terminal to approve it (mode is ask; use --mode auto to let the gate decide alone)" }
+    let a = std.text.lower(answer.trim())
+    if a != "y" && a != "yes" { fail octo.body.Refused { why: "the person said no" } }
+}
+
+priv fn gate_may_write(cfg: Config, path: str) fails { octo.body.Refused } {
+    if cfg.mode == "read-only" { fail octo.body.Refused { why: "the body is in read-only mode, so no file may be changed" } }
+    let rel = safe_rel(path) ?? fail octo.body.Refused { why: "$path is outside the project" }
+    for p in cfg.protect {
+        if octo.reflex.path_matches(p, rel) { fail octo.body.Refused { why: "$rel is protected ($p) and may not be changed" } }
+    }
+}
+
+priv fn fill(template: str, file: str) -> str {
+    template.replace("{file}", file)
+}
+
+priv fn run_suite(root: str, cfg: Config, only: str) -> octo.body.Tests needs { std.sys.Process } {
+    if cfg.suite.is_empty() { return octo.body.Tests { ran: 0, failing: [], text: "no test command is configured" } }
+    let line = if only.is_empty() || cfg.test_one.is_empty() { cfg.suite.clone() } else { fill(cfg.test_one, only) }
+    let ran = shell(line, root, cfg.command_seconds)
+    if ran.timed_out { return octo.body.Tests { ran: 0, failing: ["(could not run)"], text: "the tests timed out after ${cfg.command_seconds} s" } }
+    octo.reflex.condense_tests(ran.code, ran.out.replace("$root/", ""))
+}
+
+priv fn gate_tests(st: std.sync.Mutex<GateState>, root: str, cfg: Config, only: str) -> octo.body.Tests needs { std.sys.Process } {
+    let t = run_suite(root, cfg, only)
+    if only.is_empty() || cfg.test_one.is_empty() {
+        std.sync.Mutex.with<GateState, ()>(st, |mut s: GateState| -> () {
+            s.known = true
+            s.failing = t.failing.clone()
+        })
+    }
+    t
+}
+
+/// Keep the first version of every file a run changes, so the whole run can be undone.
+/// An edit whose original cannot be saved is refused: an edit that cannot be undone is not made.
+priv fn keep_original(st: std.sync.Mutex<GateState>, run_dir: str, rel: str, old: str) needs { std.sys.Fs } fails { octo.body.Refused } {
+    if run_dir.is_empty() { return }
+    let have = std.sync.Mutex.with<GateState, bool>(st, |mut s: GateState| -> bool { s.saved.contains(rel) })
+    if have { return }
+    let copy = std.path.join(std.path.join(run_dir, "backup"), rel)
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(copy) ?? run_dir.clone())
+    if (try std.sys.write_text(copy, old)).is_err() {
+        fail octo.body.Refused { why: "the original of $rel could not be saved for undo, so it was not changed" }
+    }
+    let list = std.sync.Mutex.with<GateState, str>(st, |mut s: GateState| -> str {
+        s.saved.push(rel.clone())
+        std.text.join(s.saved, "\n")
+    })
+    if (try std.sys.write_text(std.path.join(run_dir, "changed.txt"), "$list\n")).is_err() {
+        fail octo.body.Refused { why: "the list of changed files could not be saved for undo, so $rel was not changed" }
+    }
+}
+
+/// Put a file back and say truthfully whether that worked.
+priv fn put_back(full: str, rel: str, old: str) -> str needs { std.sys.Fs } {
+    if (try std.sys.write_text(full, old)).is_ok() { return "The file is back as it was." }
+    "WARNING: $rel could NOT be put back; the rejected edit is still on disk. Tell the person."
+}
+
+priv fn gate_write(st: std.sync.Mutex<GateState>, root: str, cfg: Config, run_dir: str, path: str, text: str) -> octo.body.Change needs { std.sys.Fs, std.sys.Process, octo.body.Person } fails { octo.body.Refused } {
+    gate_may_write(cfg, path)?
+    let rel = safe_rel(path) ?? fail octo.body.Refused { why: "$path is outside the project" }
+    let full = std.path.join(root, rel)
+    let old = std.sys.Fs.read_text(full) ?? fail octo.body.Refused { why: "$rel cannot be read" }
+    let diff = octo.reflex.brief_diff(rel, old, text)
+    if cfg.mode == "ask" {
+        octo.body.Person.tell("\nThe hand wants to change $rel:\n$diff")
+        approve("Apply this change?")?
+    }
+    keep_original(st, run_dir, rel, old)?
+    let _ = std.sys.write_text(full, text) catch {
+        std.sys.IoError { .. } => fail octo.body.Refused { why: "$rel could not be written" },
+    }
+    if !cfg.check.is_empty() {
+        let checked = shell(fill(cfg.check, rel), root, cfg.command_seconds)
+        if checked.code != 0 {
+            let back = put_back(full, rel, old)
+            return octo.body.Change { kept: false, text: "refused by the gate: the edit does not pass the check (${octo.reflex.one_line(octo.reflex.tail(checked.out, 4), 300)}). $back" }
+        }
+    }
+    if cfg.suite.is_empty() {
+        std.sync.Mutex.with<GateState, ()>(st, |mut s: GateState| -> () { s.writes += 1 })
+        return octo.body.Change { kept: true, text: "changed $rel:\n$diff" }
+    }
+    let before = std.sync.Mutex.with<GateState, Option<u64>>(st, |mut s: GateState| -> Option<u64> {
+        if s.known { .Some(s.failing.len()) } else { .None }
+    })
+    let after = run_suite(root, cfg, "")
+    let broken = after.failing.contains("(could not run)")
+    if before is .Some(was) {
+        if after.failing.len() > was || broken {
+            let back = put_back(full, rel, old)
+            std.sync.Mutex.with<GateState, ()>(st, |mut s: GateState| -> () { s.undone += 1 })
+            return octo.body.Change { kept: false, text: "UNDONE by the gate: the edit made things worse (${after.failing.len()} failing, was $was). $back\nthe edit was:\n$diff\ntests with the edit:\n${octo.reflex.clip(after.text, 900)}" }
+        }
+    }
+    std.sync.Mutex.with<GateState, ()>(st, |mut s: GateState| -> () {
+        s.known = true
+        s.failing = after.failing.clone()
+        s.writes += 1
+    })
+    let was = if before is .Some(n) { " (was $n failing)" } else { "" }
+    octo.body.Change { kept: true, text: "changed $rel:\n$diff\ntests after the change$was:\n${after.text}" }
+}
+
+priv fn gate_run(root: str, cfg: Config, line: str) -> octo.body.Ran needs { std.sys.Process, octo.body.Person } fails { octo.body.Refused } {
+    if cfg.mode == "read-only" { fail octo.body.Refused { why: "the body is in read-only mode, so only the tests may run" } }
+    for p in cfg.deny_run {
+        if octo.reflex.line_matches(p, line) { fail octo.body.Refused { why: "this command is on the deny list ($p)" } }
+    }
+    if !octo.reflex.any_line(cfg.allow_run, line) {
+        if cfg.mode != "ask" { fail octo.body.Refused { why: "this command is not on the allow list; add a pattern to allow_run in octo.toml to permit it" } }
+        octo.body.Person.tell("\nThe hand wants to run: $line")
+        approve("Run this command?")?
+    }
+    let ran = shell(line, root, cfg.command_seconds)
+    octo.body.Ran { code: ran.code, out: ran.out.replace("$root/", ""), timed_out: ran.timed_out }
+}
+
+/// Lets `main` read what the gate did, for the run summary.
+pub service GateCtrl {
+    /// (edits kept, edits undone)
+    fn counts() -> (u64, u64);
+}
+
+/// The gate. Every change and every command of a run passes through here, whatever a model said.
+pub layer Grip.Gate(root: str, cfg: Config, run_dir: str): octo.body.Grip, GateCtrl needs { std.sys.Fs, std.sys.Process, octo.body.Person } {
+    let st: std.sync.Mutex<GateState> = gate_new()
+
+    fn may_write(path: str) fails { octo.body.Refused } {
+        gate_may_write(cfg, path)?
+    }
+    fn write(path: str, text: str) -> octo.body.Change fails { octo.body.Refused } {
+        gate_write(st, root, cfg, run_dir, path, text)?
+    }
+    fn run(line: str) -> octo.body.Ran fails { octo.body.Refused } {
+        gate_run(root, cfg, line)?
+    }
+    fn tests(only: str) -> octo.body.Tests {
+        gate_tests(st, root, cfg, only)
+    }
+    fn failing() -> u64 {
+        std.sync.Mutex.with<GateState, u64>(st, |mut s: GateState| -> u64 { s.failing.len() })
+    }
+    fn counts() -> (u64, u64) {
+        std.sync.Mutex.with<GateState, (u64, u64)>(st, |mut s: GateState| -> (u64, u64) { (s.writes, s.undone) })
+    }
+}
+
+/// Put back every file the run in `run_dir` changed. Returns the paths restored.
+pub fn undo_run(root: str, run_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let done: Vec<str> = []
+    let list = std.sys.Fs.read_text(std.path.join(run_dir, "changed.txt")) ?? ""
+    for rel in list.lines() {
+        if safe_rel(rel) is .Some(path) {
+            let copy = std.path.join(std.path.join(run_dir, "backup"), path)
+            let kept: Option<str> = try std.sys.Fs.read_text(copy)
+            if kept is .Some(old) {
+                if (try std.sys.write_text(std.path.join(root, path), old)).is_ok() { done.push(path) }
+            }
+        }
+    }
+    done
+}
+
+// ---------- the voice ----------
+
+pub struct Started {
+    name: str
+    pid: u64
+}
+
+pub struct VoiceState {
+    /// The heavy model that holds the machine's memory right now.
+    holder: str = ""
+    started: Vec<Started> = []
+}
+
+priv fn voice_new() -> std.sync.Mutex<VoiceState> {
+    std.sync.Mutex.new<VoiceState>(VoiceState {})
+}
+
+priv fn quick() -> http.RequestOptions {
+    http.RequestOptions { timeout: .Some(http.ClientTimeout { connect_ms: 1500, headers_ms: 3000, total_ms: 3000, idle_ms: 3000 }) }
+}
+
+/// Whether a model's server answers at all.
+pub fn alive(m: Model) -> bool needs { http.Client } {
+    (try http.Client.get("${m.url}/models", quick())).is_ok()
+}
+
+priv fn pids_file(state_dir: str) -> str {
+    std.path.join(state_dir, "started.pids")
+}
+
+priv fn save_pids(st: std.sync.Mutex<VoiceState>, state_dir: str) needs { std.sys.Fs } {
+    let text = std.sync.Mutex.with<VoiceState, str>(st, |mut s: VoiceState| -> str {
+        let rows: Vec<str> = []
+        for x in s.started { rows.push("${x.pid}\t${x.name}") }
+        std.text.join(rows, "\n")
+    })
+    let _ = try std.sys.write_text(pids_file(state_dir), "$text\n")
+}
+
+priv fn stop_pid(pid: u64) needs { std.sys.Process, std.sys.Clock } {
+    let _ = try std.sys.Process.kill(pid, 15)
+    for _ in 0..30 {
+        if (try std.sys.Process.kill(pid, 0)).is_err() { return }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    let _ = try std.sys.Process.kill(pid, 9)
+}
+
+/// Start a model's server and wait until it answers.
+priv fn start_server(st: std.sync.Mutex<VoiceState>, m: Model, state_dir: str) needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { octo.body.Mute } {
+    let log = std.path.join(state_dir, "server-${m.name}.log")
+    let ran = shell("nohup ${m.start} >> '$log' 2>&1 & echo $$!", "", 20)
+    let pid = std.num.parse_u64(ran.out.trim()) ?? fail octo.body.Mute { why: "could not start ${m.name}: ${octo.reflex.one_line(ran.out, 160)}" }
+    std.sync.Mutex.with<VoiceState, ()>(st, |mut s: VoiceState| -> () { s.started.push(Started { name: m.name.clone(), pid }) })
+    save_pids(st, state_dir)
+    for _ in 0..(m.ready_seconds * 2) {
+        if alive(m) { return }
+        if (try std.sys.Process.kill(pid, 0)).is_err() { fail octo.body.Mute { why: "the server for ${m.name} exited while starting; see $log" } }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    fail octo.body.Mute { why: "the server for ${m.name} did not answer within ${m.ready_seconds} s; see $log" }
+}
+
+/// Make `other` give the machine's memory back: ask it to release, or stop the server octo started.
+priv fn free_model(st: std.sync.Mutex<VoiceState>, other: Model, state_dir: str) needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs, octo.body.Ledger } {
+    if !other.release.is_empty() {
+        let ok = (try http.Client.post(other.release, .Json("{}"), quick())).is_ok()
+        octo.body.Ledger.note("spine", if ok { "asked ${other.name} to release its memory" } else { "${other.name} did not answer a release request" })
+        return
+    }
+    let pid = std.sync.Mutex.with<VoiceState, u64>(st, |mut s: VoiceState| -> u64 {
+        let found: u64 = 0
+        let rest: Vec<Started> = []
+        for x in s.started {
+            if x.name == other.name { found = x.pid } else { rest.push(x.clone()) }
+        }
+        s.started = rest
+        found
+    })
+    if pid == 0 {
+        octo.body.Ledger.note("spine", "cannot free ${other.name}: octo did not start it and it has no release URL")
+        return
+    }
+    stop_pid(pid)
+    save_pids(st, state_dir)
+    octo.body.Ledger.note("spine", "stopped ${other.name} to free its memory")
+}
+
+priv fn usage(body: str, key: str) -> u64 fails { std.json.Bad } {
+    std.json.Cursor.new(body).field("usage")?.u64_or(key, 0)?
+}
+
+priv fn voice_ask(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str, role: octo.body.Role, request: str) -> str needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs, octo.body.Ledger } fails { octo.body.Mute } {
+    let m = cfg.model_for(role) ?? fail octo.body.Mute { why: "no model in slot ${role.name()}" }
+    let t0 = std.sys.Clock.now()
+    if m.heavy {
+        let holder = std.sync.Mutex.with<VoiceState, str>(st, |mut s: VoiceState| -> str {
+            let was = s.holder.clone()
+            s.holder = m.name.clone()
+            was
+        })
+        if !holder.is_empty() && holder != m.name {
+            if cfg.model(holder) is .Some(other) { free_model(st, other, state_dir) }
+        }
+    }
+    if !m.start.is_empty() && !alive(m) { start_server(st, m, state_dir)? }
+    let key = if m.key_env.is_empty() { "" } else { std.sys.Env.var(m.key_env) ?? "" }
+    let long: u64 = 900_000
+    let opts = http.RequestOptions {
+        bearer: if key.is_empty() { .None } else { .Some(key) },
+        timeout: .Some(http.ClientTimeout { connect_ms: 5000, headers_ms: long, total_ms: long, idle_ms: long }),
+        max_response_bytes: .Some(16_000_000),
+    }
+    let url = "${m.url}/chat/completions"
+    let resp = match try http.Client.post(url, .Json("{\"model\":${q(m.id)},${request[1..]}"), opts) {
+        .Ok(r) => r,
+        .Err(_) => fail octo.body.Mute { why: "cannot reach ${m.name} at $url (is its server running?)" },
+    }
+    let body = std.text.from_utf8_lossy(resp.bytes())
+    if resp.status < 200 || resp.status >= 300 { fail octo.body.Mute { why: "${m.name} answered HTTP ${resp.status}: ${octo.reflex.one_line(body, 240)}" } }
+    let ms = (std.sys.Clock.now() - t0) / 1_000_000
+    let tokens_in = usage(body, "prompt_tokens") ?? 0
+    let tokens_out = usage(body, "completion_tokens") ?? 0
+    octo.body.Ledger.spent(role.name(), ms, tokens_in, tokens_out)
+    octo.body.Ledger.note(role.name(), "${ms / 1000}.${ms % 1000 / 100}s  in=$tokens_in out=$tokens_out  (${m.name})")
+    body
+}
+
+priv fn voice_shutdown(st: std.sync.Mutex<VoiceState>, state_dir: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let pids = std.sync.Mutex.with<VoiceState, Vec<u64>>(st, |mut s: VoiceState| -> Vec<u64> {
+        let out: Vec<u64> = []
+        for x in s.started { out.push(x.pid) }
+        s.started = []
+        out
+    })
+    for pid in pids { stop_pid(pid) }
+    let _ = try std.sys.Fs.remove(pids_file(state_dir))
+}
+
+/// The voice of every part: one chat request to the model in a slot.
+/// It also keeps the one rule about memory: two heavy models are never loaded at once.
+pub layer Voice.Live(cfg: Config, state_dir: str): octo.body.Voice needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs, octo.body.Ledger } {
+    let st: std.sync.Mutex<VoiceState> = voice_new()
+    defer voice_shutdown(st, state_dir)
+
+    fn ask(role: octo.body.Role, request: str) -> str fails { octo.body.Mute } {
+        voice_ask(st, cfg, state_dir, role, request)?
+    }
+    fn fitted(role: octo.body.Role) -> bool {
+        cfg.model_for(role) is .Some(_)
+    }
+}
+
+/// Stop model servers that an earlier, interrupted run of octo started and never stopped.
+pub fn sweep(state_dir: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let text = std.sys.Fs.read_text(pids_file(state_dir)) ?? ""
+    let n: u64 = 0
+    for row in text.lines() {
+        let parts = row.split("\t")
+        if parts.len() == 2 {
+            let id: Option<u64> = try std.num.parse_u64(parts[0])
+            if id is .Some(pid) {
+                // Only a process that still looks like a model server is stopped; a reused pid is left alone.
+                let what = shell("ps -p $pid -o command=", "", 10).out
+                if what.contains("serve") {
+                    stop_pid(pid)
+                    n += 1
+                }
+            }
+        }
+    }
+    let _ = try std.sys.Fs.remove(pids_file(state_dir))
+    n
+}

@@ -1,0 +1,44 @@
+/// Pattern matching for permissions: which paths are protected, which commands may run.
+namespace octo.reflex
+
+priv fn wild(p: str, pi: u64, t: str, ti: u64, path: bool) -> bool {
+    if pi == p.len() { return ti == t.len() }
+    let c: u8 = p.byte(pi)
+    if c != '*' {
+        return ti < t.len() && t.byte(ti) == c && wild(p, pi + 1, t, ti + 1, path)
+    }
+    let deep = !path || (pi + 1 < p.len() && p.byte(pi + 1) == '*')
+    let next = if path && deep { pi + 2 } else { pi + 1 }
+    loop (k: u64 = ti) {
+        if wild(p, next, t, k, path) { break true }
+        if k == t.len() { break false }
+        if !deep && t.byte(k) == '/' { break false }
+        continue(k + 1)
+    }
+}
+
+/// Path glob: `*` stays inside one folder, `**` crosses folders, a trailing `/` covers everything below.
+pub fn path_matches(pattern: str, path: str) -> bool {
+    if pattern.ends_with("/") { return path.starts_with(pattern) }
+    if wild(pattern, 0, path, 0, true) { return true }
+    pattern.starts_with("**/") && path_matches(pattern[3..], path)
+}
+
+/// Command pattern: `*` matches any run of characters.
+pub fn line_matches(pattern: str, line: str) -> bool {
+    wild(pattern.trim(), 0, line.trim(), 0, false)
+}
+
+pub fn any_path(patterns: Vec<str>, path: str) -> bool {
+    for p in patterns {
+        if path_matches(p, path) { return true }
+    }
+    false
+}
+
+pub fn any_line(patterns: Vec<str>, line: str) -> bool {
+    for p in patterns {
+        if line_matches(p, line) { return true }
+    }
+    false
+}

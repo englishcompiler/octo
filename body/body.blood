@@ -1,0 +1,119 @@
+/// The anatomy. This file is the contract every part is compiled against.
+///
+/// A part can only do what the services in its `needs` row allow:
+///   brain  needs { Voice }                 it can talk to its model and nothing else
+///   legs   needs { Voice, Eyes, Ledger }   they can look, never change or run
+///   hands  needs { Voice, Eyes, Grip, .. } they act, but only through the gate behind `Grip`
+/// Only `main` can hand out the real machine, so these rows are checked by the compiler.
+namespace octo.body
+
+/// The five places a model can sit. The slots are fixed; which model fills each one is configuration.
+@derive(Copy, Eq)
+pub enum Role {
+    Brain
+    HandWrite
+    HandRun
+    LegFind
+    LegRead
+}
+
+pub const ROLES: [Role; 5] = [Role.Brain, Role.HandWrite, Role.HandRun, Role.LegFind, Role.LegRead]
+
+/// The slot's name as it is written in `octo.toml` and on the command line.
+pub fn Role.name(r: Role) -> str {
+    match r {
+        .Brain => "brain",
+        .HandWrite => "hand_write",
+        .HandRun => "hand_run",
+        .LegFind => "leg_find",
+        .LegRead => "leg_read",
+    }
+}
+
+pub fn Role.parse(name: str) -> Option<Role> {
+    for r in ROLES {
+        if r.name() == name { return .Some(r) }
+    }
+    .None
+}
+
+/// A model could not answer.
+pub struct Mute { why: str }
+
+/// The eyes could not read something.
+pub struct Blind { why: str }
+
+/// The gate said no.
+pub struct Refused { why: str }
+
+/// What running a command gave back.
+pub struct Ran {
+    code: u64
+    out: str
+    timed_out: bool = false
+}
+
+/// What a test run means, already boiled down for a small model.
+pub struct Tests {
+    ran: u64
+    failing: Vec<str>
+    text: str
+}
+
+/// What the gate did with an edit.
+pub struct Change {
+    kept: bool
+    text: str
+}
+
+/// A part speaks to the model in its slot. It never learns which model that is.
+pub service Voice {
+    /// Send one chat request (a JSON object without `model`) and get the reply's JSON back.
+    fn ask(role: Role, request: str) -> str fails { Mute };
+    /// Whether a model sits in this slot. Legs may be left to reflexes alone.
+    fn fitted(role: Role) -> bool;
+}
+
+/// Looking at the project. Read-only by construction: there is no write here.
+pub service Eyes {
+    /// Every readable text file, relative to the project root, sorted.
+    fn files() -> Vec<str>;
+    fn read(path: str) -> str fails { Blind };
+}
+
+/// Acting on the project. Every call goes through the gate that implements this.
+pub service Grip {
+    /// Whether this path may be changed at all, asked before a hand spends a model call on it.
+    fn may_write(path: str) fails { Refused };
+    /// Replace one file's text. The gate checks permission, runs the tests, and undoes a change that makes things worse.
+    fn write(path: str, text: str) -> Change fails { Refused };
+    /// Run one shell line in the project root.
+    fn run(line: str) -> Ran fails { Refused };
+    /// Run the project's tests: all of them (`""`) or one test file.
+    fn tests(only: str) -> Tests;
+    /// How many tests were failing the last time the whole suite ran.
+    fn failing() -> u64;
+}
+
+/// The run's memory: what happened, in order.
+pub service Ledger {
+    fn note(who: str, text: str);
+    /// A reflex had to stand in for a model.
+    fn fallback(what: str);
+    /// One model call's cost.
+    fn spent(who: str, ms: u64, tokens_in: u64, tokens_out: u64);
+}
+
+/// The human at the terminal.
+pub service Person {
+    /// Show `prompt` and wait for one line. `.None` when nobody can answer.
+    fn ask(prompt: str) -> Option<str>;
+    fn tell(text: str);
+}
+
+/// The body's own state.
+pub service Vitals {
+    /// Free memory, 0 to 100.
+    fn free_percent() -> u64;
+    fn rest(ms: u64);
+}

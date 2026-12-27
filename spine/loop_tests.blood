@@ -1,0 +1,117 @@
+namespace octo.spine
+
+const SRC: str = "RATE = 5\n\ndef available(stock, sku):\n    return stock.on_hand[sku]\n"
+const FIX: str = "<<<<<<< SEARCH\n    return stock.on_hand[sku]\n=======\n    return stock.on_hand[sku] - stock.reserved.get(sku, 0)\n>>>>>>> REPLACE"
+
+priv fn says(text: str) -> str {
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":${octo.reflex.q(text)}}}]}"
+}
+
+/// A brain reply that calls one limb.
+priv fn calls(name: str, args: str) -> str {
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":${octo.reflex.q(name)},\"arguments\":${octo.reflex.q(args)}}}]}}]}"
+}
+
+priv fn times(reply: str, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..n { out.push(reply.clone()) }
+    out
+}
+
+/// Memory is short and stays short.
+priv layer Vitals.Starved: octo.body.Vitals {
+    fn free_percent() -> u64 { 5 }
+    fn rest(ms: u64) {
+        let _ = ms
+    }
+}
+
+test "a whole task: look, read, fix, and a finish the gate agrees with" {
+    let script: Vec<str> = [
+        calls("hand_run", "{\"goal\":\"run the tests\"}"),
+        calls("leg_read", "{\"path\":\"inv.py\",\"lines\":\"3-4\"}"),
+        calls("hand_write", "{\"path\":\"inv.py\",\"instruction\":\"available must subtract reserved stock\"}"),
+        says(FIX),
+        calls("finish", "{\"summary\":\"fixed available\"}"),
+    ]
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        let mind = octo.brain.Mind.new("you are the brain", "fix the failing test")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.done && out.clean
+        assert out.text == "brain finished: fixed available"
+        assert out.turns == 4 && out.writes == 1 && out.pushbacks == 0 && out.repeats == 0
+        assert octo.body.FakeGripCtrl.writes().len() == 1
+        let asked = octo.body.ScriptCtrl.asked()
+        assert asked.len() == 5
+        assert asked[1].contains("1 of 4 tests fail") && asked[3].starts_with("hand_write: ")
+        assert asked[2].contains("   3: def available(stock, sku):")
+    }
+}
+
+test "finish is not believed while tests fail" {
+    let done = calls("finish", "{\"summary\":\"all good\"}")
+    provide { octo.body.Voice.Script(times(done, 3)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        let mind = octo.brain.Mind.new("s", "t")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.pushbacks == 2 && out.turns == 3
+        assert out.done && !out.clean
+        assert octo.body.ScriptCtrl.asked()[1].contains("not finished. The gate ran the tests:")
+    }
+}
+
+test "a brain that repeats itself is stopped" {
+    let same = calls("leg_find", "{\"what\":\"available\"}")
+    provide { octo.body.Voice.Script(times(same, 8)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        let mind = octo.brain.Mind.new("s", "t")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert !out.done && out.repeats == 4 && out.turns == 5
+        assert out.text == "stopped by the spine: the brain kept repeating the same call"
+    }
+}
+
+test "after six look-only turns the spine tells the brain to act" {
+    let script: Vec<str> = []
+    for i in 0..7 { script.push(calls("leg_read", "{\"path\":\"inv.py\",\"lines\":\"1\",\"question\":\"q$i\"}")) }
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        let mind = octo.brain.Mind.new("s", "t")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.nudges == 1
+        assert out.text == "the brain went quiet: the script has no more replies"
+        let asked = octo.body.ScriptCtrl.asked()
+        assert !asked[5].contains("[spine]")
+        assert asked[6].contains("[spine] You have looked for several turns without changing anything, and 14 turns remain.")
+    }
+}
+
+test "a reply without a limb call is sent back" {
+    provide { octo.body.Voice.Script([says("I think the bug is in available."), calls("finish", "{\"summary\":\"x\"}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        let mind = octo.brain.Mind.new("s", "t")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.bad_calls == 1
+        assert octo.body.ScriptCtrl.asked()[1].contains("{\"role\":\"user\",\"content\":\"You must call a limb.\"}")
+    }
+}
+
+test "no turn starts while memory is short" {
+    provide { octo.body.Voice.Script([calls("finish", "{}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved } {
+        let mind = octo.brain.Mind.new("s", "t")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.text == "stopped by the spine: free memory stayed under 15%"
+        assert out.turns == 0 && octo.body.ScriptCtrl.asked().len() == 0
+    }
+}
+
+test "a mute brain ends the task with the reason" {
+    provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        let mind = octo.brain.Mind.new("s", "t")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.text == "the brain went quiet: the script has no more replies"
+    }
+}

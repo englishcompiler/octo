@@ -1,0 +1,186 @@
+/// Stand-ins for the real machine, so every part can be tested with no model and no disk.
+namespace octo.body
+
+pub struct ScriptState {
+    replies: Vec<str>
+    asked: Vec<str> = []
+    next: u64 = 0
+}
+
+/// A voice that answers from a list, in order, and remembers what it was asked.
+pub layer Voice.Script(replies: Vec<str>): Voice, ScriptCtrl {
+    let st: std.sync.Mutex<ScriptState> = script_new(replies)
+
+    fn ask(role: Role, request: str) -> str fails { Mute } {
+        script_take(st, role, request)?
+    }
+    fn fitted(role: Role) -> bool {
+        let _ = role
+        true
+    }
+    fn asked() -> Vec<str> {
+        std.sync.Mutex.with<ScriptState, Vec<str>>(st, |mut s: ScriptState| -> Vec<str> { s.asked.clone() })
+    }
+}
+
+/// Lets a test see what the scripted voice was asked.
+pub service ScriptCtrl {
+    fn asked() -> Vec<str>;
+}
+
+priv fn script_new(replies: Vec<str>) -> std.sync.Mutex<ScriptState> {
+    std.sync.Mutex.new<ScriptState>(ScriptState { replies: replies.clone() })
+}
+
+priv fn script_take(st: std.sync.Mutex<ScriptState>, role: Role, request: str) -> str fails { Mute } {
+    let got = std.sync.Mutex.with<ScriptState, Option<str>>(st, |mut s: ScriptState| -> Option<str> {
+        s.asked.push("${role.name()}: $request")
+        let r = s.replies.get_cloned(s.next)
+        s.next += 1
+        r
+    })
+    match got {
+        .Some(text) => text,
+        .None => fail Mute { why: "the script has no more replies" },
+    }
+}
+
+/// A voice with no model in any slot: parts must fall back to their reflexes.
+pub layer Voice.Absent: Voice {
+    fn ask(role: Role, request: str) -> str fails { Mute } {
+        let _ = request
+        fail Mute { why: "no model in slot ${role.name()}" }
+    }
+    fn fitted(role: Role) -> bool {
+        let _ = role
+        false
+    }
+}
+
+/// A project held in memory: pairs of (path, text).
+pub layer Eyes.Memory(project: Vec<(str, str)>): Eyes {
+    fn files() -> Vec<str> {
+        let out: Vec<str> = []
+        for f in project { out.push(f.0.clone()) }
+        out.sort()
+        out
+    }
+    fn read(path: str) -> str fails { Blind } {
+        for f in project {
+            if f.0 == path { return f.1.clone() }
+        }
+        fail Blind { why: "no such file: $path" }
+    }
+}
+
+/// A ledger that forgets.
+pub layer Ledger.Quiet: Ledger {
+    fn note(who: str, text: str) {
+        let _ = who
+        let _ = text
+    }
+    fn fallback(what: str) {
+        let _ = what
+    }
+    fn spent(who: str, ms: u64, tokens_in: u64, tokens_out: u64) {
+        let _ = who
+        let _ = ms + tokens_in + tokens_out
+    }
+}
+
+pub struct AnswersState {
+    answers: Vec<str>
+    next: u64 = 0
+    told: Vec<str> = []
+}
+
+/// A person who answers from a list and then falls silent. What they were told is kept.
+pub layer Person.Scripted(answers: Vec<str>): Person, PersonCtrl {
+    let st: std.sync.Mutex<AnswersState> = answers_new(answers)
+
+    fn ask(prompt: str) -> Option<str> {
+        std.sync.Mutex.with<AnswersState, Option<str>>(st, |mut s: AnswersState| -> Option<str> {
+            s.told.push(prompt.clone())
+            let a = s.answers.get_cloned(s.next)
+            s.next += 1
+            a
+        })
+    }
+    fn tell(text: str) {
+        std.sync.Mutex.with<AnswersState, ()>(st, |mut s: AnswersState| -> () { s.told.push(text.clone()) })
+    }
+    fn told() -> Vec<str> {
+        std.sync.Mutex.with<AnswersState, Vec<str>>(st, |mut s: AnswersState| -> Vec<str> { s.told.clone() })
+    }
+}
+
+pub service PersonCtrl {
+    fn told() -> Vec<str>;
+}
+
+priv fn answers_new(answers: Vec<str>) -> std.sync.Mutex<AnswersState> {
+    std.sync.Mutex.new<AnswersState>(AnswersState { answers: answers.clone() })
+}
+
+/// Plenty of memory, and no real waiting.
+pub layer Vitals.Calm: Vitals {
+    fn free_percent() -> u64 { 80 }
+    fn rest(ms: u64) {
+        let _ = ms
+    }
+}
+
+pub struct FakeGripState {
+    writes: Vec<(str, str)> = []
+    lines: Vec<str> = []
+    failing: u64 = 1
+}
+
+/// A gate for tests: it refuses `tests/`, remembers what it was asked to do, and reports canned test results.
+pub layer Grip.Fake: Grip, FakeGripCtrl {
+    let st: std.sync.Mutex<FakeGripState> = fake_grip_new()
+
+    fn may_write(path: str) fails { Refused } {
+        if path.starts_with("tests/") { fail Refused { why: "files under tests/ may not be changed" } }
+    }
+    fn write(path: str, text: str) -> Change fails { Refused } {
+        if path.starts_with("tests/") { fail Refused { why: "files under tests/ may not be changed" } }
+        std.sync.Mutex.with<FakeGripState, ()>(st, |mut s: FakeGripState| -> () {
+            s.writes.push((path.clone(), text.clone()))
+            s.failing = 0
+        })
+        Change { kept: true, text: "changed $path\ntests after the change:\nall 4 tests pass" }
+    }
+    fn run(line: str) -> Ran fails { Refused } {
+        if line.contains("rm ") { fail Refused { why: "this command is on the deny list" } }
+        std.sync.Mutex.with<FakeGripState, ()>(st, |mut s: FakeGripState| -> () { s.lines.push(line.clone()) })
+        Ran { code: 0, out: "ran $line\n" }
+    }
+    fn tests(only: str) -> Tests {
+        let n = fake_grip_failing(st)
+        if !only.is_empty() { return Tests { ran: 1, failing: [], text: "all 1 tests pass" } }
+        if n == 0 { return Tests { ran: 4, failing: [], text: "all 4 tests pass" } }
+        Tests { ran: 4, failing: ["test_total"], text: "1 of 4 tests fail:\nFAIL test_total (tests/test_a.py:9)" }
+    }
+    fn failing() -> u64 { fake_grip_failing(st) }
+    fn writes() -> Vec<(str, str)> {
+        std.sync.Mutex.with<FakeGripState, Vec<(str, str)>>(st, |mut s: FakeGripState| -> Vec<(str, str)> { s.writes.clone() })
+    }
+    fn lines() -> Vec<str> {
+        std.sync.Mutex.with<FakeGripState, Vec<str>>(st, |mut s: FakeGripState| -> Vec<str> { s.lines.clone() })
+    }
+}
+
+/// Lets a test see what the fake gate was asked to do.
+pub service FakeGripCtrl {
+    fn writes() -> Vec<(str, str)>;
+    fn lines() -> Vec<str>;
+}
+
+priv fn fake_grip_new() -> std.sync.Mutex<FakeGripState> {
+    std.sync.Mutex.new<FakeGripState>(FakeGripState {})
+}
+
+priv fn fake_grip_failing(st: std.sync.Mutex<FakeGripState>) -> u64 {
+    std.sync.Mutex.with<FakeGripState, u64>(st, |mut s: FakeGripState| -> u64 { s.failing })
+}

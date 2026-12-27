@@ -1,0 +1,86 @@
+/// SEARCH/REPLACE edit blocks: the only form in which a hand may propose a change.
+namespace octo.reflex
+
+/// An edit that cannot be applied, with the reason a small model can act on.
+pub struct BadEdit { why: str }
+
+pub struct Block {
+    search: Vec<str>
+    replace: Vec<str>
+}
+
+priv fn is_rule(line: str, c: u8) -> bool {
+    let t = std.text.trim_end(line)
+    if t.len() < 5 { return false }
+    for i in 0..t.len() {
+        if t.byte(i) != c { return false }
+    }
+    true
+}
+
+/// The blocks in a model's reply. Text around them is ignored.
+pub fn parse_blocks(reply: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let search: Vec<str> = []
+    let replace: Vec<str> = []
+    let state: u64 = 0
+    for raw in reply.lines() {
+        let line = std.text.trim_end(raw)
+        if state == 0 {
+            if line.starts_with("<<<<<") && line.ends_with("SEARCH") {
+                state = 1
+                search = []
+                replace = []
+            }
+        } else if state == 1 {
+            if is_rule(line, '=') { state = 2 } else { search.push(raw.clone()) }
+        } else if line.starts_with(">>>>>") && line.ends_with("REPLACE") {
+            out.push(Block { search: search.clone(), replace: replace.clone() })
+            state = 0
+        } else {
+            replace.push(raw.clone())
+        }
+    }
+    out
+}
+
+priv fn same_lines(have: Vec<str>, at: u64, want: Vec<str>, loose: bool) -> bool {
+    for k in 0..want.len() {
+        let same = if loose { std.text.trim_end(have[at + k]) == std.text.trim_end(want[k]) } else { have[at + k] == want[k] }
+        if !same { return false }
+    }
+    true
+}
+
+priv fn spots(have: Vec<str>, want: Vec<str>, loose: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if want.len() == 0 || want.len() > have.len() { return out }
+    for i in 0..=(have.len() - want.len()) {
+        if same_lines(have, i, want, loose) { out.push(i) }
+    }
+    out
+}
+
+/// Apply every block in `reply` to `old`. Each SEARCH must match whole lines of the file exactly once
+/// (trailing spaces are forgiven). Nothing is applied unless everything applies.
+pub fn apply_blocks(old: str, reply: str) -> str fails { BadEdit } {
+    let blocks = parse_blocks(reply)
+    if blocks.len() == 0 { fail BadEdit { why: "no SEARCH/REPLACE block found in the reply" } }
+    let lines = old.lines()
+    for b in blocks {
+        if b.search.len() == 0 { fail BadEdit { why: "a SEARCH block is empty; copy the lines to change from the file" } }
+        let exact = spots(lines, b.search, false)
+        let found = if exact.len() == 0 { spots(lines, b.search, true) } else { exact }
+        let shown = clip(std.text.join(b.search, "\n"), 300)
+        if found.len() == 0 { fail BadEdit { why: "this SEARCH text is not in the file exactly as written:\n$shown" } }
+        if found.len() > 1 { fail BadEdit { why: "this SEARCH text occurs ${found.len()} times; include more surrounding lines:\n$shown" } }
+        let at = found[0]
+        let next: Vec<str> = lines.slice(0, at)
+        for r in b.replace { next.push(r.clone()) }
+        for i in (at + b.search.len())..lines.len() { next.push(lines[i].clone()) }
+        lines = next
+    }
+    let out = std.text.join(lines, "\n")
+    if old.ends_with("\n") && lines.len() > 0 { out.push("\n") }
+    out
+}

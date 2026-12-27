@@ -1,0 +1,63 @@
+namespace octo.brain
+
+const REPLY: str = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"leg_read","arguments":"{\"path\": \"a.py\", \"lines\": \"3-9\"}"}},{"id":"c2","type":"function","function":{"name":"hand_run","arguments":"{\"goal\": \"run the tests\"}"}}]}}],"usage":{"prompt_tokens":812,"completion_tokens":40}}"#
+
+test "the tool list is valid JSON with the five limbs" {
+    let list = std.json.Cursor.new(TOOLS)
+    let names: Vec<str> = []
+    while list.next_elem()? is .Some(t) { names.push(t.field("function")?.field("name")?.as_str()?) }
+    assert names == ["hand_run", "leg_find", "leg_read", "hand_write", "finish"]
+}
+
+test "one turn: the request carries the conversation and the reply becomes limb calls" {
+    provide { octo.body.Voice.Script([REPLY]) } {
+        let mind = Mind.new("you are the brain", "fix the tests")
+        let turn = mind.next()?
+        assert turn.calls.len() == 2
+        assert turn.calls[0].name == "leg_read" && turn.calls[0].id == "c1"
+        assert turn.calls[0].arg("path") == "a.py" && turn.calls[0].arg("lines") == "3-9"
+        assert turn.calls[0].arg("question") == ""
+        assert turn.calls[1].arg("goal") == "run the tests"
+        let asked = octo.body.ScriptCtrl.asked()[0]
+        assert asked.starts_with("brain: {\"max_tokens\":1500,\"tools\":[")
+        assert asked.ends_with("\"tool_choice\":\"required\",\"messages\":[{\"role\":\"system\",\"content\":\"you are the brain\"},{\"role\":\"user\",\"content\":\"fix the tests\"}]}")
+        mind.feel("c1", "   3: x = 1")
+        mind.feel("c2", "all 4 tests pass")
+        let again = mind.request()
+        assert std.json.Cursor.new(again).field("messages")?.index(2)?.field("tool_calls")?.index(1)?.field("id")?.as_str()? == "c2"
+        assert again.contains("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"   3: x = 1\"}")
+    }
+}
+
+test "a number where text was expected is still read" {
+    let c = Call { id: "x", name: "leg_read", args: "{\"path\":\"a.py\",\"lines\":40}" }
+    assert c.arg("lines") == "40"
+    let broken = Call { id: "x", name: "leg_read", args: "{not json" }
+    assert broken.arg("path") == ""
+}
+
+test "a reply that is not a chat completion leaves the brain mute" {
+    provide { octo.body.Voice.Script(["{\"error\":\"model not found\"}"]) } {
+        let mind = Mind.new("s", "t")
+        assert (try mind.next()).is_err()
+    }
+}
+
+test "fitting drops whole old turns and keeps the task" {
+    let mind = Mind.new("system", "task")
+    for i in 0..6 {
+        mind.msgs.push(Msg { role: "assistant", content: "", calls: "[]" })
+        mind.feel("c$i", std.text.repeat("x", 1000))
+    }
+    mind.fit(3000)
+    assert mind.size() <= 3000
+    assert mind.msgs[0].role == "system" && mind.msgs[1].content == "task"
+    assert mind.msgs[2].role == "assistant"
+}
+
+test "a nudge is appended to the newest message" {
+    let mind = Mind.new("system", "task")
+    mind.feel("c1", "result")
+    mind.nudge("act now")
+    assert mind.msgs[2].content == "result\n\n[spine] act now"
+}

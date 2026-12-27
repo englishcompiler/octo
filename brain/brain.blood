@@ -1,0 +1,147 @@
+/// The brain. It decides which limb moves next, and it can do nothing else:
+/// every function here needs only `Voice`, so no file can be read and no command run from this file.
+namespace octo.brain
+
+/// The limbs the brain can call, as the chat API's tool list. Two hands, two legs, and `finish`.
+pub const TOOLS: str = r#"[{"type":"function","function":{"name":"hand_run","description":"Run all tests, one test file, or one command. Returns failing tests with their assertion lines.","parameters":{"type":"object","properties":{"goal":{"type":"string","description":"what to run, in plain words"}},"required":["goal"]}}},{"type":"function","function":{"name":"leg_find","description":"Search the project for text. Returns matching lines and the file list.","parameters":{"type":"object","properties":{"what":{"type":"string","description":"what to look for: a name or a few words"}},"required":["what"]}}},{"type":"function","function":{"name":"leg_read","description":"Look inside one file: the lines that answer a question, or an exact line range.","parameters":{"type":"object","properties":{"path":{"type":"string"},"question":{"type":"string","description":"what you want to know about the file"},"lines":{"type":"string","description":"optional exact range such as 40-60; returns those lines as they are"}},"required":["path"]}}},{"type":"function","function":{"name":"hand_write","description":"Change one file according to a precise instruction. The checks run afterwards.","parameters":{"type":"object","properties":{"path":{"type":"string"},"instruction":{"type":"string"}},"required":["path","instruction"]}}},{"type":"function","function":{"name":"finish","description":"Stop and report the result. Only when the task is done and every test passes.","parameters":{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}}}]"#
+
+/// What the brain is told about itself. `notes` is the project's own instruction file, if any.
+pub fn system_prompt(exact_cap: u64, exact_budget: u64, has_tests: bool, notes: str) -> str {
+    let out = "You are the brain of a body. You have no eyes and no hands of your own: you cannot read files or run commands.\nYou act only by calling limbs:\n- hand_run: run the tests (all, or one test file) or one command. Returns which tests fail and why.\n- leg_find: search the project for text. Returns matching lines with line numbers, and the list of files with their sizes.\n- leg_read: look inside one file. Always give a question (name the function you care about) to get the lines that matter, or give `lines` (for example \"40-60\") to get exactly those lines. An exact read returns at most $exact_cap lines, so ask questions to find the right place first.\n- hand_write: change one file. Give the path and a precise instruction: which function, what is wrong, and what the code must do instead. The hand sees the whole file.\n"
+    if has_tests {
+        out.push("After every hand_write the tests run automatically and you are told the result. A change that makes things worse is undone for you.\nThe legs are weak: trust the quoted lines they return, not their opinions. The tests are correct and cannot be changed.\nWork in small steps: see which tests fail, find the code they exercise, read the exact lines, fix one cause at a time.\nCall finish only when the task is done and every test passes.")
+    } else {
+        out.push("This project has no test command, so after a hand_write read the changed lines back to check them.\nThe legs are weak: trust the quoted lines they return, not their opinions.\nWork in small steps: find the code, read the exact lines, change one thing at a time.\nCall finish only when the task is done.")
+    }
+    if exact_budget > 0 {
+        out.push("\nYou may read at most $exact_budget exact lines in this whole task. Spend them only to confirm the few lines you are about to change; use questions for everything else.")
+    }
+    if !notes.trim().is_empty() {
+        out.push("\n\nNotes from the project's own instruction file:\n${notes.trim()}")
+    }
+    out
+}
+
+/// One limb call the brain asked for. `args` is the JSON object it sent.
+pub struct Call {
+    id: str
+    name: str
+    args: str
+}
+
+/// One argument of a call as text, whatever JSON type the model used. Empty when absent.
+pub fn Call.arg(c: Call, key: str) -> str {
+    try {
+        let cur = std.json.Cursor.new(c.args)
+        match cur.opt_field(key)? {
+            .None => "",
+            .Some(v) => v.as_str() ?? std.text.from_utf8_slice(v.raw()?) ?? "",
+        }
+    } catch {
+        std.json.Bad { .. } => "",
+    }
+}
+
+/// What the brain did with one turn.
+pub struct Turn {
+    calls: Vec<Call>
+    said: str
+}
+
+pub struct Msg {
+    role: str
+    content: str
+    call_id: str = ""
+    calls: str = ""
+}
+
+priv fn q(s: str) -> str { octo.reflex.q(s) }
+
+priv fn Msg.json(m: Msg) -> str {
+    if m.role == "tool" { return "{\"role\":\"tool\",\"tool_call_id\":${q(m.call_id)},\"content\":${q(m.content)}}" }
+    if m.calls.is_empty() { return "{\"role\":${q(m.role)},\"content\":${q(m.content)}}" }
+    "{\"role\":\"assistant\",\"content\":${q(m.content)},\"tool_calls\":${m.calls}}"
+}
+
+/// The brain's working memory: the conversation so far.
+pub struct Mind {
+    msgs: Vec<Msg>
+    max_tokens: u64 = 1500
+    calls_per_turn: u64 = 3
+}
+
+pub fn Mind.new(system: str, task: str) -> Mind {
+    Mind { msgs: [Msg { role: "system", content: system.clone() }, Msg { role: "user", content: task.clone() }] }
+}
+
+/// The person (or the spine) says something.
+pub fn Mind.hear(mut m: Mind, text: str) {
+    m.msgs.push(Msg { role: "user", content: text.clone() })
+}
+
+/// A limb reports back.
+pub fn Mind.feel(mut m: Mind, call_id: str, result: str) {
+    m.msgs.push(Msg { role: "tool", content: result.clone(), call_id: call_id.clone() })
+}
+
+/// Add a line from the spine to the newest thing the brain was told.
+pub fn Mind.nudge(mut m: Mind, text: str) {
+    if m.msgs.len() == 0 { return }
+    let last = m.msgs.len() - 1
+    m.msgs[last].content.push("\n\n[spine] $text")
+}
+
+pub fn Mind.size(m: Mind) -> u64 {
+    let n: u64 = 0
+    for x in m.msgs { n += x.content.len() + x.calls.len() + 40 }
+    n
+}
+
+/// Forget the oldest turns until the conversation fits `budget` bytes.
+/// The system prompt and the first task always stay; a turn is dropped whole, with its limb results.
+pub fn Mind.fit(mut m: Mind, budget: u64) {
+    while m.size() > budget && m.msgs.len() > 6 {
+        let _ = try m.msgs.remove(2)
+        while m.msgs.len() > 3 && m.msgs[2].role == "tool" {
+            let _ = try m.msgs.remove(2)
+        }
+    }
+}
+
+/// The chat request for the next turn, without the model name (the voice adds that).
+pub fn Mind.request(m: Mind) -> str {
+    let parts: Vec<str> = []
+    for x in m.msgs { parts.push(x.json()) }
+    "{\"max_tokens\":${m.max_tokens},\"tools\":$TOOLS,\"tool_choice\":\"required\",\"messages\":[${std.text.join(parts, ",")}]}"
+}
+
+priv fn parse_turn(reply: str, limit: u64) -> Turn fails { std.json.Bad } {
+    let msg = std.json.Cursor.new(reply).field("choices")?.index(0)?.field("message")?
+    let said = msg.opt_str("content")? ?? ""
+    let calls: Vec<Call> = []
+    if msg.opt_field("tool_calls")? is .Some(list) {
+        let it = list
+        while it.next_elem()? is .Some(tc) {
+            if calls.len() < limit {
+                let f = tc.field("function")?
+                calls.push(Call { id: tc.str_or("id", "call_${calls.len()}")?, name: f.field("name")?.as_str()?, args: f.str_or("arguments", "{}")? })
+            }
+        }
+    }
+    Turn { calls, said }
+}
+
+/// Think once: send the conversation, remember the reply, and return the limb calls it asked for.
+pub fn Mind.next(mut m: Mind) -> Turn needs { octo.body.Voice } fails { octo.body.Mute } {
+    let reply = octo.body.Voice.ask(.Brain, m.request())?
+    let turn = parse_turn(reply, m.calls_per_turn) catch {
+        std.json.Bad { .. } => fail octo.body.Mute { why: "the brain's reply was not a chat completion: ${octo.reflex.one_line(reply, 160)}" },
+    }
+    let echo: Vec<str> = []
+    for c in turn.calls {
+        echo.push("{\"id\":${q(c.id)},\"type\":\"function\",\"function\":{\"name\":${q(c.name)},\"arguments\":${q(c.args)}}}")
+    }
+    let calls = if echo.len() == 0 { "" } else { "[${std.text.join(echo, ",")}]" }
+    m.msgs.push(Msg { role: "assistant", content: turn.said.clone(), calls })
+    turn
+}

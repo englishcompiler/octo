@@ -1,0 +1,27 @@
+namespace octo.body
+
+test "every slot has a name that parses back" {
+    for r in ROLES {
+        assert Role.parse(r.name()) == .Some(r)
+    }
+    assert Role.parse("tail") == .None
+}
+
+test "a scripted voice answers in order and then goes mute" {
+    provide { Voice.Script(["one", "two"]) } {
+        assert Voice.ask(.Brain, "{}")? == "one"
+        assert Voice.ask(.LegRead, "{}")? == "two"
+        let third = try Voice.ask(.Brain, "{}")
+        assert third.is_err()
+        assert ScriptCtrl.asked().len() == 3
+        assert ScriptCtrl.asked()[1] == "leg_read: {}"
+    }
+}
+
+test "eyes over a project in memory" {
+    provide { Eyes.Memory([("b.py", "x = 1\n"), ("a.py", "y = 2\n")]) } {
+        assert Eyes.files() == ["a.py", "b.py"]
+        assert Eyes.read("b.py")? == "x = 1\n"
+        assert (try Eyes.read("c.py")).is_err()
+    }
+}

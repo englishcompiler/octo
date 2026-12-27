@@ -1,0 +1,82 @@
+namespace octo.hands
+
+const SRC: str = "RATE = 5\n\ndef available(stock, sku):\n    return stock.on_hand[sku]\n"
+const FIX: str = "<<<<<<< SEARCH\n    return stock.on_hand[sku]\n=======\n    return stock.on_hand[sku] - stock.reserved.get(sku, 0)\n>>>>>>> REPLACE"
+
+priv fn chat(text: str) -> str {
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":${octo.reflex.q(text)}}}]}"
+}
+
+test "a hand's edit reaches the project only through the gate" {
+    provide { octo.body.Voice.Script([chat(FIX)]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        let got = write("inv.py", "available must subtract reserved stock")
+        assert got == "changed inv.py\ntests after the change:\nall 4 tests pass"
+        let writes = octo.body.FakeGripCtrl.writes()
+        assert writes.len() == 1 && writes[0].0 == "inv.py"
+        assert writes[0].1 == "RATE = 5\n\ndef available(stock, sku):\n    return stock.on_hand[sku] - stock.reserved.get(sku, 0)\n"
+        assert octo.body.ScriptCtrl.asked()[0].contains("Instruction: available must subtract reserved stock")
+    }
+}
+
+test "an edit that does not apply gets one retry" {
+    provide { octo.body.Voice.Script([chat("I would subtract the reserved amount."), chat(FIX)]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("inv.py", "fix it").starts_with("changed inv.py")
+        let asked = octo.body.ScriptCtrl.asked()
+        assert asked.len() == 2 && asked[1].contains("That could not be applied: no SEARCH/REPLACE block found in the reply")
+    }
+}
+
+test "two bad replies change nothing" {
+    provide { octo.body.Voice.Script([chat("no"), chat("still no")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("inv.py", "fix it").starts_with("refused by the gate: the hand's edit could not be applied")
+        assert octo.body.FakeGripCtrl.writes().len() == 0
+    }
+}
+
+test "a protected path is refused before any model is asked" {
+    provide { octo.body.Voice.Script([chat(FIX)]), octo.body.Eyes.Memory([("tests/test_inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("tests/test_inv.py", "make it pass") == "refused by the gate: files under tests/ may not be changed."
+        assert octo.body.ScriptCtrl.asked().len() == 0
+    }
+}
+
+test "a hand that goes mute is reported, not fatal" {
+    provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("inv.py", "fix it") == "the hand failed. Try again."
+    }
+}
+
+test "run: a plain request for the tests needs no model" {
+    let files: Vec<str> = ["inv.py", "tests/test_inv.py"]
+    assert plain_test_request("run the tests", files) == .Some("")
+    assert plain_test_request("Run all tests and report which fail.", files) == .Some("")
+    assert plain_test_request("run tests/test_inv.py", files) == .Some("tests/test_inv.py")
+    assert plain_test_request("run `tests/test_inv.py` again", files) == .Some("tests/test_inv.py")
+    assert plain_test_request("run inv.py", files) is .None
+    assert plain_test_request("list the files", files) is .None
+    assert plain_test_request("run python3 -c 'import inv' to test the import", files) is .None
+    provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert run("run the tests") == "ran: every test\n1 of 4 tests fail:\nFAIL test_total (tests/test_a.py:9)"
+        assert octo.body.ScriptCtrl.asked().len() == 0
+    }
+    provide { octo.body.Voice.Absent, octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert run("list the files").starts_with("this body has no model in the hand_run slot")
+        assert write("inv.py", "fix it") == "this body has no model in the hand_write slot, so nothing can be changed."
+    }
+}
+
+test "run: the hand picks the tests" {
+    provide { octo.body.Voice.Script([chat("{\"cmd\": \"tests\"}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert run("see what fails") == "ran: every test\n1 of 4 tests fail:\nFAIL test_total (tests/test_a.py:9)"
+    }
+}
+
+test "run: a shell line goes through the gate, even wrapped in a code fence" {
+    let fenced = "```json\n{\"cmd\": \"shell\", \"line\": \"ls -la\"}\n```"
+    provide { octo.body.Voice.Script([chat(fenced), chat("{\"cmd\":\"shell\",\"line\":\"rm -rf .\"}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert run("list the files") == "ran: ls -la\nexit code: 0\noutput (last lines):\nran ls -la"
+        assert octo.body.FakeGripCtrl.lines() == ["ls -la"]
+        assert run("clean up") == "refused by the gate: this command is on the deny list."
+        assert octo.body.FakeGripCtrl.lines().len() == 1
+    }
+}

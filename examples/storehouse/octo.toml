@@ -1,0 +1,46 @@
+# The body for this example: a small Python project with two planted bugs and 28 tests.
+# Run `octo doctor` here first, then: octo --mode auto "The tests are failing. Find the causes and fix them."
+
+[body]
+brain      = "inkling"
+hand_write = "neutrino"
+hand_run   = "neutrino"
+leg_find   = "apfel"
+leg_read   = "apfel"
+
+[models.inkling]
+url = "http://127.0.0.1:8000/v1"
+model = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF:AD-IQ2_M"
+context = 66000
+heavy = true
+release = "http://127.0.0.1:8000/v1/memory/release"
+
+[models.neutrino]
+url = "http://127.0.0.1:8001/v1"
+model = "neutrino-2"
+context = 32000
+heavy = true
+start = "fermion serve neutrino-2 --port 8001 --effort low --ctx 32k"
+
+[models.apfel]
+url = "http://127.0.0.1:11434/v1"
+model = "apple-foundationmodel"
+context = 4096
+
+[permissions]
+mode = "ask"
+protect = ["tests/", ".git/", ".env*"]
+allow_run = ["python3 *", "ls*"]
+deny_run = ["*sudo *", "*rm -rf*", "*git push*"]
+
+[project]
+test = "python3 -m unittest discover -s tests -t ."
+test_one = "python3 -m unittest {file}"
+check = "python3 -m py_compile {file}"
+
+[limits]
+turns = 20
+exact_cap = 60
+exact_budget = 0
+min_free_percent = 15
+command_seconds = 90

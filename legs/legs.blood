@@ -1,0 +1,291 @@
+/// The legs. They look and never touch: every function here needs only `Voice`, `Eyes` and `Ledger`,
+/// so nothing in this file can change a file or run a command.
+///
+/// A leg's model is weak on purpose. It only points: at names, or at line numbers. The quoting is done
+/// here, from the file itself, so what the brain reads is always the real text.
+namespace octo.legs
+
+/// How far the legs may go for one task.
+pub struct Reach {
+    /// Most lines one exact read returns.
+    exact_cap: u64 = 60
+    /// Most exact lines per task; 0 means no limit.
+    exact_budget: u64 = 0
+    exact_used: u64 = 0
+    /// Bytes of numbered text one leg call can take (its model's window).
+    chunk_bytes: u64 = 4500
+    /// Path patterns left out of the name index.
+    skip: Vec<str> = []
+}
+
+pub struct Sym {
+    name: str
+    file: str
+    line: u64
+}
+
+const FIND_SCHEMA: str = r#"{"type":"object","properties":{"patterns":{"type":"array","items":{"type":"string"}}},"required":["patterns"],"additionalProperties":false}"#
+const READ_SCHEMA: str = r#"{"type":"object","properties":{"answer":{"type":"string"},"lines":{"type":"array","items":{"type":"integer"}}},"required":["answer","lines"],"additionalProperties":false}"#
+
+priv fn q(s: str) -> str { octo.reflex.q(s) }
+
+priv fn lines_of(path: str) -> Vec<str> needs { octo.body.Eyes } {
+    (octo.body.Eyes.read(path) ?? "").lines()
+}
+
+/// Every file with its size, so the brain always knows what exists.
+pub fn file_list() -> Vec<str> needs { octo.body.Eyes } {
+    let rows: Vec<str> = []
+    for f in octo.body.Eyes.files() {
+        let n = lines_of(f).len()
+        if n > 0 { rows.push("  $f ($n lines)") }
+    }
+    rows
+}
+
+/// Reflex: every name the project defines, with where.
+pub fn symbol_index(skip: Vec<str>) -> Vec<Sym> needs { octo.body.Eyes } {
+    let out: Vec<Sym> = []
+    for f in octo.body.Eyes.files() {
+        if !octo.reflex.any_path(skip, f) {
+            let lines = lines_of(f)
+            for i in 0..lines.len() {
+                if octo.reflex.defined_name(lines[i]) is .Some(name) {
+                    out.push(Sym { name, file: f.clone(), line: i + 1 })
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn defs(idx: Vec<Sym>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in idx {
+        if s.name == name && out.len() < 3 { out.push("${s.file}:${s.line}") }
+    }
+    out
+}
+
+/// Reflex: plain case-insensitive search. One list of "file:line: text" per pattern, in the same order.
+priv fn search(patterns: Vec<str>) -> Vec<Vec<str>> needs { octo.body.Eyes } {
+    let low: Vec<str> = []
+    let hits: Vec<Vec<str>> = []
+    for p in patterns {
+        low.push(std.text.lower(p))
+        hits.push([])
+    }
+    for f in octo.body.Eyes.files() {
+        let lines = lines_of(f)
+        for i in 0..lines.len() {
+            let line = std.text.lower(lines[i])
+            for k in 0..low.len() {
+                if !low[k].is_empty() && line.contains(low[k]) {
+                    hits[k].push("$f:${i + 1}: ${octo.reflex.clip(lines[i].trim(), 150)}")
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// One leg call that must answer in JSON, tried twice. `.None` means the leg failed and a reflex takes over.
+priv fn ask_json(role: octo.body.Role, system: str, user: str, schema: str) -> Option<str> needs { octo.body.Voice, octo.body.Ledger } {
+    let req = "{\"temperature\":0,\"max_tokens\":300,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"out\",\"schema\":$schema,\"strict\":true}},\"messages\":[{\"role\":\"system\",\"content\":${q(system)}},{\"role\":\"user\",\"content\":${q(user)}}]}"
+    for attempt in 1..=2 {
+        let why = match try octo.body.Voice.ask(role, req) {
+            .Err(e) => e.why.clone(),
+            .Ok(reply) => {
+                let text = octo.reflex.first_object(octo.reflex.chat_text(reply) ?? "")
+                if !text.is_empty() && (try std.json.Cursor.new(text).kind()).is_ok() { return .Some(text) }
+                "not JSON: ${octo.reflex.one_line(reply, 60)}"
+            },
+        }
+        octo.body.Ledger.note(role.name(), "ERROR (try $attempt) ${octo.reflex.one_line(why, 160)}")
+    }
+    .None
+}
+
+priv fn string_list(json: str, key: str, cap: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let _ = try {
+        let it = std.json.Cursor.new(json).field(key)?
+        while it.next_elem()? is .Some(e) {
+            let s = e.as_str()?.trim()
+            if !s.is_empty() && out.len() < cap { out.push(s) }
+        }
+    }
+    out
+}
+
+priv fn number_list(json: str, key: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let _ = try {
+        let it = std.json.Cursor.new(json).field(key)?
+        while it.next_elem()? is .Some(e) { out.push(e.as_u64()?) }
+    }
+    out
+}
+
+priv fn push_new(mut list: Vec<str>, s: str) {
+    if !s.is_empty() && !list.contains(s) { list.push(s.clone()) }
+}
+
+/// leg_find: turn a fuzzy request into search strings, then search. The leg picks from the project's own
+/// names, so it cannot invent one that does not exist.
+pub fn find(what: str, reach: Reach) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Ledger } {
+    let ask = what.trim()
+    let idx = symbol_index(reach.skip)
+    let words = octo.reflex.keywords(ask)
+    let patterns: Vec<str> = []
+    for w in words {
+        if defs(idx, w).len() > 0 { push_new(mut patterns, w) }
+    }
+    if octo.body.Voice.fitted(.LegFind) {
+        let names: Vec<str> = []
+        for s in idx { push_new(mut names, s.name) }
+        names.sort()
+        names.truncate(300)
+        let user = "Request: $ask\n\nNames defined in the project:\n${std.text.join(names, ", ")}\n\nPick up to 3 names from the list that the request is most likely about, best first. Copy them exactly. If no name fits, give one or two plain words from the request instead."
+        let picked = match ask_json(.LegFind, "You match a request to names defined in a code project.", user, FIND_SCHEMA) {
+            .Some(json) => string_list(json, "patterns", 3),
+            .None => [],
+        }
+        if picked.len() == 0 { octo.body.Ledger.fallback("leg_find") }
+        for p in picked { push_new(mut patterns, p.replace("()", "")) }
+    } else {
+        octo.body.Ledger.note("leg_find", "REFLEX (no model) ${octo.reflex.one_line(ask, 100)}")
+    }
+    if ask.len() <= 40 { push_new(mut patterns, ask) }
+    patterns.truncate(5)
+    let hits = search(patterns)
+    if !hits.any({ h => h.len() > 0 }) {
+        octo.body.Ledger.fallback("leg_find_no_hits")
+        patterns = if words.len() > 0 { words.slice(0, std.num.min(words.len(), 4)) } else { [ask.clone()] }
+        hits = search(patterns)
+    }
+    let out: Vec<str> = []
+    for k in 0..patterns.len() {
+        let p = patterns[k]
+        let at = defs(idx, p)
+        if at.len() > 0 { out.push("'$p' is defined at ${std.text.join(at, ", ")}") }
+        if hits[k].len() > 0 {
+            out.push("'$p': ${hits[k].len()} match${if hits[k].len() == 1 { "" } else { "es" }}")
+            for i in 0..std.num.min(hits[k].len(), 7) { out.push("  ${hits[k][i]}") }
+            if hits[k].len() > 7 { out.push("  ... ${hits[k].len() - 7} more") }
+        } else if at.len() == 0 {
+            out.push("'$p': no match")
+        }
+    }
+    out.push("files in project:")
+    out.append_move(move file_list())
+    std.text.join(out, "\n")
+}
+
+/// leg_read: the lines of one file that answer a question, or an exact range.
+pub fn read(path: str, question: str, lines: str, mut reach: Reach) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Ledger } {
+    let text = octo.body.Eyes.read(path) catch {
+        octo.body.Blind { why } => return "cannot read $path: $why\nfiles in project:\n${std.text.join(file_list(), "\n")}",
+    }
+    let all = text.lines()
+    let head = "file: $path (${all.len()} lines)"
+    let ask = question.trim()
+    if octo.reflex.parse_range(lines) is .Some(r) {
+        // Reflex: an exact request needs no model.
+        let a = r.0
+        let b = std.num.min(std.num.min(r.1, a + reach.exact_cap - 1), all.len())
+        if reach.exact_budget > 0 {
+            if reach.exact_used >= reach.exact_budget {
+                octo.body.Ledger.note("leg_read", "REFUSED exact read: budget of ${reach.exact_budget} lines used up")
+                return "refused by the spine: your ${reach.exact_budget} exact lines for this task are used up. Ask leg_read a question instead (name the function you care about)."
+            }
+            b = std.num.min(b, a + (reach.exact_budget - reach.exact_used) - 1)
+            reach.exact_used += if b >= a { b - a + 1 } else { 0 }
+        }
+        octo.body.Ledger.note("leg_read", "REFLEX exact lines $a-$b of $path")
+        let out: Vec<str> = [head, "lines $a-$b as they are (at most ${reach.exact_cap} lines per exact read):"]
+        out.append_move(move octo.reflex.numbered(all, octo.reflex.span(a, b), reach.exact_cap))
+        return std.text.join(out, "\n")
+    }
+    if !octo.body.Voice.fitted(.LegRead) {
+        // No model in this slot: the brain reads the file itself.
+        octo.body.Ledger.note("leg_read", "REFLEX whole file $path, ${all.len()} lines")
+        let out: Vec<str> = [head, "whole file:"]
+        out.append_move(move octo.reflex.numbered(all, octo.reflex.span(1, all.len()), 400))
+        return std.text.join(out, "\n")
+    }
+    if ask.is_empty() {
+        octo.body.Ledger.note("leg_read", "REFLEX outline of $path (no question given)")
+        let out: Vec<str> = [head, "no question was given, so here is only the outline. Ask a question, or give `lines`:"]
+        let toc = octo.reflex.outline(all)
+        out.append_move(move if toc.len() > 0 { toc } else { octo.reflex.numbered(all, octo.reflex.span(1, 15), 15) })
+        return std.text.join(out, "\n")
+    }
+    let words: Vec<str> = []
+    for w in octo.reflex.keywords(ask) { words.push(std.text.lower(w)) }
+    let picks: Vec<u64> = []
+    let opinions: Vec<str> = []
+    let first: u64 = 1
+    while first <= all.len() {
+        // One chunk: as many numbered lines as fit the leg's window.
+        let body = ""
+        let last = loop (n: u64 = first, size: u64 = 0) {
+            if n > all.len() { break n - 1 }
+            let cost = all[n - 1].len() + 6
+            if size + cost > reach.chunk_bytes && n > first { break n - 1 }
+            body.push("$n: ${all[n - 1]}\n")
+            continue(n + 1, size + cost)
+        }
+        let user = "<file name=\"$path\" lines=\"$first-$last\">\n$body</file>\n\nQuestion: $ask\n\nReply with a one-sentence answer and the line numbers (at most 8) of the lines that matter most for the question. If nothing here is relevant, give an empty list."
+        let got = ask_json(.LegRead, "You find the lines of a source file that answer a question. Use only the text given.", user, READ_SCHEMA)
+        let good: Vec<u64> = []
+        if got is .Some(json) {
+            for n in number_list(json, "lines") {
+                if n >= first && n <= last && good.len() < 8 { good.push(n) }
+            }
+            let answer = std.json.Cursor.new(json).str_or("answer", "") ?? ""
+            if !answer.is_empty() { opinions.push("lines $first-$last: ${octo.reflex.clip(answer, 220)}") }
+        } else {
+            octo.body.Ledger.fallback("leg_read")
+        }
+        if good.len() == 0 {
+            // The leg failed or pointed nowhere: plain word match for this part.
+            for n in first..=last {
+                let low = std.text.lower(all[n - 1])
+                if good.len() < 8 && words.any({ w => low.contains(w) }) { good.push(n) }
+            }
+        }
+        for n in good {
+            if n > 1 { picks.push(n - 1) }
+            picks.push(n)
+            picks.push(n + 1)
+        }
+        first = last + 1
+    }
+    // Reflex: a function the question names is always quoted, whatever the leg said.
+    let named: Vec<str> = []
+    let asked = octo.reflex.keywords(ask)
+    for i in 0..all.len() {
+        if octo.reflex.defined_name(all[i]) is .Some(name) {
+            if asked.contains(name) && named.len() < 3 {
+                picks.append_move(move octo.reflex.symbol_body(all, i + 1, 30))
+                named.push(name)
+            }
+        }
+    }
+    let out: Vec<str> = [head]
+    if opinions.len() > 0 {
+        out.push("the leg's opinion (unchecked):")
+        for o in opinions { out.push("  $o") }
+    }
+    let extra = if named.len() > 0 { ", plus ${std.text.join(named, ", ")} which you named" } else { "" }
+    out.push("the lines it pointed at$extra, as they are in the file:")
+    let shown = octo.reflex.numbered(all, picks, 70)
+    if shown.len() == 0 { out.push("  (none)") }
+    out.append_move(move shown)
+    if all.len() > 60 {
+        out.push("outline of the file:")
+        out.append_move(move octo.reflex.outline(all))
+    }
+    std.text.join(out, "\n")
+}

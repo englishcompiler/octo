@@ -1,0 +1,81 @@
+namespace octo.legs
+
+const SRC: str = "RATE = 5\n\nclass Stock:\n    def available(self, sku):\n        return self._on_hand[sku]\n\n    def reserve(self, sku, qty):\n        self._reserved[sku] = qty\n"
+
+priv fn chat(text: str) -> str {
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":${octo.reflex.q(text)}}}]}"
+}
+
+test "an exact range is quoted from the file with no model call" {
+    provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Ledger.Quiet } {
+        let reach = Reach { exact_cap: 2 }
+        let got = read("inv.py", "", "4-9", mut reach)
+        assert got == "file: inv.py (8 lines)\nlines 4-5 as they are (at most 2 lines per exact read):\n   4:     def available(self, sku):\n   5:         return self._on_hand[sku]"
+        assert octo.body.ScriptCtrl.asked().len() == 0
+    }
+}
+
+test "exact reads stop when the budget is spent" {
+    provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Ledger.Quiet } {
+        let reach = Reach { exact_budget: 3 }
+        assert read("inv.py", "", "4-5", mut reach).contains("lines 4-5 as they are")
+        assert read("inv.py", "", "7-8", mut reach).contains("lines 7-7 as they are")
+        assert reach.exact_used == 3
+        assert read("inv.py", "", "1", mut reach).starts_with("refused by the spine: your 3 exact lines")
+    }
+}
+
+test "the leg only points; the lines are quoted from the file and the named function is always shown" {
+    let answer = chat("{\"answer\":\"it subtracts reserved stock\",\"lines\":[5, 99]}")
+    provide { octo.body.Voice.Script([answer]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Ledger.Quiet } {
+        let reach = Reach {}
+        let got = read("inv.py", "what does available return?", "", mut reach)
+        assert got == "file: inv.py (8 lines)\nthe leg's opinion (unchecked):\n  lines 1-8: it subtracts reserved stock\nthe lines it pointed at, plus available which you named, as they are in the file:\n   4:     def available(self, sku):\n   5:         return self._on_hand[sku]\n   6: "
+        let asked = octo.body.ScriptCtrl.asked()[0]
+        assert asked.starts_with("leg_read: {\"temperature\":0") && asked.contains("5:         return self._on_hand[sku]")
+    }
+}
+
+test "when the leg fails, a plain word match stands in" {
+    provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Ledger.Quiet } {
+        let reach = Reach {}
+        let got = read("inv.py", "where is reserve defined", "", mut reach)
+        assert got == "file: inv.py (8 lines)\nthe lines it pointed at, plus reserve which you named, as they are in the file:\n   6: \n   7:     def reserve(self, sku, qty):\n   8:         self._reserved[sku] = qty"
+        assert octo.body.ScriptCtrl.asked().len() == 2
+    }
+}
+
+test "with no model in the slot the whole file is returned" {
+    provide { octo.body.Voice.Absent, octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Ledger.Quiet } {
+        let reach = Reach {}
+        let got = read("inv.py", "what does available return?", "", mut reach)
+        assert got.starts_with("file: inv.py (8 lines)\nwhole file:\n   1: RATE = 5\n")
+        assert got.ends_with("   8:         self._reserved[sku] = qty")
+    }
+}
+
+test "a missing file is answered with the file list" {
+    provide { octo.body.Voice.Absent, octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Ledger.Quiet } {
+        let reach = Reach {}
+        assert read("nope.py", "", "", mut reach) == "cannot read nope.py: no such file: nope.py\nfiles in project:\n  inv.py (8 lines)"
+    }
+}
+
+test "find searches for names the leg picked from the project's own index" {
+    let picked = chat("{\"patterns\":[\"available()\",\"Stock\"]}")
+    provide { octo.body.Voice.Script([picked]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Ledger.Quiet } {
+        let got = find("how is stock counted", Reach {})
+        assert got.starts_with("'available' is defined at inv.py:4\n'available': 1 match\n  inv.py:4: def available(self, sku):\n'Stock' is defined at inv.py:3\n")
+        assert got.contains("'how is stock counted': no match\n")
+        assert got.ends_with("files in project:\n  inv.py (8 lines)")
+        assert octo.body.ScriptCtrl.asked()[0].contains("Names defined in the project:\\nRATE, Stock, available, reserve")
+    }
+}
+
+test "find with no model uses the names in the request" {
+    provide { octo.body.Voice.Absent, octo.body.Eyes.Memory([("inv.py", SRC), ("tests/test_inv.py", "def test_reserve():\n    pass\n")]), octo.body.Ledger.Quiet } {
+        let got = find("reserve", Reach { skip: ["tests/"] })
+        assert got.starts_with("'reserve' is defined at inv.py:7\n'reserve': 3 matches\n")
+        assert got.contains("  tests/test_inv.py:1: def test_reserve():")
+    }
+}

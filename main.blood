@@ -1,0 +1,477 @@
+/// octo: the command line. This is the only file that holds the real machine (`std.sys.Host`);
+/// it builds the body's services from it and hands each part only what its `needs` row names.
+namespace octo.main
+
+const VERSION: str = "0.1.0"
+
+const HELP: str = """
+octo: one brain, two hands, two legs, and a spine that keeps the rules.
+
+usage:
+  octo                       chat: give tasks one after another
+  octo "fix the failing tests"   run one task and exit (exit code 0 only if the gate is satisfied)
+  octo doctor                check the models, the config and the memory
+  octo init                  write a starter octo.toml here
+  octo undo                  put back every file the last run changed
+  octo runs                  list earlier runs
+
+options:
+  --dir PATH                 the project to work on (default: this folder)
+  --config PATH              the config file (default: ./octo.toml, then ~/.config/dr-octo/octo.toml)
+  --mode read-only|ask|auto  what the gate allows (default: from the config)
+  --set SLOT=MODEL           put a model in a slot for this run; repeatable
+                             slots: brain, hand_write, hand_run, leg_find, leg_read, hands, legs
+                             MODEL is a name from [models.*], or none for a limb that works by reflex
+  --turns N                  brain turns per task
+  -p, --print TASK           run TASK once (same as giving it as the argument)
+  -q, --quiet                no step-by-step lines, only the result
+  -h, --help   -V, --version
+"""
+
+const CHAT_HELP: str = """
+  any other line        a task for the body
+  /status               the body: models, mode, memory
+  /model SLOT=MODEL     put a model in a slot (hands=..., legs=... set a pair; none = reflex only)
+  /mode MODE            read-only | ask | auto
+  /undo                 put back every file the last run changed
+  /runs                 list earlier runs
+  /new                  forget the conversation so far
+  /quit
+"""
+
+pub struct Args {
+    /// "", "doctor", "init", "undo", "runs", "help" or "version"
+    command: str = ""
+    task: str = ""
+    config: str = ""
+    dir: str = ""
+    mode: str = ""
+    sets: Vec<str> = []
+    turns: u64 = 0
+    quiet: bool = false
+    /// Set when the arguments make no sense.
+    bad: str = ""
+}
+
+pub fn parse_args(argv: Vec<str>) -> Args {
+    let a = Args {}
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < argv.len() {
+        let x = argv[i]
+        let takes_value = x == "--dir" || x == "--config" || x == "--mode" || x == "--set" || x == "--turns" || x == "-p" || x == "--print"
+        if takes_value {
+            if i + 1 >= argv.len() {
+                a.bad = "$x needs a value"
+                return a
+            }
+            let v = argv[i + 1]
+            if x == "--dir" { a.dir = v.clone() }
+            if x == "--config" { a.config = v.clone() }
+            if x == "--mode" { a.mode = v.clone() }
+            if x == "--set" { a.sets.push(v.clone()) }
+            if x == "-p" || x == "--print" { a.task = v.clone() }
+            if x == "--turns" {
+                a.turns = std.num.parse_u64(v) ?? 0
+                if a.turns == 0 {
+                    a.bad = "--turns needs a number above 0"
+                    return a
+                }
+            }
+            i += 2
+        } else {
+            if x == "-q" || x == "--quiet" {
+                a.quiet = true
+            } else if x == "-h" || x == "--help" {
+                a.command = "help"
+            } else if x == "-V" || x == "--version" {
+                a.command = "version"
+            } else if x.starts_with("-") && x.len() > 1 {
+                a.bad = "unknown option $x"
+                return a
+            } else {
+                words.push(x.clone())
+            }
+            i += 1
+        }
+    }
+    if words.len() == 1 && a.command.is_empty() && a.task.is_empty() {
+        for c in ["doctor", "init", "undo", "runs", "help", "version"] {
+            if words[0] == c { a.command = c.clone() }
+        }
+    }
+    if a.command.is_empty() && a.task.is_empty() { a.task = std.text.join(words, " ") }
+    a
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn first_line(text: str) -> str {
+    let rows = text.lines()
+    if rows.len() == 0 { return "" }
+    let row = rows[0].trim()
+    if row.ends_with(":") { row[0..row.len() - 1].clone() } else { row }
+}
+
+priv fn say(text: str) needs { octo.body.Person } {
+    octo.body.Person.tell(text)
+}
+
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    if out.len() < width { out.push(std.text.repeat(" ", width - out.len())) }
+    out
+}
+
+/// Where the config is: the path given, the project's own, or the person's.
+priv fn find_config(a: Args, root: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if !a.config.is_empty() { return .Some(a.config.clone()) }
+    let local = std.path.join(root, "octo.toml")
+    if there(local) { return .Some(local) }
+    let home = std.sys.Env.var("HOME") ?? return .None
+    let shared = std.path.join(home, ".config/dr-octo/octo.toml")
+    if there(shared) { return .Some(shared) }
+    .None
+}
+
+priv fn load(a: Args, root: str) -> (octo.spine.Config, str) needs { std.sys.Fs, std.sys.Env } fails { octo.spine.BadConfig } {
+    let path = find_config(a, root) ?? fail octo.spine.BadConfig { why: "no octo.toml found here or in ~/.config/dr-octo. Run `octo init` to write a starter one." }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let cfg = octo.spine.Config.parse(text ?? fail octo.spine.BadConfig { why: "cannot read $path" })?
+    if !a.mode.is_empty() { cfg.set_mode(a.mode)? }
+    for pair in a.sets { cfg.set(pair)? }
+    if a.turns > 0 { cfg.turns = a.turns }
+    (cfg, path)
+}
+
+priv fn in_slot(cfg: octo.spine.Config, r: octo.body.Role) -> str {
+    if cfg.slot(r).is_empty() { "reflex" } else { cfg.slot(r) }
+}
+
+priv fn slot_line(cfg: octo.spine.Config) -> str {
+    "brain ${in_slot(cfg, .Brain)} | hands ${in_slot(cfg, .HandWrite)}, ${in_slot(cfg, .HandRun)} | legs ${in_slot(cfg, .LegFind)}, ${in_slot(cfg, .LegRead)} | mode ${cfg.mode}"
+}
+
+/// One line per slot: which model, and whether it can answer right now.
+priv fn body_report(cfg: octo.spine.Config) -> (Vec<str>, Vec<str>) needs { http.Client, std.sys.Process } {
+    let rows: Vec<str> = []
+    let problems: Vec<str> = []
+    for role in octo.body.ROLES {
+        let label = pad(role.name(), 11)
+        match cfg.model_for(role) {
+            .None => rows.push("  $label -          reflex only (no model)"),
+            .Some(m) => {
+                let state = if octo.spine.alive(m) {
+                    "answering at ${m.url}"
+                } else if m.start.is_empty() {
+                    problems.push("${m.name} (${role.name()}) is not answering at ${m.url} and has no start command")
+                    "NOT ANSWERING at ${m.url}"
+                } else {
+                    let program = m.start.split(" ")[0]
+                    if octo.spine.shell("command -v '$program'", "", 10).code != 0 {
+                        problems.push("${m.name} (${role.name()}): its start command needs `$program`, which is not installed")
+                        "not running, and `$program` is not installed"
+                    } else {
+                        "not running; octo starts it when this limb works"
+                    }
+                }
+                rows.push("  $label ${pad(m.name, 10)} $state")
+                if m.heavy && m.start.is_empty() && m.release.is_empty() {
+                    problems.push("${m.name} is heavy but has neither `start` nor `release`, so octo cannot free its memory for another heavy model")
+                }
+            },
+        }
+    }
+    if cfg.model_for(.HandWrite) is .None { problems.push("no model in hand_write: this body cannot change files") }
+    (rows, problems)
+}
+
+priv fn doctor(cfg: octo.spine.Config, path: str, root: str) -> u8 needs { http.Client, std.sys.Process, octo.body.Person, octo.body.Vitals } {
+    say("octo $VERSION")
+    say("  project    $root")
+    say("  config     $path")
+    say("  mode       ${cfg.mode}")
+    say("  tests      ${if cfg.suite.is_empty() { "(no test command; the gate cannot check edits)" } else { cfg.suite.clone() }}")
+    let free = octo.body.Vitals.free_percent()
+    say("  memory     $free% free (the spine waits under ${cfg.min_free}%)")
+    say("")
+    let report = body_report(cfg)
+    for r in report.0 { say(r) }
+    let problems = report.1
+    if free < cfg.min_free { problems.push("free memory is under ${cfg.min_free}%: a task would wait and then stop") }
+    say("")
+    if problems.len() == 0 {
+        say("the body is whole.")
+        return 0
+    }
+    for p in problems { say("problem: $p") }
+    1
+}
+
+priv fn runs_dir(root: str) -> str {
+    std.path.join(std.path.join(root, ".octo"), "runs")
+}
+
+/// Earlier runs, oldest first.
+priv fn run_names(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(runs_dir(root)) ?? []
+    for e in entries {
+        if e.kind is .Dir { names.push(e.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+priv fn list_runs(root: str) -> u8 needs { std.sys.Fs, octo.body.Person } {
+    let names = run_names(root)
+    if names.len() == 0 {
+        say("no runs yet in ${runs_dir(root)}")
+        return 0
+    }
+    let from = if names.len() > 20 { names.len() - 20 } else { 0 }
+    for i in from..names.len() {
+        let text: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(runs_dir(root), names[i]), "summary.json"))
+        let line = match text {
+            .Some(json) => {
+                let c = std.json.Cursor.new(json)
+                "${pad(c.str_or("verdict", "?") ?? "?", 9)} ${octo.reflex.one_line(c.str_or("task", "") ?? "", 90)}"
+            },
+            .None => "(interrupted)",
+        }
+        say("${names[i]}  $line")
+    }
+    0
+}
+
+priv fn undo(root: str) -> u8 needs { std.sys.Fs, octo.body.Person } {
+    let names = run_names(root)
+    let i = names.len()
+    while i > 0 {
+        i -= 1
+        let dir = std.path.join(runs_dir(root), names[i])
+        let list = std.path.join(dir, "changed.txt")
+        if there(list) {
+            let restored = octo.spine.undo_run(root, dir)
+            let _ = try std.sys.Fs.rename(list, std.path.join(dir, "changed.undone.txt"))
+            say("run ${names[i]}: put back ${restored.len()} file${if restored.len() == 1 { "" } else { "s" }}")
+            for f in restored { say("  $f") }
+            return 0
+        }
+    }
+    say("nothing to undo: no run has changed a file")
+    1
+}
+
+/// A folder name for this run, from the clock: 20261227-103012.
+priv fn stamp() -> str needs { std.sys.Clock } {
+    let t = std.time.format_rfc3339(std.sys.Clock.wall())
+    let digits = ""
+    for i in 0..std.num.min(t.len(), 19) {
+        if std.text.is_ascii_digit(t.byte(i)) { digits.push(t[i..i + 1]) }
+    }
+    if digits.len() < 14 { return digits }
+    "${digits[0..8]}-${digits[8..14]}"
+}
+
+pub struct Result {
+    out: octo.spine.Outcome
+    /// "done" (finished and the tests pass), "unclean" (finished, tests still fail) or "stopped".
+    verdict: str
+}
+
+/// One task, start to end: build the body around the project, let the spine run, write down what happened.
+priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind: octo.brain.Mind) -> Result needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
+    let state = std.path.join(root, ".octo")
+    let name = stamp()
+    let dir = std.path.join(runs_dir(root), name)
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    // Run records are local: the folder ignores itself.
+    if !there(std.path.join(state, ".gitignore")) { let _ = try std.sys.write_text(std.path.join(state, ".gitignore"), "*\n") }
+    let swept = octo.spine.sweep(state)
+    let t0 = std.sys.Clock.now()
+    let brain_window = match cfg.model_for(.Brain) {
+        .Some(m) => m.context,
+        .None => 8000,
+    }
+    let leg_window = match cfg.model_for(.LegRead) {
+        .Some(m) => m.context,
+        .None => 4096,
+    }
+    provide { octo.spine.Vitals.Host, octo.spine.Eyes.Project(root) } {
+        provide { octo.spine.Ledger.Trail(dir, quiet) } {
+            provide { octo.spine.Grip.Gate(root, cfg, dir), octo.spine.Voice.Live(cfg, state) } {
+                if swept > 0 { octo.body.Ledger.note("spine", "stopped $swept model server${if swept == 1 { "" } else { "s" }} left over from an interrupted run") }
+                // The gate needs to know how things stand before the first edit, and the brain should not
+                // spend a turn finding out.
+                let before = octo.body.Grip.tests("")
+                if !cfg.suite.is_empty() {
+                    octo.body.Ledger.note("spine", "tests before: ${first_line(before.text)}")
+                    mind.nudge("The tests as they are now:\n${octo.reflex.clip(before.text, 2500)}")
+                }
+                let reach = octo.legs.Reach {
+                    exact_cap: cfg.exact_cap,
+                    exact_budget: cfg.exact_budget,
+                    chunk_bytes: std.num.max(std.num.min(leg_window * 11 / 10, 24_000), 1500),
+                    skip: cfg.protect.clone(),
+                }
+                let plan = octo.spine.Plan {
+                    turns: cfg.turns,
+                    min_free: cfg.min_free,
+                    has_tests: !cfg.suite.is_empty(),
+                    budget_bytes: std.num.max(brain_window * 3 / 2, 12_000),
+                }
+                let out = octo.spine.run(plan, mut mind, mut reach)
+                let after = octo.body.Grip.tests("")
+                let seconds = (std.sys.Clock.now() - t0) / 1_000_000_000
+                let counts = octo.spine.GateCtrl.counts()
+                let verdict = if !out.done { "stopped" } else if after.failing.len() == 0 { "done" } else { "unclean" }
+                let use_rows: Vec<str> = []
+                let use_json: Vec<str> = []
+                for p in octo.spine.Tally.parts() {
+                    use_rows.push("${p.who} ${p.calls} call${if p.calls == 1 { "" } else { "s" }} ${p.ms / 1000} s")
+                    use_json.push("${octo.reflex.q(p.who)}:{\"calls\":${p.calls},\"seconds\":${p.ms / 1000},\"tokens_in\":${p.tokens_in},\"tokens_out\":${p.tokens_out}}")
+                }
+                let falls: Vec<str> = []
+                for f in octo.spine.Tally.fallbacks() { falls.push(octo.reflex.q(f)) }
+                let lowest = octo.spine.Tally.lowest_free()
+                let summary = "{\"task\":${octo.reflex.q(task)},\"verdict\":${octo.reflex.q(verdict)},\"outcome\":${octo.reflex.q(out.text)},\"seconds\":$seconds,\"turns\":${out.turns},\"edits_kept\":${counts.0},\"edits_undone\":${counts.1},\"bad_calls\":${out.bad_calls},\"repeats\":${out.repeats},\"nudges\":${out.nudges},\"pushbacks\":${out.pushbacks},\"tests_before\":${octo.reflex.q(octo.reflex.one_line(before.text, 200))},\"tests_after\":${octo.reflex.q(octo.reflex.one_line(after.text, 200))},\"lowest_free_percent\":$lowest,\"slots\":${octo.reflex.q(slot_line(cfg))},\"by_part\":{${std.text.join(use_json, ",")}},\"fallbacks\":[${std.text.join(falls, ",")}]}"
+                let _ = try std.sys.write_text(std.path.join(dir, "summary.json"), "$summary\n")
+                say("")
+                say("  result   ${out.text}")
+                if !cfg.suite.is_empty() { say("  tests    ${first_line(after.text)}   (before: ${first_line(before.text)})") }
+                say("  work     ${out.turns} turn${if out.turns == 1 { "" } else { "s" }}, ${counts.0} edit${if counts.0 == 1 { "" } else { "s" }} kept, ${counts.1} undone, $seconds s, lowest free memory $lowest%")
+                if use_rows.len() > 0 { say("  models   ${std.text.join(use_rows, " | ")}") }
+                say("  trace    .octo/runs/$name/trace.jsonl")
+                Result { out, verdict }
+            }
+        }
+    }
+}
+
+priv fn system_for(cfg: octo.spine.Config, root: str) -> str needs { std.sys.Fs } {
+    let notes: Option<str> = try std.sys.Fs.read_text(std.path.join(root, "AGENTS.md"))
+    octo.brain.system_prompt(cfg.exact_cap, cfg.exact_budget, !cfg.suite.is_empty(), octo.reflex.clip(notes ?? "", 1500))
+}
+
+priv fn chat(root: str, start: octo.spine.Config, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
+    let cfg = start.clone()
+    say("dr-octo $VERSION   ${slot_line(cfg)}")
+    say("project $root")
+    say("Type a task, or /help.")
+    let minds: Vec<octo.brain.Mind> = []
+    loop {
+        let line = octo.body.Person.ask("\nocto> ") ?? break
+        let text = line.trim()
+        if text.is_empty() {
+            // nothing typed
+        } else if text == "/quit" || text == "/exit" || text == "/q" {
+            break
+        } else if text == "/help" {
+            say(CHAT_HELP)
+        } else if text == "/new" {
+            minds = []
+            say("the brain starts fresh.")
+        } else if text == "/undo" {
+            let _ = undo(root)
+        } else if text == "/runs" {
+            let _ = list_runs(root)
+        } else if text == "/status" {
+            say(slot_line(cfg))
+            provide { octo.spine.Vitals.Host } {
+                say("memory ${octo.body.Vitals.free_percent()}% free")
+            }
+            let report = body_report(cfg)
+            for r in report.0 { say(r) }
+            for p in report.1 { say("problem: $p") }
+        } else if text == "/model" || text == "/mode" {
+            say(slot_line(cfg))
+        } else if text.starts_with("/model ") {
+            match try cfg.set(text[7..].trim()) {
+                .Ok(_) => say(slot_line(cfg)),
+                .Err(e) => say("not changed: ${e.why}"),
+            }
+        } else if text.starts_with("/mode ") {
+            match try cfg.set_mode(text[6..].trim()) {
+                .Ok(_) => say(slot_line(cfg)),
+                .Err(e) => say("not changed: ${e.why}"),
+            }
+        } else if text.starts_with("/") {
+            say("no such command. /help lists them.")
+        } else {
+            let mind = match try minds.pop() {
+                .Ok(old) => {
+                    let m = old
+                    m.hear(text)
+                    m
+                },
+                .Err(_) => octo.brain.Mind.new(system_for(cfg, root), text),
+            }
+            let _ = work(root, cfg, quiet, text, mut mind)
+            minds.push(mind)
+        }
+    }
+    0
+}
+
+priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
+    if !a.bad.is_empty() {
+        say("octo: ${a.bad}\n(octo --help shows the options)")
+        return 2
+    }
+    if a.command == "help" {
+        say(HELP)
+        return 0
+    }
+    if a.command == "version" {
+        say("octo $VERSION")
+        return 0
+    }
+    let resolved: Option<str> = try std.path.resolve(if a.dir.is_empty() { "." } else { a.dir.clone() })
+    let root = resolved ?? ""
+    if root.is_empty() || !there(root) {
+        say("octo: no such folder: ${a.dir}")
+        return 2
+    }
+    if a.command == "init" {
+        let target = std.path.join(root, "octo.toml")
+        if there(target) {
+            say("octo.toml already exists here; nothing was changed.")
+            return 1
+        }
+        if (try std.sys.write_text(target, octo.spine.STARTER)).is_err() {
+            say("octo: could not write $target")
+            return 1
+        }
+        say("wrote $target\nSet the models and the test command in it, then run `octo doctor`.")
+        return 0
+    }
+    if a.command == "runs" { return list_runs(root) }
+    if a.command == "undo" { return undo(root) }
+    let loaded = match try load(a, root) {
+        .Ok(pair) => pair,
+        .Err(e) => {
+            say("octo: ${e.why}")
+            return 2
+        },
+    }
+    let cfg = loaded.0
+    if a.command == "doctor" {
+        return provide { octo.spine.Vitals.Host } { doctor(cfg, loaded.1, root) }
+    }
+    if a.task.is_empty() { return chat(root, cfg, a.quiet) }
+    if !a.quiet { say("dr-octo $VERSION   ${slot_line(cfg)}") }
+    let mind = octo.brain.Mind.new(system_for(cfg, root), a.task)
+    let r = work(root, cfg, a.quiet, a.task, mut mind)
+    if r.verdict == "done" { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        provide { octo.spine.Person.Terminal } {
+            run(parse_args(std.os.args()))
+        }
+    }
+}

@@ -1,0 +1,110 @@
+namespace octo.reflex
+
+const FILE: str = "import os\n\nRATE = 5\n\nclass Stock:\n    def available(self, sku):\n        return self._on_hand[sku]\n\n    def reserve(self, sku):\n        pass\n\ndef total(x):\n    return x\n"
+
+test "numbered marks gaps and ignores lines that do not exist" {
+    let got = numbered(FILE.lines(), [7, 6, 12, 99, 6], 10)
+    assert got == ["   6:     def available(self, sku):", "   7:         return self._on_hand[sku]", "    ...", "  12: def total(x):"]
+}
+
+test "definitions are found across spellings" {
+    assert defined_name("    def available(self, sku):") == .Some("available")
+    assert defined_name("pub fn Role.name(r: Role) -> str {") == .Some("Role")
+    assert defined_name("export async function loadUser(id) {") == .Some("loadUser")
+    assert defined_name("RATE = 5") == .Some("RATE")
+    assert defined_name("RATE == 5") == .None
+    assert defined_name("    return x") == .None
+    assert defined_name("    def __init__(self):") == .None
+}
+
+test "outline lists definitions with their line numbers" {
+    assert outline(FILE.lines()) == ["   3: RATE = 5", "   5: class Stock:", "   6:     def available(self, sku):", "   9:     def reserve(self, sku):", "  12: def total(x):"]
+}
+
+test "a definition's body ends at the next line of the same depth" {
+    assert symbol_body(FILE.lines(), 6, 30) == [6, 7]
+    assert symbol_body(FILE.lines(), 5, 30) == [5, 6, 7, 8, 9, 10]
+}
+
+test "keywords drop filler and repeats" {
+    assert keywords("what does the function available return for available stock?") == ["available", "return", "stock"]
+}
+
+test "an edit block replaces whole lines exactly once" {
+    let reply = "Here is the fix.\n<<<<<<< SEARCH\n        return self._on_hand[sku]\n=======\n        return self._on_hand[sku] - 1\n>>>>>>> REPLACE\n"
+    let new = apply_blocks(FILE, reply)?
+    assert new.contains("return self._on_hand[sku] - 1\n")
+    assert new.lines().len() == FILE.lines().len()
+    assert new.ends_with("return x\n")
+}
+
+test "trailing spaces in SEARCH are forgiven" {
+    let reply = "<<<<<<< SEARCH\nRATE = 5   \n=======\nRATE = 6\n>>>>>>> REPLACE"
+    assert apply_blocks(FILE, reply)?.contains("\nRATE = 6\n")
+}
+
+test "an edit that does not match, or matches twice, is refused whole" {
+    let missing = try apply_blocks(FILE, "<<<<<<< SEARCH\nRATE = 7\n=======\nRATE = 8\n>>>>>>> REPLACE")
+    assert missing.is_err()
+    let twice = try apply_blocks("a = 1\nb = 2\na = 1\n", "<<<<<<< SEARCH\na = 1\n=======\na = 3\n>>>>>>> REPLACE")
+    assert twice.is_err()
+    let none = try apply_blocks(FILE, "I would change the rate.")
+    assert none.is_err()
+}
+
+test "two blocks apply in order" {
+    let reply = "<<<<<<< SEARCH\nRATE = 5\n=======\nRATE = 6\n>>>>>>> REPLACE\n<<<<<<< SEARCH\n    return x\n=======\n    return x * RATE\n>>>>>>> REPLACE\n"
+    let new = apply_blocks(FILE, reply)?
+    assert new.contains("RATE = 6\n") && new.contains("return x * RATE\n")
+}
+
+test "brief diff shows the changed lines" {
+    let d = brief_diff("a.py", "one\ntwo\nthree\n", "one\n2\nthree\n")
+    assert d == "--- a/a.py\n+++ b/a.py\n@@ line 2 @@\n one\n-two\n+2\n three"
+}
+
+test "path patterns" {
+    assert path_matches("tests/", "tests/test_a.py")
+    assert path_matches("tests/**", "tests/unit/test_a.py")
+    assert !path_matches("tests/*", "tests/unit/test_a.py")
+    assert path_matches(".env*", ".env.local")
+    assert path_matches("**/.env*", ".env")
+    assert path_matches("**/.env*", "deploy/.env.prod")
+    assert !path_matches("tests/", "src/tests.py")
+}
+
+test "command patterns" {
+    assert line_matches("python3 -m unittest*", "python3 -m unittest discover -s tests")
+    assert line_matches("*rm -rf*", "cd / && rm -rf .")
+    assert !line_matches("pytest*", "python3 pytest_wrapper.py")
+    assert any_line(["go test*", "cargo test*"], "cargo test --all")
+}
+
+const UNITTEST_OUT: str = "..F.\n======================================================================\nFAIL: test_bulk_at_minimum (tests.test_pricing.PricingTests.test_bulk_at_minimum)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"tests/test_pricing.py\", line 31, in test_bulk_at_minimum\n    self.assertEqual(pricing.unit_price(10), 9)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 10 != 9\n\n======================================================================\nERROR: test_reserve (tests.test_inventory.StockTests.test_reserve)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"tests/test_inventory.py\", line 12, in test_reserve\n    stock.reserve(\"a\", 2)\nKeyError: 'a'\n\n----------------------------------------------------------------------\nRan 4 tests in 0.002s\n\nFAILED (failures=1, errors=1)\n"
+
+test "unittest failures are named with the asserting line and the reason" {
+    let t = condense_tests(1, UNITTEST_OUT)
+    assert t.ran == 4
+    assert t.failing == ["test_bulk_at_minimum", "test_reserve"]
+    assert t.text.starts_with("2 of 4 tests fail:\nFAIL test_bulk_at_minimum (tests/test_pricing.py:31)\n    self.assertEqual(pricing.unit_price(10), 9)\n    AssertionError: 10 != 9\n")
+    assert t.text.contains("ERROR test_reserve (tests/test_inventory.py:12)\n    stock.reserve(\"a\", 2)\n    KeyError: 'a'")
+}
+
+test "a passing unittest run" {
+    let t = condense_tests(0, "....\n----------------------------------------------------------------------\nRan 4 tests in 0.001s\n\nOK\n")
+    assert t.failing.len() == 0 && t.ran == 4 && t.text == "all 4 tests pass"
+}
+
+test "pytest summary lines" {
+    let out = "FAILED tests/test_a.py::test_x - assert 1 == 2\nFAILED tests/test_a.py::test_y - KeyError: 'k'\n========= 2 failed, 5 passed in 0.12s =========\n"
+    let t = condense_tests(1, out)
+    assert t.ran == 7
+    assert t.failing == ["tests/test_a.py::test_x", "tests/test_a.py::test_y"]
+}
+
+test "output that is not a test report" {
+    let broken = condense_tests(2, "Traceback (most recent call last):\nImportError: no module named storehouse\n")
+    assert broken.failing == ["(could not run)"]
+    let fine = condense_tests(0, "ok\n")
+    assert fine.failing.len() == 0
+}

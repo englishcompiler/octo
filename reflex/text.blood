@@ -1,0 +1,212 @@
+/// Reflexes: things the body does without asking any model. Pure text in, text out.
+namespace octo.reflex
+
+/// `n` right-aligned in `width` columns.
+pub fn pad(n: u64, width: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    if digits.len() < width { out.push(std.text.repeat(" ", width - digits.len())) }
+    out.push(digits)
+    out
+}
+
+/// At most `max` bytes of `s`, cut on a character boundary.
+pub fn clip(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    s[0..s.floor_char_boundary(max)].clone()
+}
+
+/// `s` on one line, at most `max` bytes: for progress output and the ledger.
+pub fn one_line(s: str, max: u64) -> str {
+    let flat = std.text.join(s.replace("\n", " ").replace("\t", " ").split(" ").filter { w => !w.is_empty() }, " ")
+    clip(flat, max)
+}
+
+/// A JSON string literal holding `s`.
+pub fn q(s: str) -> str {
+    std.json.encode(s)
+}
+
+/// The last `n` lines of `text`.
+pub fn tail(text: str, n: u64) -> str {
+    let lines = text.trim().lines()
+    let from = if lines.len() > n { lines.len() - n } else { 0 }
+    std.text.join(lines.slice(from, lines.len()), "\n")
+}
+
+/// Leading spaces and tabs of `line`.
+pub fn indent_of(line: str) -> u64 {
+    loop (i: u64 = 0) {
+        if i >= line.len() { break i }
+        let c: u8 = line.byte(i)
+        if c != ' ' && c != '\t' { break i }
+        continue(i + 1)
+    }
+}
+
+pub fn is_ident_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+pub fn is_ident_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+/// The identifier that starts at byte `from` of `s` (empty when none does).
+pub fn ident_at(s: str, from: u64) -> str {
+    if from >= s.len() || !is_ident_start(s.byte(from)) { return "" }
+    let end = loop (i: u64 = from) {
+        if i >= s.len() || !is_ident_byte(s.byte(i)) { break i }
+        continue(i + 1)
+    }
+    s[from..end].clone()
+}
+
+/// The picked 1-based line numbers of `lines`, in order, numbered, with gaps marked.
+pub fn numbered(lines: Vec<str>, picks: Vec<u64>, cap: u64) -> Vec<str> {
+    let want: Vec<u64> = []
+    for p in picks {
+        if p >= 1 && p <= lines.len() && !want.contains(p) { want.push(p) }
+    }
+    want.sort()
+    let out: Vec<str> = []
+    let last: u64 = 0
+    for n in want {
+        if out.len() >= cap { break }
+        if last != 0 && n != last + 1 { out.push("    ...") }
+        out.push("${pad(n, 4)}: ${clip(std.text.trim_end(lines[n - 1]), 200)}")
+        last = n
+    }
+    out
+}
+
+/// Every whole number from `a` to `b`, both included.
+pub fn span(a: u64, b: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if b >= a {
+        for n in a..=b { out.push(n) }
+    }
+    out
+}
+
+priv fn strip_modifiers(line: str) -> str {
+    let t = std.text.trim_start(line)
+    for m in ["pub ", "priv ", "export ", "default ", "async ", "public ", "private ", "protected ", "static ", "abstract ", "final "] {
+        if t.starts_with(m) { return strip_modifiers(t[m.len()..]) }
+    }
+    t
+}
+
+/// The name a line defines, for the common spellings of "this is a definition" across languages.
+/// Also an ALL_CAPS constant assigned at the left margin.
+pub fn defined_name(line: str) -> Option<str> {
+    let t = strip_modifiers(line)
+    for w in ["def ", "class ", "fn ", "func ", "function ", "struct ", "enum ", "trait ", "interface ", "impl ", "type ", "const ", "module "] {
+        if t.starts_with(w) {
+            let name = ident_at(t, w.len())
+            if name.len() > 0 && !name.starts_with("__") { return .Some(name) }
+            return .None
+        }
+    }
+    if indent_of(line) == 0 && line.len() > 3 && line.byte(0) >= 'A' && line.byte(0) <= 'Z' {
+        let name = ident_at(line, 0)
+        if name.len() >= 3 && name == std.text.upper(name) {
+            let rest = std.text.trim_start(line[name.len()..])
+            if rest.starts_with("=") && !rest.starts_with("==") { return .Some(name) }
+        }
+    }
+    .None
+}
+
+/// The definition lines of a file, numbered: a table of contents a model can aim at.
+pub fn outline(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        if out.len() >= 45 { break }
+        if defined_name(lines[i]) is .Some(_) {
+            out.push("${pad(i + 1, 4)}: ${clip(std.text.trim_end(lines[i]), 120)}")
+        }
+    }
+    out
+}
+
+/// Line numbers of the definition starting at 1-based `start`, down to the next line at the same depth.
+pub fn symbol_body(lines: Vec<str>, start: u64, cap: u64) -> Vec<u64> {
+    if start < 1 || start > lines.len() { return [] }
+    let depth = indent_of(lines[start - 1])
+    let stop = std.num.min(lines.len(), start + cap)
+    let end = loop (n: u64 = start + 1, end: u64 = start) {
+        if n > stop { break end }
+        let l = lines[n - 1]
+        let t = l.trim()
+        let closes = t.starts_with("#") || t.starts_with(")") || t.starts_with("]") || t.starts_with("}")
+        if !t.is_empty() && indent_of(l) <= depth && !closes { break end }
+        continue(n + 1, if t.is_empty() { end } else { n })
+    }
+    span(start, end)
+}
+
+/// The identifiers in `text` worth searching for, in order, without filler words.
+pub fn keywords(text: str) -> Vec<str> {
+    let stop: Vec<str> = ["the", "and", "what", "does", "how", "are", "for", "with", "where", "which", "that", "this", "file", "function", "defined", "code", "line", "lines"]
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let w = ident_at(text, i)
+        if w.is_empty() {
+            i += 1
+        } else {
+            i += w.len()
+            if w.len() >= 3 && !stop.contains(std.text.lower(w)) && !out.contains(w) { out.push(w) }
+        }
+    }
+    out
+}
+
+/// What changed between two versions of a file, as a short human-readable patch.
+pub fn brief_diff(path: str, old: str, new: str) -> str {
+    let a = old.lines()
+    let b = new.lines()
+    let head = loop (i: u64 = 0) {
+        if i >= a.len() || i >= b.len() || a[i] != b[i] { break i }
+        continue(i + 1)
+    }
+    let foot = loop (k: u64 = 0) {
+        if k + head >= a.len() || k + head >= b.len() || a[a.len() - 1 - k] != b[b.len() - 1 - k] { break k }
+        continue(k + 1)
+    }
+    let out: Vec<str> = ["--- a/$path", "+++ b/$path", "@@ line ${head + 1} @@"]
+    if head > 0 { out.push(" ${a[head - 1]}") }
+    for i in head..(a.len() - foot) {
+        if out.len() < 40 { out.push("-${a[i]}") }
+    }
+    for i in head..(b.len() - foot) {
+        if out.len() < 40 { out.push("+${b[i]}") }
+    }
+    if foot > 0 && out.len() < 40 { out.push(" ${a[a.len() - foot]}") }
+    std.text.join(out, "\n")
+}
+
+/// The text of a chat completion's first choice.
+pub fn chat_text(reply: str) -> str fails { std.json.Bad } {
+    let msg = std.json.Cursor.new(reply).field("choices")?.index(0)?.field("message")?
+    msg.opt_str("content")? ?? ""
+}
+
+/// The first `{ ... }` in `text`, for models that wrap their JSON in words or code fences.
+pub fn first_object(text: str) -> str {
+    let a = text.find("{") ?? return ""
+    let b = std.text.rfind(text, "}") ?? return ""
+    if b < a { return "" }
+    text[a..b + 1].clone()
+}
+
+/// A line range such as "40-60", "40 - 60" or "40".
+pub fn parse_range(s: str) -> Option<(u64, u64)> {
+    let parts = s.trim().split("-")
+    if parts.len() == 0 || parts.len() > 2 { return .None }
+    let a = std.num.parse_u64(parts[0].trim()) ?? return .None
+    let b = if parts.len() == 2 { std.num.parse_u64(parts[1].trim()) ?? return .None } else { a }
+    if a == 0 || b < a { return .None }
+    .Some((a, b))
+}

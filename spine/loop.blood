@@ -1,0 +1,141 @@
+/// The spine's loop. It never thinks. It carries each decision from the brain to a limb and the
+/// result back, and it keeps the rules no model is trusted with:
+///   - the brain must call a limb every turn, at most three per turn
+///   - `finish` is only believed after the gate has run the tests
+///   - a brain that keeps looking is told to act; one that keeps repeating itself is stopped
+///   - no turn starts while memory is short
+namespace octo.spine
+
+/// One task and its limits.
+pub struct Plan {
+    turns: u64 = 20
+    /// Below this much free memory (percent) the spine waits, then stops.
+    min_free: u64 = 15
+    has_tests: bool = true
+    /// How many bytes of conversation the brain's window holds.
+    budget_bytes: u64 = 90_000
+}
+
+/// How a task ended.
+pub struct Outcome {
+    /// The brain called `finish` and the gate let it through.
+    done: bool = false
+    /// The tests passed when it did (always true when there is no test command).
+    clean: bool = false
+    text: str = "ran out of turns"
+    turns: u64 = 0
+    bad_calls: u64 = 0
+    repeats: u64 = 0
+    nudges: u64 = 0
+    pushbacks: u64 = 0
+    writes: u64 = 0
+}
+
+priv struct Seen {
+    key: str
+    result: str
+}
+
+priv fn recall(seen: Vec<Seen>, key: str) -> Option<str> {
+    for s in seen {
+        if s.key == key { return .Some(s.result.clone()) }
+    }
+    .None
+}
+
+priv fn enough_memory(min_free: u64) -> bool needs { octo.body.Vitals } {
+    let waited: u64 = 0
+    while octo.body.Vitals.free_percent() < min_free && waited < 20_000 {
+        octo.body.Vitals.rest(2000)
+        waited += 2000
+    }
+    octo.body.Vitals.free_percent() >= min_free
+}
+
+/// Move one limb. This is the only place a brain's call turns into an action.
+priv fn limb(c: octo.brain.Call, mut reach: octo.legs.Reach) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Ledger } {
+    if c.name == "leg_find" { return octo.legs.find(c.arg("what"), reach) }
+    if c.name == "leg_read" { return octo.legs.read(c.arg("path"), c.arg("question"), c.arg("lines"), mut reach) }
+    if c.name == "hand_run" { return octo.hands.run(c.arg("goal")) }
+    if c.name == "hand_write" { return octo.hands.write(c.arg("path"), c.arg("instruction")) }
+    "no such limb: ${c.name}"
+}
+
+/// Work on what `mind` was last told, until the brain finishes, a rule stops it, or the turns run out.
+pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) -> Outcome needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Ledger, octo.body.Vitals } {
+    let out = Outcome {}
+    let seen: Vec<Seen> = []
+    let streak: u64 = 0
+    for turn in 1..=plan.turns {
+        if !enough_memory(plan.min_free) {
+            out.text = "stopped by the spine: free memory stayed under ${plan.min_free}%"
+            break
+        }
+        mind.fit(plan.budget_bytes)
+        let step = match try mind.next() {
+            .Ok(t) => t,
+            .Err(e) => {
+                out.text = "the brain went quiet: ${e.why}"
+                break
+            },
+        }
+        out.turns = turn
+        if step.calls.len() == 0 {
+            out.bad_calls += 1
+            octo.body.Ledger.note("brain", "NO LIMB CALL: ${octo.reflex.one_line(step.said, 80)}")
+            mind.hear("You must call a limb.")
+        } else {
+            let names: Vec<str> = []
+            for c in step.calls { names.push("${c.name} ${octo.reflex.one_line(c.args, 80)}") }
+            octo.body.Ledger.note("brain", "turn $turn -> ${std.text.join(names, " ; ")}")
+            let wrote = false
+            for c in step.calls {
+                let key = "${c.name} ${c.args} ${out.writes}"
+                let result = if c.name == "finish" {
+                    let tests = octo.body.Grip.tests("")
+                    if tests.failing.len() > 0 && out.pushbacks < 2 {
+                        out.pushbacks += 1
+                        "not finished. The gate ran the tests:\n${tests.text}\nKeep going."
+                    } else {
+                        out.done = true
+                        out.clean = tests.failing.len() == 0
+                        out.text = "brain finished: ${octo.reflex.clip(c.arg("summary"), 240)}"
+                        "ok"
+                    }
+                } else if c.name == "hand_write" {
+                    wrote = true
+                    out.writes += 1
+                    limb(c, mut reach)
+                } else if recall(seen, key) is .Some(old) {
+                    out.repeats += 1
+                    "(you already made this exact call and nothing has changed since)\n$old"
+                } else {
+                    let fresh = limb(c, mut reach)
+                    seen.push(Seen { key, result: fresh.clone() })
+                    fresh
+                }
+                // What the gate stopped is worth a line of its own in the record.
+                if result.starts_with("refused by") || result.starts_with("UNDONE") {
+                    octo.body.Ledger.note("gate", octo.reflex.one_line(result, 150))
+                }
+                mind.feel(c.id, octo.reflex.clip(result, 7000))
+            }
+            if out.done { break }
+            // The brain tends to keep looking: after six look-only turns the spine tells it to act.
+            streak = if wrote { 0 } else { streak + 1 }
+            let left = plan.turns - turn
+            let stuck = octo.body.Grip.failing() > 0 || (!plan.has_tests && out.writes == 0)
+            if stuck && (streak >= 6 || left == 3) {
+                out.nudges += 1
+                streak = 0
+                let s = if left == 1 { "" } else { "s" }
+                mind.nudge("You have looked for several turns without changing anything, and $left turn$s remain. If you know one cause, fix it now with hand_write: name the file, the function and the exact change. The checks run after each change and a bad change is undone.")
+            }
+            if out.repeats >= 4 {
+                out.text = "stopped by the spine: the brain kept repeating the same call"
+                break
+            }
+        }
+    }
+    out
+}

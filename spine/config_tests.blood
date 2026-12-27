@@ -1,0 +1,40 @@
+namespace octo.spine
+
+test "the starter config parses into the five slots" {
+    let c = Config.parse(STARTER)?
+    assert c.models.len() == 3
+    assert c.slot(.Brain) == "inkling" && c.slot(.HandWrite) == "neutrino" && c.slot(.HandRun) == "neutrino"
+    assert c.slot(.LegFind) == "apfel" && c.slot(.LegRead) == "apfel"
+    let brain = c.model_for(.Brain) ?? fail BadConfig { why: "no brain" }
+    assert brain.heavy && brain.context == 66000 && brain.url == "http://127.0.0.1:8000/v1"
+    assert brain.release == "http://127.0.0.1:8000/v1/memory/release" && brain.start == ""
+    let hand = c.model_for(.HandWrite) ?? fail BadConfig { why: "no hand" }
+    assert hand.start.starts_with("fermion serve neutrino-2") && hand.id == "neutrino-2"
+    assert c.mode == "ask" && c.turns == 20 && c.exact_cap == 60 && c.min_free == 15
+    assert c.suite == "python3 -m unittest discover -s tests -t ."
+    assert c.protect == ["tests/", ".git/", ".env*", ".octo/"]
+}
+
+test "a pair name sets both slots, and none leaves a limb to its reflexes" {
+    let c = Config.parse("[body]\nbrain = \"a\"\nhands = \"a\"\nlegs = \"none\"\n[models.a]\nurl = \"http://x/v1/\"\n")?
+    assert c.slot(.HandWrite) == "a" && c.slot(.HandRun) == "a"
+    assert c.slot(.LegFind) == "" && c.model_for(.LegRead) is .None
+    assert c.models[0].url == "http://x/v1" && c.models[0].id == "a"
+    c.set("leg_read=a")?
+    assert c.slot(.LegRead) == "a"
+    c.set_mode("auto")?
+    assert c.mode == "auto"
+}
+
+test "mistakes are refused with the reason" {
+    let base = "[models.a]\nurl = \"http://x/v1\"\n"
+    assert (try Config.parse(base)).is_err()
+    assert (try Config.parse("[body]\nbrain = \"ghost\"\n$base")).is_err()
+    assert (try Config.parse("[body]\nbrain = \"a\"\n[models.a]\nmodel = \"m\"\n")).is_err()
+    assert (try Config.parse("[body]\nbrain = \"a\"\n[permissions]\nmode = \"yolo\"\n$base")).is_err()
+    assert (try Config.parse("[body\nbrain = 1")).is_err()
+    let c = Config.parse("[body]\nbrain = \"a\"\n$base")?
+    assert (try c.set("brain=none")).is_err()
+    assert (try c.set("tail=a")).is_err()
+    assert (try c.set("hands")).is_err()
+}

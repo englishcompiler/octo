@@ -1,0 +1,24 @@
+namespace octo.main
+
+test "a bare argument is a task; a known word alone is a command" {
+    let a = parse_args(["fix the failing tests"])
+    assert a.task == "fix the failing tests" && a.command == "" && a.bad == ""
+    assert parse_args(["doctor"]).command == "doctor"
+    assert parse_args(["fix", "the", "bug"]).task == "fix the bug"
+    assert parse_args(["-p", "doctor"]).task == "doctor" && parse_args(["-p", "doctor"]).command == ""
+    let chat = parse_args([])
+    assert chat.task == "" && chat.command == ""
+}
+
+test "options are read wherever they stand" {
+    let a = parse_args(["--mode", "auto", "--set", "legs=none", "run the tests", "--set", "brain=big", "--turns", "8", "-q", "--dir", "/p"])
+    assert a.mode == "auto" && a.sets == ["legs=none", "brain=big"] && a.turns == 8 && a.quiet
+    assert a.dir == "/p" && a.task == "run the tests" && a.bad == ""
+    assert parse_args(["--help"]).command == "help" && parse_args(["-V"]).command == "version"
+}
+
+test "arguments that make no sense are reported" {
+    assert parse_args(["--mode"]).bad == "--mode needs a value"
+    assert parse_args(["--turns", "many"]).bad == "--turns needs a number above 0"
+    assert parse_args(["--fast"]).bad == "unknown option --fast"
+}

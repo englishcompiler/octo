@@ -1,0 +1,143 @@
+/// The hands. They act, but only through `Grip`: this file cannot write a file or start a process
+/// itself, it can only ask the gate to. The gate decides, checks, and undoes.
+namespace octo.hands
+
+const WRITE_SYSTEM: str = "You edit one file. Reply ONLY with edit blocks in exactly this format:\n<<<<<<< SEARCH\n(lines copied exactly from the file)\n=======\n(the lines that replace them)\n>>>>>>> REPLACE\nKeep each SEARCH short: the lines that change plus one line around them, copied exactly with their indentation. Change only what the instruction asks. No explanations."
+const RUN_SYSTEM: str = "You operate a project. You choose exactly one command. Reply with JSON only, no other text."
+
+priv fn q(s: str) -> str { octo.reflex.q(s) }
+
+/// One job for one hand: a short conversation with the model in that slot.
+priv struct Job {
+    role: octo.body.Role
+    msgs: Vec<str>
+    max_tokens: u64
+}
+
+priv fn Job.new(role: octo.body.Role, system: str, max_tokens: u64) -> Job {
+    Job { role, msgs: ["{\"role\":\"system\",\"content\":${q(system)}}"], max_tokens }
+}
+
+priv fn Job.say(mut j: Job, user: str) -> Option<str> needs { octo.body.Voice, octo.body.Ledger } {
+    j.msgs.push("{\"role\":\"user\",\"content\":${q(user)}}")
+    let req = "{\"max_tokens\":${j.max_tokens},\"messages\":[${std.text.join(j.msgs, ",")}]}"
+    let reply = octo.body.Voice.ask(j.role, req) catch {
+        octo.body.Mute { why } => {
+            octo.body.Ledger.note(j.role.name(), "ERROR ${octo.reflex.one_line(why, 200)}")
+            return .None
+        },
+    }
+    let text = octo.reflex.chat_text(reply) catch {
+        std.json.Bad { .. } => {
+            octo.body.Ledger.note(j.role.name(), "ERROR reply was not a chat completion: ${octo.reflex.one_line(reply, 120)}")
+            return .None
+        },
+    }
+    j.msgs.push("{\"role\":\"assistant\",\"content\":${q(text)}}")
+    .Some(text)
+}
+
+/// hand_write: change one file according to an instruction. The hand proposes edit blocks; the gate
+/// behind `Grip.write` decides whether the change stays.
+pub fn write(path: str, instruction: str) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Ledger } {
+    octo.body.Grip.may_write(path) catch {
+        octo.body.Refused { why } => return "refused by the gate: $why.",
+    }
+    if !octo.body.Voice.fitted(.HandWrite) { return "this body has no model in the hand_write slot, so nothing can be changed." }
+    let old = octo.body.Eyes.read(path) catch {
+        octo.body.Blind { why } => return "cannot open $path: $why\nfiles in project:\n${std.text.join(octo.legs.file_list(), "\n")}",
+    }
+    let job = Job.new(.HandWrite, WRITE_SYSTEM, 3000)
+    let fence = "```"
+    let first = job.say("File: $path\n$fence\n$old$fence\n\nInstruction: $instruction") ?? return "the hand failed. Try again."
+    let attempt = try octo.reflex.apply_blocks(old, first)
+    let new = match attempt {
+        .Ok(text) => text,
+        .Err(e) => {
+            // One retry while the hand still has the file in mind.
+            octo.body.Ledger.fallback("hand_write_retry")
+            let again = job.say("That could not be applied: ${e.why}\nSend the edit blocks again, copying the SEARCH lines exactly from the file.") ?? return "the hand failed. Try again."
+            octo.reflex.apply_blocks(old, again) catch {
+                octo.reflex.BadEdit { why } => return "refused by the gate: the hand's edit could not be applied (${octo.reflex.clip(why, 300)}). Nothing was changed.",
+            }
+        },
+    }
+    if new == old { return "the hand changed nothing. Give a more exact instruction: name the function and the exact change." }
+    let change = octo.body.Grip.write(path, new) catch {
+        octo.body.Refused { why } => return "refused by the gate: $why. Nothing was changed.",
+    }
+    change.text.clone()
+}
+
+/// Words that, together with a word like "tests", make a goal a plain request for the tests.
+const PLAIN: [str; 72] = ["run", "rerun", "re-run", "execute", "the", "all", "every", "whole", "full", "entire", "suite", "unit", "again", "now", "please", "and", "to", "see", "what", "which", "fail", "fails", "failing", "failed", "failure", "failures", "pass", "passes", "passing", "check", "if", "they", "project", "of", "them", "a", "once", "more", "still", "show", "me", "result", "results", "first", "just", "is", "are", "there", "any", "that", "current", "currently", "state", "status", "get", "for", "in", "on", "it", "report", "error", "errors", "output", "with", "find", "out", "verify", "confirm", "after", "change", "changes", "everything"]
+
+priv fn bare(word: str) -> str {
+    let edge = ".,!?:;'\"`()"
+    let a = loop (i: u64 = 0) {
+        if i >= word.len() || !edge.contains(word[i..i + 1]) { break i }
+        continue(i + 1)
+    }
+    let b = loop (i: u64 = word.len()) {
+        if i <= a || !edge.contains(word[i - 1..i]) { break i }
+        continue(i - 1)
+    }
+    word[a..b].clone()
+}
+
+/// Reflex: is this goal just "run the tests"? `""` means every test, a path means one test file,
+/// `.None` means the goal needs a hand to read it.
+pub fn plain_test_request(goal: str, files: Vec<str>) -> Option<str> {
+    let named = ""
+    let about_tests = false
+    for raw in goal.split(" ") {
+        let w = bare(raw.trim())
+        let low = std.text.lower(w)
+        if w.is_empty() {
+            // extra spaces
+        } else if files.contains(w) {
+            if !named.is_empty() || !low.contains("test") { return .None }
+            named = w
+        } else if low.starts_with("test") || low == "unittest" || low == "unittests" || low == "pytest" {
+            about_tests = true
+        } else if !PLAIN.any({ p => p == low }) {
+            return .None
+        }
+    }
+    if !about_tests && named.is_empty() { return .None }
+    .Some(named)
+}
+
+/// hand_run: turn a goal into one command. The hand only chooses; the gate behind `Grip` runs it.
+pub fn run(goal: str) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Ledger } {
+    let files = octo.body.Eyes.files()
+    // Reflex: a plain request for the tests needs no model, so no model has to be loaded for it.
+    let plain = plain_test_request(goal, files)
+    if plain is .None && !octo.body.Voice.fitted(.HandRun) {
+        return "this body has no model in the hand_run slot, so it can only run the tests. Ask for the tests, or one test file."
+    }
+    if plain is .Some(only) {
+        octo.body.Ledger.note("hand_run", "REFLEX ${if only.is_empty() { "every test" } else { only.clone() }}")
+        return "ran: ${if only.is_empty() { "every test" } else { only.clone() }}\n${octo.body.Grip.tests(only).text}"
+    }
+    let job = Job.new(.HandRun, RUN_SYSTEM, 700)
+    let menu = "{\"cmd\": \"tests\"}  runs every test\n{\"cmd\": \"test_file\", \"path\": \"<a test file>\"}  runs one test file\n{\"cmd\": \"shell\", \"line\": \"<one command line>\"}  runs one other command in the project folder"
+    let text = job.say("Goal: $goal\n\nChoose one:\n$menu\n\nFiles:\n${std.text.join(files, "\n")}") ?? return "the hand failed. Try again."
+    let choice = octo.reflex.first_object(text)
+    let cur = std.json.Cursor.new(choice)
+    let cmd = cur.str_or("cmd", "") ?? ""
+    let path = cur.str_or("path", "") ?? ""
+    let line = cur.str_or("line", "") ?? ""
+    if cmd == "tests" || (cmd == "test_file" && !files.contains(path)) {
+        return "ran: every test\n${octo.body.Grip.tests("").text}"
+    }
+    if cmd == "test_file" { return "ran: $path\n${octo.body.Grip.tests(path).text}" }
+    if cmd == "shell" && !line.trim().is_empty() {
+        let ran = octo.body.Grip.run(line.trim()) catch {
+            octo.body.Refused { why } => return "refused by the gate: $why.",
+        }
+        let note = if ran.timed_out { " (timed out)" } else { "" }
+        return "ran: ${line.trim()}\nexit code: ${ran.code}$note\noutput (last lines):\n${octo.reflex.tail(ran.out, 30)}"
+    }
+    "the hand gave no valid command: ${octo.reflex.one_line(text, 160)}"
+}

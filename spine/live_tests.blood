@@ -1,0 +1,149 @@
+namespace octo.spine
+
+/// A config whose "test suite" passes while app.txt contains the word ok.
+priv fn config(mode: str) -> Config fails { BadConfig } {
+    Config.parse("[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n[permissions]\nmode = \"$mode\"\nallow_run = [\"echo *\"]\n[project]\ntest = \"grep -q ok app.txt\"\n")?
+}
+
+priv fn project(t: std.test.TempDir) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.path.resolve(t.path())?
+    std.sys.Fs.make_dir_all(std.path.join(root, "tests"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, "runs"))?
+    std.sys.write_text(std.path.join(root, "app.txt"), "ok\n")?
+    std.sys.write_text(std.path.join(root, "tests/t.txt"), "a test\n")?
+    std.sys.write_text(std.path.join(root, ".git/config"), "secret\n")?
+    root
+}
+
+test "the gate keeps an edit that passes and undoes one that makes things worse" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        let run_dir = std.path.join(root, "runs")
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, config("auto")?, run_dir) } {
+            assert octo.body.Grip.tests("").failing.len() == 0
+            let bad = octo.body.Grip.write("app.txt", "defect\n")?
+            assert !bad.kept && bad.text.starts_with("UNDONE by the gate: the edit made things worse (1 failing, was 0)")
+            assert std.sys.Fs.read_text(std.path.join(root, "app.txt"))? == "ok\n"
+            let good = octo.body.Grip.write("./app.txt", "ok, second version\n")?
+            assert good.kept && good.text.contains("tests after the change (was 0 failing):")
+            assert std.sys.Fs.read_text(std.path.join(root, "app.txt"))? == "ok, second version\n"
+            assert GateCtrl.counts() == (1, 1)
+            assert octo.body.Grip.failing() == 0
+        }
+        // The first version of every changed file was kept, so the run can be undone later.
+        assert std.sys.Fs.read_text(std.path.join(run_dir, "backup/app.txt"))? == "ok\n"
+        assert undo_run(root, run_dir) == ["app.txt"]
+        assert std.sys.Fs.read_text(std.path.join(root, "app.txt"))? == "ok\n"
+    }
+}
+
+test "the gate refuses protected paths, paths outside the project, and read-only mode" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, config("auto")?, "") } {
+            assert (try octo.body.Grip.may_write("app.txt")).is_ok()
+            for path in ["tests/t.txt", ".git/config", ".octo/runs/x", "../outside.txt", "/etc/hosts", ".env.local"] {
+                assert (try octo.body.Grip.may_write(path)).is_err()
+                assert (try octo.body.Grip.write(path, "x")).is_err()
+            }
+            assert std.sys.Fs.read_text(std.path.join(root, "tests/t.txt"))? == "a test\n"
+        }
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, config("read-only")?, "") } {
+            assert (try octo.body.Grip.write("app.txt", "ok 2\n")).is_err()
+            assert (try octo.body.Grip.run("echo hi")).is_err()
+            assert octo.body.Grip.tests("").failing.len() == 0
+        }
+    }
+}
+
+test "commands: the deny list always wins, the allow list runs, anything else needs a person" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, config("auto")?, "") } {
+            let ran = octo.body.Grip.run("echo hello; pwd")?
+            assert ran.code == 0 && ran.out.starts_with("hello\n") && ran.out.trim().ends_with(root)
+            assert (try octo.body.Grip.run("echo x && sudo ls")).is_err()
+            assert (try octo.body.Grip.run("touch made.txt")).is_err()
+            assert !(std.sys.Fs.exists(std.path.join(root, "made.txt"))?)
+        }
+        provide { octo.body.Person.Scripted(["y", "n"]), Grip.Gate(root, config("ask")?, "") } {
+            assert octo.body.Grip.run("touch made.txt")?.code == 0
+            assert std.sys.Fs.exists(std.path.join(root, "made.txt"))?
+            let no = try octo.body.Grip.run("touch second.txt")
+            assert no is .Err(e) && e.why == "the person said no"
+            let nobody = try octo.body.Grip.run("touch third.txt")
+            assert nobody is .Err(e) && e.why.starts_with("nobody is at the terminal")
+            assert octo.body.PersonCtrl.told()[0] == "\nThe hand wants to run: touch made.txt"
+        }
+    }
+}
+
+test "an edit that fails the syntax check is put back, and one that cannot be backed up is refused" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        let cfg = Config.parse("[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n[permissions]\nmode = \"auto\"\n[project]\ntest = \"grep -q ok app.txt\"\ncheck = \"grep -q valid {file}\"\n")?
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, cfg, std.path.join(root, "runs")) } {
+            let bad = octo.body.Grip.write("app.txt", "ok but not well formed\n")?
+            assert !bad.kept && bad.text.starts_with("refused by the gate: the edit does not pass the check") && bad.text.ends_with("The file is back as it was.")
+            assert std.sys.Fs.read_text(std.path.join(root, "app.txt"))? == "ok\n"
+            assert octo.body.Grip.write("app.txt", "ok and valid\n")?.kept
+        }
+        // The run folder is a file here, so no backup can be written: the edit must not happen.
+        std.sys.write_text(std.path.join(root, "blocked"), "x")?
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, cfg, std.path.join(root, "blocked")) } {
+            let no = try octo.body.Grip.write("app.txt", "ok, valid, unsaved\n")
+            assert no is .Err(e) && e.why.starts_with("the original of app.txt could not be saved for undo")
+            assert std.sys.Fs.read_text(std.path.join(root, "app.txt"))? == "ok and valid\n"
+        }
+    }
+}
+
+test "in ask mode an edit waits for a yes" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        provide { octo.body.Person.Scripted(["no", "yes"]), Grip.Gate(root, config("ask")?, "") } {
+            assert (try octo.body.Grip.write("app.txt", "ok 2\n")).is_err()
+            assert std.sys.Fs.read_text(std.path.join(root, "app.txt"))? == "ok\n"
+            assert octo.body.Grip.write("app.txt", "ok 2\n")?.kept
+            assert octo.body.PersonCtrl.told()[0].starts_with("\nThe hand wants to change app.txt:\n")
+        }
+    }
+}
+
+test "the eyes see only text files inside the project" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-eyes")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        std.sys.Fs.make_dir_all(std.path.join(root, "node_modules/x"))?
+        std.sys.write_text(std.path.join(root, "node_modules/x/index.js"), "x\n")?
+        std.sys.write_text(std.path.join(root, "logo.png"), "x\n")?
+        std.sys.write_text(std.path.join(root, ".env"), "KEY=1\n")?
+        provide { Eyes.Project(root) } {
+            assert octo.body.Eyes.files() == ["app.txt", "tests/t.txt"]
+            assert octo.body.Eyes.read("app.txt")? == "ok\n"
+            assert octo.body.Eyes.read("./tests/t.txt")? == "a test\n"
+            for path in ["../x", "/etc/hosts", "tests/../../x", "missing.txt", ""] {
+                assert (try octo.body.Eyes.read(path)).is_err()
+            }
+        }
+    }
+}
+
+test "paths that try to leave the project are caught" {
+    assert safe_rel("a/b.py") == .Some("a/b.py")
+    assert safe_rel("./a/b.py") == .Some("a/b.py")
+    assert safe_rel("../a") is .None && safe_rel("a/../../b") is .None
+    assert safe_rel("/abs") is .None && safe_rel("") is .None
+}
