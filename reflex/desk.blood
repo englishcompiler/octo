@@ -3,7 +3,7 @@
 namespace octo.reflex
 
 /// The forms a desktop action may take. The brain may write one itself; a tentacle's model must.
-pub const ACTION_FORMS: str = "click \"<the words on the control>\"\ndouble click \"<the words on the control>\"\nright click \"<the words on the control>\"\ntype \"<the text to type>\"\npress <key>  or  press <key>+<key>   (for example: press Enter, press cmd+s)\nscroll down <1 to 20>  or  scroll up <1 to 20>\nwait <1 to 5>   (seconds)"
+pub const ACTION_FORMS: str = "open \"<the name of an app>\"   (always first: the tentacles work in one app at a time)\nclick \"<the words on the control>\"\ndouble click \"<the words on the control>\"\nright click \"<the words on the control>\"\ntype \"<the text to type>\"\npress <key>  or  press <key>+<key>   (for example: press Enter, press cmd+s)\nscroll down <1 to 20>  or  scroll up <1 to 20>\nwait <1 to 5>   (seconds)"
 
 priv fn unquote(s: str) -> str {
     let t: str = s.trim().clone()
@@ -14,6 +14,368 @@ priv fn unquote(s: str) -> str {
         return std.text.replace(inner, "\\\"", "\"").clone()
     }
     t
+}
+
+/// Whether `name` may be the name of an app: short, one line, and nothing a shell or a script
+/// could read as more than a name (no quotes, slashes or backslashes, no leading dash).
+pub fn app_name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 60 || name.starts_with("-") || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let b: u8 = name.byte(i)
+        if b < 32 || b == 127 || b == '\'' || b == '"' || b == '\\' || b == '/' || b == '`' || b == '$' { return false }
+    }
+    true
+}
+
+/// Whether `id` looks like the way a system names an app (on macOS: com.apple.TextEdit).
+pub fn app_id_ok(id: str) -> bool {
+    if id.is_empty() || id.len() > 120 || id.starts_with("-") { return false }
+    for i in 0..id.len() {
+        let b: u8 = id.byte(i)
+        if !(is_ident_byte(b) || b == '.' || b == '-') { return false }
+    }
+    true
+}
+
+/// The app named by the form  open "App name". Empty when `words` is not that form.
+pub fn open_of(words: str) -> str {
+    let w: str = words.trim().clone()
+    if w.contains("\n") || !std.text.lower(w).starts_with("open ") { return "" }
+    let name: str = unquote(w[5..]).trim().clone()
+    if app_name_ok(name) { name } else { "" }
+}
+
+/// Whether `words` is an action in one of the exact forms: opening an app, or one step in it.
+pub fn exact_action(words: str) -> bool {
+    !open_of(words).is_empty() || wait_of(words) > 0 || !action_of(words).is_empty()
+}
+
+/// The words a click names its control with. Empty when `words` is not one of the click forms.
+pub fn click_target(words: str) -> str {
+    let w: str = words.trim().clone()
+    if w.contains("\n") { return "" }
+    let low = std.text.lower(w)
+    let rest: str = if low.starts_with("double click ") { w[13..].clone() } else if low.starts_with("right click ") { w[12..].clone() } else if low.starts_with("click ") { w[6..].clone() } else { return "" }
+    let what: str = unquote(rest).trim().clone()
+    if what.is_empty() || what.len() > 120 { "" } else { what }
+}
+
+/// One control found in the tool's list: its number there, how the list describes it, and
+/// where it lies on the desktop, in the desktop's own pixels (`w` is 0 when the tool did not say).
+pub struct Spot {
+    node: u64 = 0
+    what: str = ""
+    x: i64 = 0
+    y: i64 = 0
+    w: i64 = 0
+    h: i64 = 0
+}
+
+/// What looking for a control by name came to.
+pub enum Found {
+    /// Exactly one control.
+    One(Spot),
+    /// None, or several that cannot be told apart. The text says which, for the brain.
+    Not(str),
+}
+
+/// The control called `words` in the window the tool described. A name that matches as a whole
+/// wins over one that only contains the words; the window itself is not a control to click
+/// unless nothing else carries the name. Two controls with the same name are not guessed between.
+pub fn control_named(snapshot: str, words: str) -> Found {
+    let got: Option<Found> = try control_in(snapshot, words)
+    got ?? Found.Not("the desktop tool's list of controls could not be read")
+}
+
+priv fn control_in(snapshot: str, words: str) -> Found fails { std.json.Bad } {
+    let want = std.text.lower(words.trim())
+    let spots: Vec<Spot> = []
+    let names: Vec<str> = []
+    let windows: Vec<bool> = []
+    let it = std.json.Cursor.new(snapshot).field("semantic")?.field("nodes")?
+    loop {
+        let e: Option<std.json.Cursor> = it.next_elem()?
+        let n = e ?? break
+        let name = one_line(str_field(n, "name")?, 120)
+        if name.is_empty() { continue }
+        let role = role_words(str_field(n, "role")?)
+        let spot = Spot { node: num_field(n, "id", 0)?, what: "${if role.is_empty() { "item" } else { role.clone() }} \"$name\"" }
+        let bf: Option<std.json.Cursor> = n.opt_field("bounds")?
+        if bf is .Some(bc) {
+            if bc.kind()? is .Object {
+                spot.x = bc.i64_or("x", 0)?
+                spot.y = bc.i64_or("y", 0)?
+                spot.w = bc.i64_or("width", 0)?
+                spot.h = bc.i64_or("height", 0)?
+            }
+        }
+        spots.push(spot)
+        names.push(std.text.lower(name))
+        windows.push(role == "window")
+    }
+    if want.is_empty() || spots.len() == 0 { return Found.Not("no control in this window has a name, so none can be clicked by name") }
+    // Whole-name matches first, then names that contain the words; in each, controls before the window.
+    for pass in 0..4 {
+        let whole_name = pass < 2
+        let window = pass == 1 || pass == 3
+        let hits: Vec<u64> = []
+        for i in 0..spots.len() {
+            if windows[i] != window { continue }
+            if (whole_name && names[i] == want) || (!whole_name && names[i].contains(want)) { hits.push(i) }
+        }
+        if hits.len() == 1 { return Found.One(spots[hits[0]].clone()) }
+        if hits.len() > 1 { return Found.Not("${hits.len()} controls in this window are called that, and the tentacles do not guess between them") }
+    }
+    let some: Vec<str> = []
+    for i in 0..std.num.min(spots.len(), 12) { some.push(spots[i].what.clone()) }
+    Found.Not("no control in this window is called that. The ones with a name: ${std.text.join(some, ", ")}")
+}
+
+/// A share of the desktop from 0 to 1, written with four decimals, from ten-thousandths.
+priv fn share(n: i64) -> str {
+    if n >= 10000 { return "1.0" }
+    let digits = "$n"
+    "0.${std.text.repeat("0", 4 - digits.len())}$digits"
+}
+
+/// The middle of a control as the desktop tool wants a point: `{"x":…,"y":…}`, each from 0 to 1
+/// across the desktop it captured. `capture` is the tool's reply to that capture, which says how
+/// large the desktop is. Empty when either does not say where things are, or the control's
+/// middle lies outside the captured desktop. The point comes from the tool's own numbers: a
+/// model never supplies one.
+pub fn click_point(capture: str, spot: Spot) -> str {
+    let got: Option<str> = try point_in(capture, spot)
+    got ?? ""
+}
+
+priv fn point_in(capture: str, spot: Spot) -> str fails { std.json.Bad } {
+    let sb = std.json.Cursor.new(capture).field("viewport")?.field("source_bounds")?
+    let sx = sb.i64_or("x", 0)?
+    let sy = sb.i64_or("y", 0)?
+    let sw = sb.i64_or("width", 0)?
+    let sh = sb.i64_or("height", 0)?
+    if spot.w <= 0 || spot.h <= 0 || sw <= 0 || sh <= 0 { return "" }
+    let two: i64 = 2
+    let scale: i64 = 10000
+    let px = ((two * spot.x + spot.w - two * sx) * scale) / (two * sw)
+    let py = ((two * spot.y + spot.h - two * sy) * scale) / (two * sh)
+    if px < 0 || py < 0 || px > scale || py > scale { return "" }
+    "{\"x\":${share(px)},\"y\":${share(py)}}"
+}
+
+/// The names in a screen's lines (what stands between the first and the last quote of a line),
+/// in lower case. The tentacle uses this to tell whether a click can go by name.
+pub fn listed_names(listing: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in listing.lines() {
+        let line: str = l.clone()
+        if line.trim().starts_with("app ") { continue }
+        let a: Option<u64> = try line.find("\"")
+        if a is .Some(first) {
+            let last: u64 = first
+            for i in first + 1..line.len() {
+                if line.byte(i) == '"' { last = i }
+            }
+            if last > first + 1 { out.push(std.text.lower(line[first + 1..last])) }
+        }
+    }
+    out
+}
+
+/// Whether one of a screen's named controls is called `words`, or has them in its name.
+pub fn listed(listing: str, words: str) -> bool {
+    let want = std.text.lower(words.trim())
+    if want.is_empty() { return false }
+    for n in listed_names(listing) {
+        if n.contains(want) { return true }
+    }
+    false
+}
+
+/// Two shares from 0 to 1 that a model wrote, such as "0.15 0.51" or "x=0.15, y=0.51", as
+/// ten-thousandths: [x, y]. Empty unless the text holds exactly two such numbers first: a model
+/// that answers in any other way has not found the place.
+pub fn point_said(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    let n = text.len()
+    while i < n && out.len() < 2 {
+        let b: u8 = text.byte(i)
+        if !(b >= '0' && b <= '9') {
+            i += 1
+            continue
+        }
+        // One number: digits, then a point and more digits. A number without a point is not a share.
+        let whole_part: u64 = 0
+        let digits: u64 = 0
+        while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' {
+            if digits < 6 { whole_part = whole_part * 10 + (text.byte(i) - '0').to_u64() }
+            digits += 1
+            i += 1
+        }
+        if i >= n || text.byte(i) != '.' || i + 1 >= n || !(text.byte(i + 1) >= '0' && text.byte(i + 1) <= '9') { continue }
+        i += 1
+        let frac: u64 = 0
+        let places: u64 = 0
+        while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' {
+            if places < 4 {
+                frac = frac * 10 + (text.byte(i) - '0').to_u64()
+                places += 1
+            }
+            i += 1
+        }
+        while places < 4 {
+            frac = frac * 10
+            places += 1
+        }
+        let value = whole_part * 10000 + frac
+        if digits > 1 || value > 10000 { return [] }
+        out.push(value)
+    }
+    if out.len() == 2 { out } else { [] }
+}
+
+/// What a place found by sight comes to.
+pub enum Sighted {
+    /// The click's point, as the desktop tool wants it.
+    At(str),
+    /// Why the place is not accepted.
+    No(str),
+}
+
+priv fn window_box(snapshot: str) -> Spot fails { std.json.Bad } {
+    let it = std.json.Cursor.new(snapshot).field("semantic")?.field("nodes")?
+    loop {
+        let e: Option<std.json.Cursor> = it.next_elem()?
+        let n = e ?? break
+        if str_field(n, "role")? != "AXWindow" && std.text.lower(str_field(n, "role")?) != "window" { continue }
+        let bf: Option<std.json.Cursor> = n.opt_field("bounds")?
+        if bf is .Some(bc) {
+            if bc.kind()? is .Object {
+                return Spot { x: bc.i64_or("x", 0)?, y: bc.i64_or("y", 0)?, w: bc.i64_or("width", 0)?, h: bc.i64_or("height", 0)? }
+            }
+        }
+    }
+    Spot {}
+}
+
+/// Where the front window lies on the desktop, as the tool's list of controls says. `w` is 0
+/// when the list does not say.
+pub fn window_of(snapshot: str) -> Spot {
+    let got: Option<Spot> = try window_box(snapshot)
+    got ?? Spot {}
+}
+
+/// The smallest named control (not the window) that holds the desktop pixel (px, py): how the
+/// list describes it, and its name in lower case. Both empty when no named control is there.
+priv fn named_at(snapshot: str, px: i64, py: i64) -> (str, str) fails { std.json.Bad } {
+    let best_what = ""
+    let best_name = ""
+    let best_area: i64 = 0
+    let it = std.json.Cursor.new(snapshot).field("semantic")?.field("nodes")?
+    loop {
+        let e: Option<std.json.Cursor> = it.next_elem()?
+        let n = e ?? break
+        let name = one_line(str_field(n, "name")?, 120)
+        let role = role_words(str_field(n, "role")?)
+        if name.is_empty() || role == "window" { continue }
+        let bf: Option<std.json.Cursor> = n.opt_field("bounds")?
+        if bf is .Some(bc) {
+            if bc.kind()? is .Object {
+                let x = bc.i64_or("x", 0)?
+                let y = bc.i64_or("y", 0)?
+                let w = bc.i64_or("width", 0)?
+                let h = bc.i64_or("height", 0)?
+                if w > 0 && h > 0 && px >= x && px <= x + w && py >= y && py <= y + h && (best_name.is_empty() || w * h < best_area) {
+                    best_what = "$role \"$name\""
+                    best_name = std.text.lower(name)
+                    best_area = w * h
+                }
+            }
+        }
+    }
+    (best_what, best_name)
+}
+
+/// A place the seeing tentacle found in the picture of the front window, turned into a click.
+/// `x` and `y` are ten-thousandths of the window's width and height. The place is not taken on
+/// trust: it must lie inside the window, and if the tool's own list has a named control there,
+/// that name must fit the words the person was shown. A control without a name cannot be checked.
+pub fn sighted_point(capture: str, snapshot: str, words: str, x: u64, y: u64) -> Sighted {
+    if x > 10000 || y > 10000 { return Sighted.No("the place found by sight lies outside the window") }
+    let win = window_of(snapshot)
+    if win.w <= 0 || win.h <= 0 { return Sighted.No("the desktop tool did not say where the window is, so a place found by sight cannot be used") }
+    let scale: i64 = 10000
+    let px = win.x + (win.w * x.to_i64()) / scale
+    let py = win.y + (win.h * y.to_i64()) / scale
+    let there: Option<(str, str)> = try named_at(snapshot, px, py)
+    if there is .Some(pair) {
+        let want = std.text.lower(words.trim())
+        if !pair.1.is_empty() && !pair.1.contains(want) && !want.contains(pair.1) {
+            return Sighted.No("by sight \"${words.trim()}\" was placed on the control the desktop tool calls ${pair.0}, so nothing was clicked")
+        }
+    }
+    let point = click_point(capture, Spot { x: px - 1, y: py - 1, w: 2, h: 2 })
+    if point.is_empty() { return Sighted.No("the place found by sight is not on the captured desktop") }
+    Sighted.At(point)
+}
+
+/// How far a close-up reaches from its middle, in the desktop's pixels: about one control.
+pub const CLOSE_UP: i64 = 60
+
+/// The part of the front window shown in a close-up of the place (x, y), given in
+/// ten-thousandths of the window's width and height. The box never leaves the window. `w` is 0
+/// when the place is outside the window or the list does not say where the window is.
+pub fn close_up_box(snapshot: str, x: u64, y: u64) -> Spot {
+    let win = window_of(snapshot)
+    if x > 10000 || y > 10000 || win.w <= 0 || win.h <= 0 { return Spot {} }
+    let scale: i64 = 10000
+    let px = win.x + (win.w * x.to_i64()) / scale
+    let py = win.y + (win.h * y.to_i64()) / scale
+    let w = if win.w < 2 * CLOSE_UP { win.w } else { 2 * CLOSE_UP }
+    let h = if win.h < 2 * CLOSE_UP { win.h } else { 2 * CLOSE_UP }
+    let left = px - w / 2
+    let top = py - h / 2
+    if left < win.x { left = win.x }
+    if top < win.y { top = win.y }
+    if left + w > win.x + win.w { left = win.x + win.w - w }
+    if top + h > win.y + win.h { top = win.y + win.h - h }
+    Spot { x: left, y: top, w, h }
+}
+
+/// The picture in a tool reply: the base64 data of its first image part.
+pub fn tool_image(reply: str) -> Option<str> {
+    let got: Option<str> = try tool_image_of(reply)
+    match got {
+        .Some(data) => if data.is_empty() { .None } else { .Some(data) },
+        .None => .None,
+    }
+}
+
+priv fn tool_image_of(reply: str) -> str fails { std.json.Bad } {
+    let it = std.json.Cursor.new(reply).field("result")?.field("content")?
+    loop {
+        let e: Option<std.json.Cursor> = it.next_elem()?
+        let item = e ?? break
+        if item.str_or("type", "")? == "image" { return item.str_or("data", "")? }
+    }
+    ""
+}
+
+/// The click as the desktop tool's JSON, at a point from `click_point`. The tool cannot find a
+/// control from words by itself (that takes a vision model inside it), so the spine finds the
+/// control in the tool's own list and points at its middle.
+pub fn click_at(words: str, point: str) -> str {
+    let low = std.text.lower(words.trim())
+    let button = if low.starts_with("right click ") { "right" } else { "left" }
+    let count: u64 = if low.starts_with("double click ") { 2 } else { 1 }
+    "{\"click\":{\"target\":{\"point\":$point},\"button\":\"$button\",\"count\":$count}}"
+}
+
+/// A command line with the app's name, as one quoted word, put where `{app}` stands.
+pub fn open_fill(template: str, app: str) -> str {
+    let t: str = template.clone()
+    std.text.replace(t, "{app}", "'$app'")
 }
 
 priv fn whole(s: str) -> u64 {
@@ -58,12 +420,16 @@ pub fn action_of(words: str) -> str {
         if n < 1 || n > 20 { return "" }
         return "{\"scroll\":{\"target\":{\"point\":{\"x\":0.5,\"y\":0.5}},\"delta\":${if down { "-" } else { "" }}$n}}"
     }
-    if low.starts_with("wait ") {
-        let n = whole(w[5..])
-        if n < 1 || n > 5 { return "" }
-        return "{\"wait\":{\"secs\":$n,\"nanos\":0}}"
-    }
     ""
+}
+
+/// The seconds of the form  wait N  (1 to 5). Zero when `words` is not that form. A pause needs
+/// no desktop tool and changes nothing, so the spine simply waits.
+pub fn wait_of(words: str) -> u64 {
+    let w: str = words.trim().clone()
+    if w.contains("\n") || !std.text.lower(w).starts_with("wait ") { return 0 }
+    let n = whole(w[5..])
+    if n < 1 || n > 5 { 0 } else { n }
 }
 
 priv const NAMES: [str; 5] = ["name", "title", "label", "text", "description"]

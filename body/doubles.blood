@@ -199,6 +199,20 @@ pub layer Desk.Off: Desk {
         let _ = action
         fail Refused { why: "the tentacles are switched off" }
     }
+    fn picture() -> str fails { Refused } {
+        fail Refused { why: "the tentacles are switched off" }
+    }
+    fn close_up(x: u64, y: u64) -> str fails { Refused } {
+        let _ = x
+        let _ = y
+        fail Refused { why: "the tentacles are switched off" }
+    }
+    fn act_at(action: str, x: u64, y: u64) -> str fails { Refused } {
+        let _ = action
+        let _ = x
+        let _ = y
+        fail Refused { why: "the tentacles are switched off" }
+    }
 }
 
 pub struct FakeDeskState {
@@ -216,6 +230,45 @@ pub layer Desk.Fake(screen: str): Desk, FakeDeskCtrl {
         if action.contains("Erase") { fail Refused { why: "the person said no" } }
         std.sync.Mutex.with<FakeDeskState, ()>(st, |mut s: FakeDeskState| -> () { s.acts.push(action.clone()) })
         "done"
+    }
+    fn picture() -> str fails { Refused } {
+        fail Refused { why: "this body has no model that can read pictures" }
+    }
+    fn close_up(x: u64, y: u64) -> str fails { Refused } {
+        let _ = x
+        let _ = y
+        fail Refused { why: "this body has no model that can read pictures" }
+    }
+    fn act_at(action: str, x: u64, y: u64) -> str fails { Refused } {
+        let _ = action
+        let _ = x
+        let _ = y
+        fail Refused { why: "this body has no model that can read pictures" }
+    }
+    fn acts() -> Vec<str> {
+        std.sync.Mutex.with<FakeDeskState, Vec<str>>(st, |mut s: FakeDeskState| -> Vec<str> { s.acts.clone() })
+    }
+}
+
+/// The same desktop for a body with sight: it hands out a picture, and takes a click at a place.
+pub layer Desk.Sighted(screen: str): Desk, FakeDeskCtrl {
+    let st: std.sync.Mutex<FakeDeskState> = fake_desk_new()
+
+    fn ready() -> str { "" }
+    fn look() -> str fails { Refused } { screen.clone() }
+    fn act(action: str) -> str fails { Refused } {
+        std.sync.Mutex.with<FakeDeskState, ()>(st, |mut s: FakeDeskState| -> () { s.acts.push(action.clone()) })
+        "done"
+    }
+    fn picture() -> str fails { Refused } { "UElDVFVSRQ==" }
+    fn close_up(x: u64, y: u64) -> str fails { Refused } {
+        let _ = x
+        let _ = y
+        "Q0xPU0U="
+    }
+    fn act_at(action: str, x: u64, y: u64) -> str fails { Refused } {
+        std.sync.Mutex.with<FakeDeskState, ()>(st, |mut s: FakeDeskState| -> () { s.acts.push("$action @ $x,$y") })
+        "done by sight"
     }
     fn acts() -> Vec<str> {
         std.sync.Mutex.with<FakeDeskState, Vec<str>>(st, |mut s: FakeDeskState| -> Vec<str> { s.acts.clone() })

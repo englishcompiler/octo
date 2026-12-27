@@ -76,3 +76,54 @@ test "numbers are read out of a model's reply" {
     assert numbers("none").len() == 0
     assert chosen("```\nclick \"OK\"\n```") == "click \"OK\""
 }
+
+test "see: a body with sight also reads a picture of the window" {
+    provide { octo.body.Voice.Script([chat("The display shows 42.")]), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        let got = see("what does the display show?")
+        assert got.contains("   2:   [7] button \"Save\"") && got.contains("The display shows 42.") && got.contains("it can be wrong")
+        let asked = octo.body.ScriptCtrl.asked()
+        // The picture went to the seeing tentacle's slot, as a picture, with the brain's question.
+        assert asked.len() == 1 && asked[0].starts_with("tentacle_see: ") && asked[0].contains("data:image/jpeg;base64,UElDVFVSRQ==") && asked[0].contains("what does the display show?")
+    }
+}
+
+test "see: without sight, or without a question, no picture is taken" {
+    provide { octo.body.Voice.Script([]), octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        assert !see("what does the display show?").contains("picture") && octo.body.ScriptCtrl.asked().len() == 0
+    }
+    provide { octo.body.Voice.Script([]), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        assert !see("").contains("picture") && octo.body.ScriptCtrl.asked().len() == 0
+    }
+}
+
+test "act: a click on a control the tool names goes by name, with no picture" {
+    provide { octo.body.Voice.Script([]), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"Save\"").starts_with("did: click \"Save\"")
+        assert octo.body.FakeDeskCtrl.acts() == ["click \"Save\""] && octo.body.ScriptCtrl.asked().len() == 0
+    }
+}
+
+test "act: a click on a control without a name is placed by sight, through the gate" {
+    provide { octo.body.Voice.Script([chat("0.15 0.51"), chat("Yes.")]), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        let got = act("click \"7\"")
+        assert got.starts_with("did: click \"7\"") && got.contains("done by sight")
+        assert octo.body.FakeDeskCtrl.acts() == ["click \"7\" @ 1500,5100"]
+        let asked = octo.body.ScriptCtrl.asked()
+        // First the whole window, to find the place; then a close-up of that place, to check it.
+        assert asked.len() == 2 && asked[0].contains("The control to find: 7") && asked[0].contains("data:image/jpeg;base64,UElDVFVSRQ==")
+        assert asked[1].contains("The control wanted: 7") && asked[1].contains("data:image/jpeg;base64,Q0xPU0U=")
+    }
+    // The closer look does not show it: nothing is clicked, and nobody is asked.
+    provide { octo.body.Voice.Script([chat("0.15 0.51"), chat("no")]), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"7\"").contains("a closer look at that place did not show it") && octo.body.FakeDeskCtrl.acts().len() == 0
+    }
+    // The model does not find it: nothing is clicked.
+    provide { octo.body.Voice.Script([chat("none")]), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"7\"").contains("did not find it") && octo.body.FakeDeskCtrl.acts().len() == 0
+    }
+    // No sight: nobody is asked to allow a click that has no place to go.
+    provide { octo.body.Voice.Script([]), octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"7\"").starts_with("nothing was clicked: no control in this window is called \"7\"")
+        assert octo.body.FakeDeskCtrl.acts().len() == 0 && octo.body.ScriptCtrl.asked().len() == 0
+    }
+}

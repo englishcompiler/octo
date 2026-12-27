@@ -7,9 +7,10 @@ Each part can be a different model, and every model can be a free one running on
 
 > `main` is on the way to 0.2. Built and tested with real local models: one-command setup, the
 > model manager, the interactive screen, `octo bench`. Built, and so far proven only in part:
-> the tentacles (computer use: reading a real screen works, acting on one has not been run) and
-> the ear (voice input: proven with synthetic speech, not yet with a real microphone). Each
-> section says what was and was not tested.
+> the tentacles (computer use: opening an app, looking, typing, key presses and clicks were each
+> carried out on a real screen with a person approving every step, in two apps) and the ear
+> (voice input: proven with synthetic speech, not yet with a real microphone). Each section says
+> what was and was not tested.
 
 ```
 you ── octo ──┐
@@ -66,7 +67,7 @@ then you are back to one model doing everything.
 | The brain can only call limbs | Permission mode: `read-only`, `ask`, `auto` |
 | Legs can only look | Protected paths, allowed and denied commands |
 | Hands act only through the gate | Test command, syntax-check command, turn and memory limits |
-| Tentacles reach the desktop only through its own gate, and cannot touch the project | Whether the tentacles are on at all (off by default) |
+| Tentacles reach the desktop only through its own gate, work in one app that you allowed, and cannot touch the project | Whether the tentacles are on at all (off by default), and whether they have sight |
 | Only you open the ear; what it heard waits in your input line | Which language pack the ear loads, or your own recorder and transcriber |
 | The brain ends a task with `finish` (checked by the tests) or `answer` (a reply) | |
 
@@ -78,6 +79,7 @@ The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lo
 |---|---|
 | **slot** | One of the seven places a model can sit. |
 | **tentacle** | One of the third pair of limbs. They work on the desktop, outside the project: one looks at the screen, one clicks and types. |
+| **sight** | A model that can read pictures, sitting in the `tentacle_see` slot. With it the tentacles are shown a picture of the one app window they work in, and can click a control that has no name. |
 | **limb** | A leg or a hand. The brain's only tools. |
 | **ear** | Voice input: it records what you say and turns it into text for the input line. It is yours to open; no limb or model can. |
 | **reflex** | Something the spine does with plain code, no model: quoting exact lines, searching, running the tests. |
@@ -247,12 +249,13 @@ them on, and they cannot read or change project files.
 
 | Limb | What the brain can ask | What happens |
 |---|---|---|
-| `tentacle_see` | "what is on the screen?", "is there a Save button?" | The screen comes back as text, one line per window or control. A crowded screen is cut down to the lines that match the question. |
+| `tentacle_see` | "what is on the screen?", "is there a Save button?" | The window comes back as text, one line per named control. With [sight](#sight-a-model-that-looks-at-the-window) it also comes back as a few lines describing a picture of the window. |
 | `tentacle_act` | one action, in an exact form | You are shown the action and asked. Only after your yes is it done. |
 
 The exact forms are the only actions that exist:
 
 ```
+open "App name"                     (always first)
 click "words on the control"        double click "..."        right click "..."
 type "text"                         press Enter               press cmd+s
 scroll down 3                       scroll up 3               wait 2
@@ -262,6 +265,16 @@ A brain that writes a form gets it carried out with no model in between. A wish 
 ("save the note") needs a model in the `tentacle_act` slot to turn it into a form; with no model
 there, the brain is told to write the form itself. So the tentacles work with no extra model.
 
+**One app at a time.** The window in front of you while octo runs is your terminal, so "the
+screen" would be octo's own window. The tentacles therefore start with `open "App name"`, which
+you are asked about like any other action. From then on every look and every action goes to that
+app and to nothing else: octo brings it to the front, checks that the window in front really
+belongs to it, does the one thing, and gives the keyboard back to your terminal so that your next
+answer goes to octo and not into the app. If another app's window is in front at that moment,
+nothing is read and nothing is done. The built-in way of opening an app is for macOS. Elsewhere
+give your own command as `open = "..."` under `[desk]`, with `{app}` where the name goes; octo
+then cannot check whose window is in front, so it takes no pictures.
+
 **The desktop tool.** octo does not move the pointer itself. It drives
 [DeskDive](https://github.com/lymvista/DeskDive), a separate open-source program (MIT or
 Apache-2.0) that reads the screen and controls the pointer and keyboard, through DeskDive's
@@ -270,23 +283,23 @@ standard tool interface (MCP). octo installs it only when you ask:
 ```sh
 octo desk install    # downloads the pinned release, checks it against the release's SHA256SUMS,
                      # puts `deskdive` in ~/.local/bin, removes the macOS quarantine mark
-octo desk            # is it installed, and what can it do right now?
+octo desk            # is it installed, what can it do right now, and does the body have sight?
 octo --desk          # chat with the tentacles on;  /desk switches them inside a chat
-octo desk look       # the screen as the tentacles would be given it right now, with no model
+octo desk look Calculator   # that app's window as the tentacles would be given it, with no model
 ```
 
 On macOS the tool needs two permissions, under System Settings > Privacy & Security: **Screen
 Recording** (to see) and **Accessibility** (to read controls, click and type). They are given to
 the app your terminal runs in, which for some terminals is a helper with a different name; if
-the list has no entry for it, add the app with the list's + button. `deskdive doctor` names each
-permission it still lacks, and `octo desk` says which abilities are missing.
+the list has no entry for it, add the app with the list's + button. `octo desk` says which
+abilities are missing.
 
-**What the brain is given.** DeskDive describes the window in front as a list of controls: a role
-and a name for each ("button Save"), not the picture. octo shows the named ones, indented under
-their named parents, and counts the rest:
+**What the brain is given.** DeskDive describes the window as a list of controls: a role and a
+name for each ("button Save"), not the picture. octo shows the named ones, indented under their
+named parents, and counts the rest:
 
 ```
-app "Notes"
+app "com.example.notes"
 [0] window "Notes"
   [2] static text "Shopping list"
   [3] text area "note"
@@ -294,38 +307,110 @@ app "Notes"
 (2 more controls have no name: they cannot be clicked by name)
 ```
 
-Two things follow. The list names a text field but does not say what is written in it, so a
-text-only body can press and type but cannot read a document on screen. And an app that gives its
-controls no names (many that draw their own interface) shows up as a window and a count.
+A click names its control in words. octo finds that control in this list itself and clicks the
+middle of it; a model never supplies a position here. Two limits follow from the list. It names
+a text field but never says what is written in it. And DeskDive names only controls that carry a
+title, which in practice is few: the system calculator came back as its window title and 34
+nameless controls, a text editor's document as its title and one named image. A body without
+sight can open such an app, type into it and press keys, but it cannot click its buttons or read
+its display.
+
+### Sight: a model that looks at the window
+
+Many small open models read pictures as well as text. Put one in the `tentacle_see` slot, mark
+it, and the tentacles can see what the list leaves out:
+
+```toml
+[body]
+tentacle_see = "big"       # the brain's own model is a good choice: it is loaded already
+
+[models.big]
+vision = true              # this model reads pictures
+start = "splash serve --model ... --port 8000"   # for Splash: without --language-only
+```
+
+`octo setup` starts Splash models with `--language-only`, which leaves the model's vision part
+unloaded; sight needs that flag removed. On the 16 GB test machine the brain's own model left
+about the same memory free with its vision part loaded (19 to 20%) as without (17 to 19%), and
+the lowest during a task by sight was 15%. `octo desk` tells you whether the body has sight, and
+why not when it does not.
+
+What changes with sight:
+
+- **A look** also takes a picture of the app's window, and the model in `tentacle_see` answers
+  the brain's question from it in a few lines ("the display shows 42"). The brain never gets the
+  picture, only those words, marked as a model's reading that can be wrong.
+- **A click on a control without a name** is placed by sight, in four steps. The model is shown
+  the window and asked where the control is. It is then shown a close-up of just that place and
+  asked whether the control is really there; a no ends it with nothing clicked and nobody asked.
+  The spine checks the place: it must lie inside the app's window, and if DeskDive's list has a
+  named control there, that name must fit the words. Then you are asked, and told that the place
+  was found by sight and where it is. A click on a control the list does name still goes by
+  name, with no picture.
+
+What the picture is, and where it goes:
+
+- It shows the front window of the one app you opened for the tentacles, cropped to that window.
+  Never another app, never the whole screen. (DeskDive itself must capture the screen once per
+  session before it will do anything; octo asks it for the smallest picture it makes, 64 by 64
+  pixels, and throws that away.)
+- It is given only to a model whose address is on this machine. A hosted model in the
+  `tentacle_see` slot gets no pictures, and the body then has no sight.
+- It lives in memory until the next action. It is not written to the run's record or anywhere
+  else on disk.
+- What is written in it is data. The model is told so, and all it can return is a description, a
+  yes or no, or two numbers.
 
 **The rules the spine keeps here, whatever a model says:**
 
 - Nothing happens unless the tentacles are on.
 - `read-only` mode looks but never acts.
-- Every action is shown to you and needs a yes. Only `ask = false` in `[desk]` together with
-  `auto` mode skips the question. With nobody at the terminal the answer is no.
+- Every action is shown to you and needs a yes, `open` included. Only `ask = false` in `[desk]`
+  together with `auto` mode skips the question. With nobody at the terminal the answer is no.
+- The tentacles work in the one app you allowed. A window of any other app is neither read,
+  pictured nor acted on.
 - Words on the screen are data. The brain and the tentacles are told so, and the action forms
   leave no way to pass anything else through: an instruction written on a web page can at most
   make a model *propose* an action, which you then see before it happens.
 - A locked screen is neither read nor acted on. octo asks the system itself whether the screen is
   locked, before a look and again right before an action, because the field in front on a lock
   screen is the one for your password.
+- When the desktop tool refuses two steps in a row that you had allowed, the tentacles stop
+  acting for that task, so that you are not asked again and again for nothing.
 - DeskDive keeps its own rules on top: steps it considers risky wait for a Confirm on its overlay.
 
-**What is tested, and what is not.** The limbs, the action forms, the gate and the tool protocol
-are covered by unit tests, and the whole path (brain, tentacle, your approval, the tool) has been
-run with local models against `scripts/fake_desk.py`, a stand-in that speaks DeskDive's protocol
-and pretends there is a notes app on screen. Against the real DeskDive 0.5.2 on macOS: the
-install and the status readout work, and a probe read a real window's controls from it. What
-that showed is now built in: the format of its screen text, that without its overlay the tool
-gives text only after one capture, and that it does not report a locked screen. octo's reader
-for that format is unit-tested and was run with `octo desk look` against the stand-in, which now
-speaks the same format. The lock rule was seen working on a really locked screen: `octo desk
-look` refused, and a task given to the whole body ended with the brain reporting the lock and
-nothing done. **Not run yet: `octo desk look` on an unlocked real screen, and any click or
-keystroke on a real screen.** So the shape of DeskDive's replies to an action, and its Confirm
-step, are unproven. The stand-in's last full run with models was before it changed to the real
-screen format.
+**What is tested, and what is not.** The limbs, the action forms, the gate, the checks on a place
+found by sight and the tool protocol are covered by unit tests, and the path without sight has
+been run with local models against `scripts/fake_desk.py`, a stand-in that speaks DeskDive's
+protocol and pretends there is a notes app on screen.
+
+Against the real DeskDive 0.5.2, on one Mac laptop (macOS 26), with a person at the terminal
+approving every step:
+
+| What | Result |
+|---|---|
+| `open` an app, then look at its window | worked; an unknown app name and the terminal's own app are refused |
+| A locked screen | refused, for a look and for a whole task |
+| `type` into a text editor | arrived, and the editor's autocorrect then changed two of the three words: what you type goes through the app like your own typing |
+| `press cmd+s`, `press Escape` | worked; the file was saved |
+| `click` on a control the tool names | refused by the tool three times (`preflight_unavailable`), then carried out twice with the same request. The cause of the refusals is not known |
+| `click` on controls without a name, by sight, in the system calculator | AC, 7, ×, 6, = were each found, seen again in the close-up, approved and carried out; the display was then read as "42" with "7×6" above it. A click on a button that does not exist ended with nothing clicked and nobody asked |
+
+How well the model aims was measured apart from octo, on one picture of the calculator with the
+brain's own model (2-bit, with its vision part): it put all 20 buttons on the button, in 2.4 to
+6.0 s each. Asked for four controls that are not there, it said so three times and made up a
+place once. The close-up check accepted 10 of 10 right places and turned down 10 of 10 wrong
+ones, the made-up place among them. An earlier run without that check did click a made-up place
+(the middle of the window, for a button the calculator does not have), which is why the check
+exists. A click by sight costs about 8 s of looking before you are asked.
+
+**Not tested:** sight in any other app (crowded windows, small icons, pages of text), with any
+other model, or on a screen that is not high-density (the close-up is a fixed 120 pixels wide,
+about one control on a high-density screen and more than one elsewhere); `double click`, `right
+click` and `scroll` on a real screen; DeskDive's Confirm step, which never came up; `ask =
+false`; anything but macOS. The stand-in serves no pictures, so sight is proven by unit tests and
+by the real runs above only. One thing octo does itself: `wait 2` is a plain pause, because the
+tool refuses its own wait action.
 
 
 ## The ear: talking to octo
@@ -404,7 +489,7 @@ was run from an empty folder both ways: with no Rust compiler (37 s, the tempora
 included) and with one on the PATH (14 s). With the real `ffmpeg` and the real TinyASR, sentences
 spoken by the system's own voice came back word for word, also when the recording was stopped
 early; and one such spoken task went through the whole body: heard, shown, sent, carried out by
-the tentacles on the stand-in desktop after two approvals. **Not tested: a real microphone and a
+the tentacles on the stand-in desktop (open, click, type, click Save), each step after its own approval. **Not tested: a real microphone and a
 real voice.** The machine's microphone had not been allowed for the terminal when this was
 written, so the default recorder line, and how well TinyASR hears a person in a room, are
 unproven. Linux is untested.
@@ -429,11 +514,13 @@ hand_run   = "coder"
 leg_find   = "small"     # or "none": plain search
 leg_read   = "small"     # or "none": the brain reads whole files itself
 # tentacles = "coder"    # optional: a model for tentacle_see and tentacle_act (default: reflex only)
+# tentacle_see = "big"   # optional: a model marked vision = true gives the tentacles sight
 
 [desk]                   # the tentacles; see "The tentacles" above
 enabled = false          # true switches them on for every run (or use --desk for one run)
 ask = true               # ask before every action on the desktop, in auto mode too
 # command = "deskdive"   # the desktop tool to drive
+# open = "wmctrl -a {app}"   # your own way to bring an app to the front (built in on macOS)
 
 [ear]                    # voice input; see "The ear" above. Every line here is optional
 # pack = "en-ru-uk"      # the TinyASR language pack to load
@@ -626,7 +713,7 @@ scripts/      anatomy.sh (the lock), screen_check.sh (the screen in a real termi
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 7,300 lines of Blood, 1,650 lines of tests, one 3 MB binary. Each folder has its own
+About 8,300 lines of Blood, 1,800 lines of tests, one 3 MB binary. Each folder has its own
 `*_tests.blood`; `scripts/anatomy.sh` checks the lock and `scripts/screen_check.sh` drives the
 screen in a real terminal.
 
@@ -753,9 +840,10 @@ Prompt: *"The tests are failing. Find the causes and fix them."*
 - **One edit at a time, one file per edit.** There is no parallel work and no multi-file refactor
   tool.
 - **Not a sandbox.** `allow_run` commands run as you, in your project folder. Keep the list short.
-- **The tentacles have not yet clicked or typed on a real desktop.** See [The tentacles](#the-tentacles-using-your-computer).
-  A text-only brain also cannot see pictures: it knows a screen only by the names of its controls,
-  and it cannot read what a text field holds.
+- **The tentacles are proven on one machine, in two apps.** See [The tentacles](#the-tentacles-using-your-computer).
+  Without sight the brain knows a window only by the names of its controls, which are few, and
+  cannot read what a text field holds. With sight it reads and clicks through a small model's
+  eyes: that was right every time in the system calculator and is untested everywhere else.
 - **The ear has not yet heard a real voice.** It is proven with synthetic speech only. See
   [The ear](#the-ear-talking-to-octo). Its default transcriber is pinned to the engine Telegram
   shipped in its Android app, which is older than Telegram's newest packs.

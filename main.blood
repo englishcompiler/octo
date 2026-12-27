@@ -20,7 +20,7 @@ usage:
   octo bench DIR             run every scenario in DIR and let each scenario's own check judge the result
   octo desk                  the tentacles: whether the desktop tool is installed and what it can do
   octo desk install          download the desktop tool (DeskDive), check it, and put it in ~/.local/bin
-  octo desk look             show the screen as the tentacles would be given it right now
+  octo desk look [APP]       show the window in front, or APP's, as the tentacles would be given it
   octo ear                   the ear (voice input): whether octo can record and transcribe
   octo ear install [PACK]    build TinyASR, Telegram's speech recognition, and fetch a language pack
 
@@ -87,8 +87,9 @@ pub struct Args {
     /// Switch the tentacles on for this run; and the word after `desk` ("install" or nothing).
     desk: bool = false
     sub: str = ""
-    /// Open the ear at the start of a chat; and the language pack named after `ear install`.
+    /// Open the ear at the start of a chat.
     listen: bool = false
+    /// The name after a command's own word: the pack of `ear install PACK`, the app of `desk look APP`.
     pack: str = ""
     /// For `bench`: the folder of scenarios, how often to run each, a name filter, where results go.
     target: str = ""
@@ -178,6 +179,12 @@ pub fn parse_args(argv: Vec<str>) -> Args {
         a.command = "desk"
         if words.len() == 2 && (words[1] == "install" || words[1] == "look") {
             a.sub = words[1].clone()
+        } else if words.len() > 2 && words[1] == "look" {
+            // An app's name may have spaces: octo desk look Google Chrome
+            a.sub = "look"
+            let name: Vec<str> = []
+            for i in 2..words.len() { name.push(words[i].clone()) }
+            a.pack = std.text.join(name, " ")
         } else if words.len() != 1 {
             a.bad = "desk takes one word, install or look, or nothing to show its state"
             return a

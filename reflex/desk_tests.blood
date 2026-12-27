@@ -9,7 +9,8 @@ test "an action in its exact form becomes the desktop tool's JSON" {
     assert action_of("press Enter") == "{\"key\":{\"chord\":[\"Enter\"]}}"
     assert action_of("scroll down 3") == "{\"scroll\":{\"target\":{\"point\":{\"x\":0.5,\"y\":0.5}},\"delta\":-3}}"
     assert action_of("scroll up 2") == "{\"scroll\":{\"target\":{\"point\":{\"x\":0.5,\"y\":0.5}},\"delta\":2}}"
-    assert action_of("wait 2") == "{\"wait\":{\"secs\":2,\"nanos\":0}}"
+    // A pause is the spine's own: it is an exact form, but nothing is sent to the desktop tool.
+    assert action_of("wait 2") == "" && wait_of("wait 2") == 2 && wait_of("Wait 5") == 5 && wait_of("wait 60") == 0 && wait_of("wait") == 0 && exact_action("wait 2")
 }
 
 test "a wish in plain words is not an action" {
@@ -66,4 +67,90 @@ test "a lock screen is recognised by the app in front" {
     assert screen_app(locked) == "loginwindow" && screen_locked(screen_app(locked))
     assert screen_locked("LoginWindow") && screen_locked(" ScreenSaverEngine ")
     assert !screen_locked("Notes") && !screen_locked("") && screen_app("not json") == "" && screen_app("{\"windows\":[]}") == ""
+}
+
+test "opening an app is an exact form of its own, and takes only a plain name" {
+    assert open_of("open \"TextEdit\"") == "TextEdit" && open_of("Open 'Google Chrome'") == "Google Chrome" && open_of("open Calculator") == "Calculator"
+    // Not a name: a path, a flag, something a shell or a script could read as more than a name.
+    assert open_of("open \"/Applications/Evil.app\"") == "" && open_of("open \"-a Terminal\"") == "" && open_of("open \"x\\\" & do shell script\"") == ""
+    assert open_of("open \"a$(id)\"") == "" && open_of("open \"a`id`\"") == "" && open_of("open \"it's\"") == "" && open_of("open \"\"") == "" && open_of("opening hours") == ""
+    assert action_of("open \"TextEdit\"") == "" && exact_action("open \"TextEdit\"") && exact_action("click \"Save\"") && !exact_action("save the note")
+    assert app_id_ok("com.apple.TextEdit") && !app_id_ok("com.apple.x'; rm") && !app_id_ok("") && !app_id_ok("-b")
+    assert open_fill("wmctrl -a {app}", "Text Editor") == "wmctrl -a 'Text Editor'"
+    assert ACTION_FORMS.starts_with("open \"")
+}
+
+test "a click finds its control in the tool's own list, and does not guess" {
+    let snap = "{\"semantic\":{\"nodes\":[{\"id\":0,\"name\":\"notes.txt\",\"parent\":null,\"role\":\"AXWindow\",\"bounds\":{\"x\":400,\"y\":100,\"width\":1200,\"height\":900}},{\"id\":3,\"name\":null,\"parent\":0,\"role\":\"AXButton\",\"bounds\":null},{\"id\":6,\"name\":\"notes.txt\",\"parent\":0,\"role\":\"AXImage\",\"bounds\":{\"x\":454,\"y\":154,\"width\":36,\"height\":36}},{\"id\":7,\"name\":\"Save\",\"parent\":0,\"role\":\"AXButton\",\"bounds\":null},{\"id\":8,\"name\":\"Save As…\",\"parent\":0,\"role\":\"AXButton\"},{\"id\":9,\"name\":\"Delete\",\"parent\":0,\"role\":\"AXButton\"},{\"id\":10,\"name\":\"Delete\",\"parent\":0,\"role\":\"AXButton\"}],\"window\":{\"app\":\"x\"}}}"
+    // The whole name wins over a name that only contains the words.
+    if control_named(snap, "save") is .One(s) { assert s.node == 7 && s.what == "button \"Save\"" && s.w == 0 } else { assert false }
+    if control_named(snap, "Save As") is .One(s) { assert s.node == 8 } else { assert false }
+    // A control before the window that shares its name, and where it lies.
+    if control_named(snap, "notes.txt") is .One(s) { assert s.node == 6 && s.x == 454 && s.y == 154 && s.w == 36 && s.h == 36 } else { assert false }
+    // Two of the same name: no guess. No such name: the names there are.
+    if control_named(snap, "Delete") is .Not(why) { assert why.starts_with("2 controls") } else { assert false }
+    if control_named(snap, "Print") is .Not(why) { assert why.contains("button \"Save\"") } else { assert false }
+    assert control_named("not json", "Save") is .Not(_)
+    assert click_target("double click \"Save As\"") == "Save As" && click_target("type \"x\"") == "" && click_target("click \"\"") == ""
+}
+
+test "a click goes to the middle of its control, as a share of the captured desktop" {
+    let capture = "{\"observation_id\":1,\"viewport\":{\"source_bounds\":{\"height\":1912,\"width\":2940,\"x\":0,\"y\":0}}}"
+    let spot = Spot { node: 6, what: "image", x: 454, y: 154, w: 36, h: 36 }
+    assert click_point(capture, spot) == "{\"x\":0.1605,\"y\":0.0899}"
+    // A second screen to the left of the first: the desktop starts below zero.
+    let wide = "{\"viewport\":{\"source_bounds\":{\"height\":1000,\"width\":4000,\"x\":-2000,\"y\":0}}}"
+    assert click_point(wide, Spot { x: -2000, y: 0, w: 4000, h: 1000 }) == "{\"x\":0.5000,\"y\":0.5000}"
+    assert click_point(wide, Spot { x: 1990, y: 990, w: 20, h: 20 }) == "{\"x\":1.0,\"y\":1.0}"
+    // No place for the control, no size for the desktop, a control off the desktop: no point.
+    assert click_point(capture, Spot { node: 7 }) == "" && click_point("{}", spot) == "" && click_point(capture, Spot { x: 5000, y: 10, w: 10, h: 10 }) == ""
+    assert click_at("click \"Save\"", "{\"x\":0.5000,\"y\":0.2500}") == "{\"click\":{\"target\":{\"point\":{\"x\":0.5000,\"y\":0.2500}},\"button\":\"left\",\"count\":1}}"
+    assert click_at("Right click \"Save\"", "{}").contains("\"right\"") && click_at("double click \"Save\"", "{}").contains("\"count\":2")
+}
+
+test "a place a model names is read as two shares, or not at all" {
+    assert point_said("0.15 0.51") == [1500, 5100] && point_said("x=0.855, y=0.912") == [8550, 9120] && point_said("1.0 0.0") == [10000, 0]
+    assert point_said("The button 7 is at 0.15 0.51.") == [1500, 5100]
+    // Not two shares: no place.
+    assert point_said("none").len() == 0 && point_said("0.5").len() == 0 && point_said("150 510").len() == 0 && point_said("1.5 0.2").len() == 0 && point_said("").len() == 0
+}
+
+test "a screen's lines say which names can be clicked by name" {
+    let listing = "app \"com.example.notes\"\n[0] window \"Notes\"\n  [4] button \"Save\"\n  [7] button \"Say \"hi\" now\"\n(2 more controls have no name: they cannot be clicked by name)"
+    assert listed_names(listing) == ["notes", "save", "say \"hi\" now"]
+    assert listed(listing, "save") && listed(listing, "Notes") && listed(listing, "hi") && !listed(listing, "7") && !listed(listing, "com.example") && !listed(listing, "")
+}
+
+test "a place found by sight is checked against the tool's own list" {
+    let capture = "{\"viewport\":{\"source_bounds\":{\"height\":1000,\"width\":2000,\"x\":0,\"y\":0}}}"
+    let snap = "{\"semantic\":{\"nodes\":[{\"id\":0,\"name\":\"Sums\",\"parent\":null,\"role\":\"AXWindow\",\"bounds\":{\"x\":1000,\"y\":200,\"width\":400,\"height\":600}},{\"id\":1,\"name\":null,\"parent\":0,\"role\":\"AXButton\",\"bounds\":{\"x\":1020,\"y\":500,\"width\":80,\"height\":80}},{\"id\":2,\"name\":\"Clear all\",\"parent\":0,\"role\":\"AXButton\",\"bounds\":{\"x\":1300,\"y\":700,\"width\":80,\"height\":80}}],\"window\":{\"app\":\"x\"}}}"
+    let win = window_of(snap)
+    assert win.x == 1000 && win.y == 200 && win.w == 400 && win.h == 600 && window_of("{}").w == 0
+    // A control with no name: nothing to check against, the place is used. 15% across and 55% down
+    // the window is the desktop's pixel (1060, 530): 0.53 across it and 0.53 down.
+    if sighted_point(capture, snap, "7", 1500, 5500) is .At(p) { assert p == "{\"x\":0.5300,\"y\":0.5300}" } else { assert false }
+    // The tool says another control is there: no click.
+    if sighted_point(capture, snap, "7", 8500, 9000) is .No(why) { assert why.contains("button \"Clear all\"") } else { assert false }
+    // The same place for the words that fit that control's name.
+    assert sighted_point(capture, snap, "clear", 8500, 9000) is .At(_)
+    // Outside the window, or no window in the list.
+    assert sighted_point(capture, snap, "7", 10001, 5) is .No(_) && sighted_point(capture, "{\"semantic\":{\"nodes\":[]}}", "7", 5000, 5000) is .No(_)
+}
+
+test "the picture is taken out of a tool reply" {
+    let reply = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{}\"},{\"type\":\"image\",\"data\":\"QUJD\",\"mimeType\":\"image/jpeg\"}]}}"
+    assert tool_image(reply) == .Some("QUJD")
+    assert tool_image("{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{}\"}]}}") is .None && tool_image("no") is .None
+}
+
+test "a close-up stays inside the window and is about one control wide" {
+    let snap = "{\"semantic\":{\"nodes\":[{\"id\":0,\"name\":\"Sums\",\"parent\":null,\"role\":\"AXWindow\",\"bounds\":{\"x\":1000,\"y\":200,\"width\":400,\"height\":600}}],\"window\":{\"app\":\"x\"}}}"
+    // The middle of the window: a box of 120 by 120 around the pixel (1200, 500).
+    let mid = close_up_box(snap, 5000, 5000)
+    assert mid.x == 1140 && mid.y == 440 && mid.w == 120 && mid.h == 120
+    // A corner: the box is moved in, never out of the window.
+    let corner = close_up_box(snap, 0, 10000)
+    assert corner.x == 1000 && corner.y == 680 && corner.w == 120 && corner.h == 120
+    // A place outside the window, or a list without a window: no box.
+    assert close_up_box(snap, 10001, 0).w == 0 && close_up_box("{}", 5000, 5000).w == 0
 }

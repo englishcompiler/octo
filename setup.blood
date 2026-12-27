@@ -409,7 +409,7 @@ priv fn desk(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, std
         // The person's own look, so it works whether or not the tentacles are switched on for the brain.
         let on = cfg.clone()
         on.desk_on = true
-        return match try octo.spine.desk_see(on) {
+        return match try octo.spine.desk_see(on, a.pack) {
             .Ok(text) => {
                 say(octo.reflex.ends(text, 120, 0))
                 0
@@ -423,6 +423,8 @@ priv fn desk(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, std
     say("tentacles      ${if cfg.desk_on { "on" } else { "off (switch them on with --desk, or with [desk] enabled = true in octo.toml)" }}")
     say("desktop tool   DeskDive, a separate open-source program that reads the screen and moves the pointer")
     for l in octo.spine.desk_status(cfg) { say("               $l") }
+    let blind = octo.spine.desk_vision(cfg)
+    say("sight          ${if blind.is_empty() { "yes: the model in the tentacle_see slot is shown a picture of the app's window, and of nothing else" } else { "no: $blind" }}")
     0
 }
 

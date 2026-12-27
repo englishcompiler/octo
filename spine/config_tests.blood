@@ -149,3 +149,24 @@ test "the ear's settings: a known pack, language codes, a capped length, the per
     assert (try Config.parse("${base}[ear]\npack = \"ko\"\n")).is_err()
     assert (try Config.parse("${base}[ear]\nlanguage = \"en; rm -rf x\"\n")).is_err()
 }
+
+test "the tentacles' settings: off and asking unless said otherwise, the person's own way to open an app" {
+    let base = "[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n"
+    let d = Config.parse(base)?
+    assert !d.desk_on && d.desk_ask && d.desk_cmd == "deskdive" && d.desk_open == ""
+    let own = Config.parse("${base}[desk]\nenabled = true\nask = false\nopen = \" wmctrl -a {app} \"\n")?
+    assert own.desk_on && !own.desk_ask && own.desk_open == "wmctrl -a {app}"
+}
+
+test "a model can be marked as one that reads pictures" {
+    let cfg = Config.parse("[body]\nbrain = \"a\"\ntentacle_see = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\nvision = true\n[models.b]\nurl = \"http://127.0.0.1:2/v1\"\n")?
+    assert (cfg.model("a") ?? Model { name: "", url: "", id: "" }).vision && !(cfg.model("b") ?? Model { name: "", url: "", id: "" }).vision
+    assert desk_vision(cfg) == ""
+    // No model in the slot, a model without vision, a model that is not on this machine: no picture.
+    let none = Config.parse("[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\nvision = true\n")?
+    assert desk_vision(none).contains("no model sits")
+    let blind = Config.parse("[body]\nbrain = \"a\"\ntentacle_see = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n")?
+    assert desk_vision(blind).contains("vision = true")
+    let far = Config.parse("[body]\nbrain = \"a\"\ntentacle_see = \"a\"\n[models.a]\nurl = \"https://api.example.com/v1\"\nvision = true\n")?
+    assert desk_vision(far).contains("not sent anywhere else")
+}

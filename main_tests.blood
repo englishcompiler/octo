@@ -66,4 +66,6 @@ test "the ear: its command, its install word, and --listen" {
 test "desk takes install or look" {
     assert parse_args(["desk"]).sub == "" && parse_args(["desk", "install"]).sub == "install" && parse_args(["desk", "look"]).sub == "look"
     assert parse_args(["desk", "look"]).command == "desk" && parse_args(["desk", "erase"]).bad.starts_with("desk takes one word")
+    let named = parse_args(["desk", "look", "Google", "Chrome"])
+    assert named.sub == "look" && named.pack == "Google Chrome" && named.bad.is_empty() && parse_args(["desk", "install", "now"]).bad.starts_with("desk takes one word")
 }

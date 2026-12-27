@@ -15,6 +15,8 @@ pub struct Model {
     context: u64 = 8000
     /// True when this model needs the machine's memory to itself. Two heavy models are never loaded together.
     heavy: bool = false
+    /// True when this model can read pictures. Only the seeing tentacle ever sends it one.
+    vision: bool = false
     /// Shell line that starts its server. octo starts it on demand and stops it when another heavy model needs the memory.
     start: str = ""
     /// URL to POST to make a running server free its memory without stopping.
@@ -36,6 +38,8 @@ pub struct Config {
     desk_cmd: str = "deskdive"
     /// Ask the person before every action on the desktop, in `auto` mode too.
     desk_ask: bool = true
+    /// The person's own command for bringing `{app}` to the front. Empty: the built-in way (macOS).
+    desk_open: str = ""
     /// The ear (voice input): which TinyASR language pack to load and which of its languages to
     /// expect (empty: every language in the pack), and the longest one recording may be.
     ear_pack: str = "en-ru-uk"
@@ -181,6 +185,7 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
                 id: t.get_str("model") ?? e.key.clone(),
                 context: number(t, "context", 8000),
                 heavy: t.get_bool("heavy") ?? false,
+                vision: t.get_bool("vision") ?? false,
                 start: t.get_str("start") ?? "",
                 release: t.get_str("release") ?? "",
                 ready_seconds: number(t, "ready_seconds", 90),
@@ -222,6 +227,7 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
         if d.get_str("command") is .Some(cmd) {
             if !cmd.trim().is_empty() { c.desk_cmd = cmd.trim().clone() }
         }
+        if d.get_str("open") is .Some(line) { c.desk_open = line.trim().clone() }
     }
     if doc.get_table("ear") is .Some(e) {
         if e.get_str("pack") is .Some(p) {
