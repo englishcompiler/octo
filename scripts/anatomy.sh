@@ -1,7 +1,7 @@
 #!/bin/sh
 # The anatomy check.
 #
-# Why this exists: dr-octo's one fixed rule is who may do what.
+# Why this exists: octo's one fixed rule is who may do what.
 #   brain   may only speak to its model            (Voice)
 #   legs    may only speak and look                (Voice, Eyes, Ledger)
 #   hands   may speak, look, and ask the gate      (Voice, Eyes, Grip, Ledger)

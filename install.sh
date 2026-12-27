@@ -1,10 +1,10 @@
 #!/bin/sh
-# dr-octo installer. It puts one program, `octo`, into a folder on your PATH and then runs
+# octo installer. It puts one program, `octo`, into a folder on your PATH and then runs
 # `octo setup`, which looks at this machine, asks one question, and writes a config. Nothing
 # else is installed here: `octo setup` asks before it installs a model runtime or downloads a
 # model. Skipping it loses nothing: the first `octo` offers the same setup.
 #
-#   curl -fsSL https://raw.githubusercontent.com/englishcompiler/dr-octo/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/englishcompiler/octo/main/install.sh | sh
 #
 # Settings, all optional:
 #   OCTO_BIN_DIR   where to put octo          (default: ~/.local/bin)
@@ -12,7 +12,7 @@
 #   OCTO_NO_SETUP  set to 1 to skip `octo setup`
 set -eu
 
-repo="englishcompiler/dr-octo"
+repo="englishcompiler/octo"
 bin_dir="${OCTO_BIN_DIR:-$HOME/.local/bin}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

@@ -7,7 +7,7 @@ namespace octo.main
 priv fn state_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "."
     let base = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
-    std.path.join(base, "dr-octo")
+    std.path.join(base, "octo")
 }
 
 /// A yes-or-no question. `fallback` is the answer to a bare Enter; `.None` means nobody is there to ask.
@@ -19,11 +19,14 @@ priv fn confirm(question: str, fallback: bool) -> Option<bool> needs { octo.body
 }
 
 priv fn model_rows(m: octo.supply.Machine, found: Vec<octo.supply.Found>) -> Vec<str> {
-    let rows: Vec<str> = ["  ${pad("runtime", 9)} ${pad("model", 52)} ${pad("size", 9)} ${pad("fits", 5)} state"]
+    // The model column is as wide as the longest name here, so the table fits a narrow screen.
+    let wide: u64 = 5
+    for f in found { wide = std.num.max(wide, std.num.min(f.id.len(), 52)) }
+    let rows: Vec<str> = ["  ${pad("runtime", 9)} ${pad("model", wide)} ${pad("size", 9)} ${pad("fits", 5)} state"]
     for f in found {
         let fit = if !f.on_disk { "-" } else if octo.supply.fits(m, f) { "yes" } else { "no" }
         let state = if !f.url.is_empty() {
-            "answering at ${f.url}"
+            "answering at ${f.url.replace("http://", "").replace("/v1", "")}"
         } else if !f.on_disk {
             "not downloaded"
         } else if !octo.supply.is_chat(f.id) {
@@ -31,7 +34,7 @@ priv fn model_rows(m: octo.supply.Machine, found: Vec<octo.supply.Found>) -> Vec
         } else {
             "on disk"
         }
-        rows.push("  ${pad(f.kind, 9)} ${pad(octo.reflex.clip(f.id, 52), 52)} ${pad(if f.on_disk { octo.supply.size_text(f.size_mb) } else { "-" }, 9)} ${pad(fit, 5)} $state")
+        rows.push("  ${pad(f.kind, 9)} ${pad(octo.reflex.clip(f.id, 52), wide)} ${pad(if f.on_disk { octo.supply.size_text(f.size_mb) } else { "-" }, 9)} ${pad(fit, 5)} $state")
     }
     rows
 }
@@ -142,19 +145,31 @@ priv fn probe(f: octo.supply.Found, port: u64, dir: str, fetch: bool) -> Probe n
         let _ = try std.sys.Fs.make_dir_all(dir)
         let log = std.path.join(dir, "server-probe.log")
         pid = octo.spine.spawn(start, log) ?? return Probe { why: "its server could not be started" }
+        // Written down at once: if octo is cut off during the test, `octo down` still finds this server.
+        let known = up_list(dir)
+        known.push((pid, "the brain under test"))
+        save_up(dir, known)
         // Counted in half seconds: four hours for a download, five minutes for a model already here.
         let limit: u64 = if fetch { 28800 } else { 600 }
         let up = loop (i: u64 = 0) {
             if octo.spine.alive(m) { break true }
             if !octo.spine.running(pid) || i >= limit { break false }
             if fetch && i > 0 && i % 120 == 0 { say("  still getting it (${i / 120} min) ... ${newest(std.sys.Fs.read_text(log) ?? "")}") }
-            if !fetch && i > 0 && i % 40 == 0 { say("  still starting (${i / 2} s) ...") }
+            if !fetch && i > 0 && i % 40 == 0 {
+                let last = newest(std.sys.Fs.read_text(log) ?? "")
+                // A runtime may fetch a helper file of its own the first time it serves a model:
+                // while its log says so, wait as long as a download takes.
+                let low = std.text.lower(last)
+                if low.contains("download") || low.contains("fetching") { limit = 28800 }
+                say("  still starting (${i / 2} s) ...${if last.is_empty() { "" } else { " ${octo.reflex.clip(last, 60)}" }}")
+            }
             std.sys.Clock.sleep(std.time.millis(500))
             continue(i + 1)
         }
         if !up {
             let died = !octo.spine.running(pid)
             octo.spine.stop_pid(pid)
+            forget_up(dir, pid)
             let last = newest(std.sys.Fs.read_text(log) ?? "")
             return Probe { why: if died { "its server stopped before it answered${if last.is_empty() { "" } else { " ($last)" }}; see $log" } else { "its server did not answer within ${limit / 120} minutes; see $log" } }
         }
@@ -192,8 +207,18 @@ priv fn probe(f: octo.supply.Found, port: u64, dir: str, fetch: bool) -> Probe n
             if !out.tools { out.why = if resp.status >= 300 { "its server answered HTTP ${resp.status}: ${octo.reflex.one_line(body, 160)}" } else { "it replied in words instead of calling the tool" } }
         },
     }
-    if pid > 0 { octo.spine.stop_pid(pid) }
+    if pid > 0 {
+        octo.spine.stop_pid(pid)
+        forget_up(dir, pid)
+    }
     out
+}
+
+/// A path as a person writes it: the home folder shortened to "~".
+priv fn tilde(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    if !home.is_empty() && path.starts_with("$home/") { return "~/${path.replace("$home/", "")}" }
+    path.clone()
 }
 
 /// `octo setup`: look at the machine, propose a body, and write the machine's config.
@@ -253,7 +278,15 @@ priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         sure = true
     }
     say("\nproposed body")
-    for w in body.why { say("  $w") }
+    for w in body.why {
+        match try std.text.split_once(w, "): ") {
+            .Ok(two) => {
+                say("  ${two.before})")
+                say("      ${two.after}")
+            },
+            .Err(_) => say("  $w"),
+        }
+    }
     // One real start of the brain tells what no file listing can: that it answers, that it can call
     // tools, and how wide its window really is on this machine.
     let b = body.brain ?? return 1
@@ -264,8 +297,10 @@ priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         return 2
     }
     let old = there(path)
+    // What the person reads: a path under their home folder is written the short way.
+    let shown = tilde(path)
     // One question covers both steps: the test of the brain and the writing of the config.
-    let go: Option<bool> = if sure { Option.Some(true) } else { confirm("\nBuild this body? octo starts the brain once to test it, then writes $path${if old { " (the file there now is kept as a .bak copy)" } else { "" }}.", true) }
+    let go: Option<bool> = if sure { Option.Some(true) } else { confirm("\nBuild this body? octo tests the brain once, then writes $shown${if old { " (the file there now is kept as a .bak copy)" } else { "" }}.", true) }
     if go is .None {
         say("\nNobody is at the terminal to confirm. This is what would be written; run `octo setup --yes` to write it:\n\n${octo.supply.render(m, body, "ask")}")
         return 1
@@ -291,15 +326,15 @@ priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     body.brain = .Some(b.clone())
     let text = octo.supply.render(m, body, "ask")
     if old && (try std.sys.Fs.rename(path, "$path.bak-${stamp()}")).is_err() {
-        say("octo: could not keep a copy of the existing $path; nothing was written.")
+        say("octo: could not keep a copy of the existing $shown; nothing was written.")
         return 1
     }
     let _ = try std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")
     if (try std.sys.write_text(path, text)).is_err() {
-        say("octo: could not write $path")
+        say("octo: could not write $shown")
         return 1
     }
-    say("wrote $path")
+    say("wrote $shown")
     if !(p.ok && p.tools) {
         say("\nThe config is written, but the brain is not ready (see above). Once that is put right, `octo doctor` checks the body again.")
         return 1
@@ -325,6 +360,13 @@ priv fn up_list(dir: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process
         }
     }
     out
+}
+
+/// Take one server off the list: it was stopped.
+priv fn forget_up(dir: str, pid: u64) needs { std.sys.Fs, std.sys.Process } {
+    let rest: Vec<(u64, str)> = []
+    for x in up_list(dir) { if x.0 != pid { rest.push((x.0, x.1.clone())) } }
+    save_up(dir, rest)
 }
 
 priv fn save_up(dir: str, list: Vec<(u64, str)>) needs { std.sys.Fs } {
@@ -604,7 +646,7 @@ priv fn ear_install(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Proce
     say("  2. octo --listen     say your first task; or type /listen in a chat")
     say("     The first time, the system asks to let your terminal use the microphone.")
     if pack != cfg.ear_pack {
-        say("  3. to use this pack, add to ~/.config/dr-octo/octo.toml:")
+        say("  3. to use this pack, add to ~/.config/octo/octo.toml:")
         say("       [ear]")
         say("       pack = \"$pack\"")
     }

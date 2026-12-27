@@ -176,7 +176,7 @@ pub fn choice_rows(look: Look, question: str, options: Vec<str>, at: u64) -> Vec
 }
 
 /// A web being spun and taken in again: the mark that turns while the body works.
-pub const WEB_FRAMES: [str; 8] = ["·", "✢", "✳", "❋", "❂", "❋", "✳", "✢"]
+pub const WEB_FRAMES: [str; 8] = ["·", "✢", "✳", "✺", "❋", "✺", "✳", "✢"]
 
 /// The frame of the web at this tick. The screen ticks ten times a second; the web moves at half that.
 pub fn web_frame(tick: u64) -> str {
@@ -385,26 +385,40 @@ pub struct Fact {
     note: str = ""
 }
 
-/// The web drawn beside the opening panel: eight threads through one ring.
-pub const WEB: [str; 5] = [
-    "   ╲   │   ╱   ",
-    "    ╲╭─┼─╮╱    ",
-    "  ───┼─❂─┼───  ",
-    "    ╱╰─┼─╯╲    ",
-    "   ╱   │   ╲   ",
+/// The web drawn beside the opening panel: eight threads, one for each part of the body, held
+/// by two rings. Only line-drawing characters, so every thread is one unbroken stroke.
+pub const WEB: [str; 9] = [
+    "    ╲   │   ╱    ",
+    "     ╳──┼──╳     ",
+    "    ╱ ╳─┼─╳ ╲    ",
+    "   ╱ ╱ ╲│╱ ╲ ╲   ",
+    "──╳─╳───╳───╳─╳──",
+    "   ╲ ╲ ╱│╲ ╱ ╱   ",
+    "    ╲ ╳─┼─╳ ╱    ",
+    "     ╳──┼──╳     ",
+    "    ╱   │   ╲    ",
 ]
+
+/// The name, three rows tall, in the same strokes as the web.
+pub const WORDMARK: [str; 3] = [
+    "╭─╮ ╭─╴ ─┬─ ╭─╮",
+    "│ │ │    │  │ │",
+    "╰─╯ ╰─╴  ╵  ╰─╯",
+]
+
+/// What the body is, in one line under the name.
+pub const TAGLINE: str = "a brain, two hands, two legs, two tentacles, an ear"
 
 priv fn padded(s: str, width: u64) -> str {
     let have = cells(s)
     if have >= width { s.clone() } else { "$s${std.text.repeat(" ", width - have)}" }
 }
 
-/// The opening panel: the name, the web, what this body is made of, and one line of help.
-/// On a screen too narrow for the web the facts stand alone.
+/// The opening panel: the web, the name, what this body is made of, and one line of help.
+/// On a screen too narrow for the web the facts stand alone under the plain name.
 pub fn banner(look: Look, version: str, facts: Vec<Fact>, foot: str) -> Vec<str> {
     let wide = std.num.max(look.width, 30)
-    let art = wide >= 64
-    let rows: Vec<str> = ["", " ${white(look, bold(look, "dr-"))}${accent(look, bold(look, "octo"))} ${dim(look, version)}"]
+    let art = wide >= 72
     let label_w: u64 = 0
     let value_w: u64 = 0
     for f in facts {
@@ -412,19 +426,33 @@ pub fn banner(look: Look, version: str, facts: Vec<Fact>, foot: str) -> Vec<str>
         value_w = std.num.max(value_w, cells(f.value))
     }
     value_w = std.num.min(value_w, 30)
-    let left = if art { 15 } else { 1 }
-    let n = if art { std.num.max(facts.len(), 5) } else { facts.len() }
-    for i in 0..n {
-        let web = if !art { " " } else if i < 5 { accent(look, WEB[i]) } else { std.text.repeat(" ", 15) }
-        if i >= facts.len() {
-            rows.push(web)
-            continue
-        }
-        let f = facts[i].clone()
-        let room = wide - std.num.min(wide, left + 2 + label_w + 2 + value_w + 2)
-        let note = if f.note.is_empty() || room < 6 { "" } else { "  ${dim(look, fit(f.note, room))}" }
-        rows.push("$web  ${dim(look, padded(f.label, label_w))}  ${white(look, padded(fit(f.value, value_w), value_w))}$note")
+    // What stands to the right of the web, row by row: the name, a gap, then the facts.
+    let left: u64 = if art { 17 + 3 } else { 2 }
+    let room = wide - std.num.min(wide, left)
+    let side: Vec<str> = []
+    if art {
+        // Not bold: a terminal draws plain line characters as joined strokes, bold ones often not.
+        side.push(white(look, WORDMARK[0]))
+        side.push("${white(look, WORDMARK[1])}   ${dim(look, version)}")
+        side.push("${white(look, WORDMARK[2])}   ${dim(look, fit(TAGLINE, room - std.num.min(room, 18)))}")
+        side.push("")
     }
-    if !foot.is_empty() { rows.push(" ${dim(look, fit(foot, wide - 1))}") }
+    for f in facts {
+        let free = room - std.num.min(room, label_w + 2 + value_w + 2)
+        let note = if f.note.is_empty() || free < 6 { "" } else { "  ${dim(look, fit(f.note, free))}" }
+        side.push("${dim(look, padded(f.label, label_w))}  ${white(look, padded(fit(f.value, value_w), value_w))}$note")
+    }
+    let rows: Vec<str> = [""]
+    if !art { rows.push(" ${accent(look, bold(look, "octo"))} ${dim(look, version)}") }
+    let n = if art { std.num.max(side.len(), 9) } else { side.len() }
+    for i in 0..n {
+        let web = if !art { "  " } else if i < 9 { "${accent(look, WEB[i])}   " } else { std.text.repeat(" ", 20) }
+        let text = if i < side.len() { side[i].clone() } else { "" }
+        rows.push(if text.is_empty() && art { accent(look, if i < 9 { WEB[i] } else { "" }) } else { "$web$text" })
+    }
+    if !foot.is_empty() {
+        if art { rows.push("") }
+        rows.push(" ${dim(look, fit(foot, wide - 1))}")
+    }
     rows
 }

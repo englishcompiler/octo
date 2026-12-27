@@ -62,7 +62,8 @@ absent() {
 t new-session -d -s ui -x 100 -y 30 "cd '$work/proj' && '$octo' --config '$work/octo.toml'; echo LEFT-WITH=\$?; stty -a | grep -o -E '(^| )-?icanon|(^| )-?echo ' | tr -d '\n'; echo; sleep 30"
 sleep 2
 expect "the opening panel names the body"   "brain    big"
-expect "the web is drawn beside it"         "───┼─❂─┼───"
+expect "the web is drawn beside it"         "──╳─╳───╳───╳─╳──"
+expect "the name stands beside the web"     "╰─╯ ╰─╴  ╵  ╰─╯"
 expect "it says how to reach computer use and voice" "/listen to say a task"
 expect "the input line is drawn"            "❯ ask for anything"
 expect "the status row shows mode and body" "ask · brain big · hands coder · legs reflex"
@@ -74,7 +75,7 @@ absent "commands that do not match are hidden" "/undo"
 
 t send-keys -t ui Down; t send-keys -t ui Tab; sleep 0.4
 t send-keys -t ui -l "hands=none"; t send-keys -t ui Enter; sleep 0.7
-expect "Down, Tab completes; Enter runs the command" "hands reflex, reflex"
+expect "Down, Tab completes; Enter runs the command" "hands reflex |"
 expect "the status row follows"             "ask · brain big · hands reflex · legs reflex"
 
 t send-keys -t ui BTab; sleep 0.4

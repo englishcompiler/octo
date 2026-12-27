@@ -1,0 +1,18 @@
+/* One look for every picture: white paper, black ink, one blood red. Comic-page vernacular:
+   heavy panel borders, a hard shadow, a halftone field, and a red thread that carries the flow. */
+:root { --paper:#ffffff; --ink:#000000; --blood:#d70000; --mist:#f1f1f1; --lead:#555555; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--paper); color: var(--ink); font-family: "Avenir Next", "Avenir", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+.page { position: relative; overflow: hidden; background: var(--paper); }
+.head { font-family: "Futura-CondensedExtraBold", "Futura", "Avenir Next Condensed", sans-serif; font-weight: 800; font-stretch: condensed; letter-spacing: -0.5px; line-height: 0.95; }
+.deck { font-size: 30px; line-height: 1.32; color: var(--ink); font-weight: 500; }
+.card { position: absolute; background: var(--paper); border: 4px solid var(--ink); box-shadow: 8px 8px 0 var(--ink); padding: 16px 22px 14px; }
+.card h3 { font-family: "Futura-CondensedExtraBold", "Futura", sans-serif; font-weight: 800; font-size: 42px; line-height: 1; letter-spacing: -0.3px; }
+.card p { font-size: 24px; line-height: 1.22; font-weight: 500; margin-top: 7px; }
+.card .rule { color: var(--blood); font-weight: 700; }
+.card.red { background: var(--blood); color: #fff; }
+.card.red .rule { color: #fff; }
+.mono { font-family: "SF Mono", "Menlo", monospace; }
+.term { background: #0e0e10; color: #e8e6e3; font-family: "SF Mono", "Menlo", monospace; font-size: 21px; line-height: 1.45; padding: 12px 16px; border: 4px solid var(--ink); }
+.term .r { color: #ff3b30; } .term .d { color: #8a8a8a; } .term .w { color: #fff; font-weight: 700; }
+svg { position: absolute; left: 0; top: 0; }

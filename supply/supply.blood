@@ -133,11 +133,11 @@ pub fn install_line(kind: str, os: str) -> str {
 
 /// What a runtime is, in one line, for a person choosing.
 pub fn about(kind: str) -> str {
-    if kind == "splash" { return "serves GGUF and MLX models from Hugging Face; can free memory without stopping" }
-    if kind == "fermion" { return "serves the Neutrino models" }
-    if kind == "apfel" { return "serves the small model built into macOS 26; nothing to download" }
-    if kind == "ollama" { return "serves models pulled with `ollama pull`" }
-    if kind == "lmstudio" { return "serves models downloaded in LM Studio; start its server yourself" }
+    if kind == "splash" { return "GGUF and MLX models; frees memory without stopping" }
+    if kind == "fermion" { return "the Neutrino models" }
+    if kind == "apfel" { return "the small model built into macOS 26; nothing to download" }
+    if kind == "ollama" { return "models pulled with `ollama pull`" }
+    if kind == "lmstudio" { return "models downloaded in LM Studio; start its server yourself" }
     ""
 }
 

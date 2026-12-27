@@ -2,7 +2,7 @@
 /// it builds the body's services from it and hands each part only what its `needs` row names.
 namespace octo.main
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 
 const HELP: str = """
 octo: one brain, two hands, two legs, two tentacles, an ear, and a spine that keeps the rules.
@@ -28,7 +28,7 @@ usage:
   octo ear install [PACK]    build TinyASR, Telegram's speech recognition, and fetch a language pack
 
 config: two files, the second laid over the first
-  ~/.config/dr-octo/octo.toml   the machine: models, body, your usual permissions
+  ~/.config/octo/octo.toml   the machine: models, body, your usual permissions
   ./octo.toml                   the project: its test command, its own permissions (optional)
 
 options:
@@ -246,7 +246,7 @@ priv fn pad(s: str, width: u64) -> str {
 priv fn machine_config(a: Args) -> str needs { std.sys.Env } {
     if !a.config.is_empty() { return a.config.clone() }
     let home = std.sys.Env.var("HOME") ?? return ""
-    std.path.join(home, ".config/dr-octo/octo.toml")
+    std.path.join(home, ".config/octo/octo.toml")
 }
 
 /// Build the config for one project: the machine's file, the project's file over it, the command line over
@@ -262,9 +262,16 @@ priv fn load(a: Args, root: str) -> (octo.spine.Config, str) needs { std.sys.Fs,
     let same = (real_machine ?? machine_path.clone()) == (real_project ?? project_path.clone())
     let project = if same { "" } else { std.sys.Fs.read_text(project_path) ?? "" }
     if machine.trim().is_empty() && project.trim().is_empty() {
-        fail octo.spine.BadConfig { why: "no config yet. Run `octo setup`: it finds the models on this machine and writes ~/.config/dr-octo/octo.toml." }
+        fail octo.spine.BadConfig { why: "no config yet. Run `octo setup`: it finds the models on this machine and writes ~/.config/octo/octo.toml." }
     }
-    let cfg = octo.spine.Config.layered(machine, project)?
+    let cfg = match try octo.spine.Config.layered(machine, project) {
+        .Ok(c) => c,
+        .Err(e) => {
+            // A project with its own file, on a machine that has no body yet, is still a first run.
+            let first = machine.trim().is_empty() && e.why.starts_with("[body] must name")
+            fail octo.spine.BadConfig { why: if first { "no config yet. Run `octo setup`: it finds the models on this machine and writes ~/.config/octo/octo.toml." } else { e.why.clone() } }
+        },
+    }
     if !a.mode.is_empty() { cfg.set_mode(a.mode)? }
     for pair in a.sets { cfg.set(pair)? }
     if a.turns > 0 { cfg.turns = a.turns }
@@ -297,7 +304,17 @@ priv fn in_slot(cfg: octo.spine.Config, r: octo.body.Role) -> str {
 }
 
 priv fn slot_line(cfg: octo.spine.Config) -> str {
-    "brain ${in_slot(cfg, .Brain)} | hands ${in_slot(cfg, .HandWrite)}, ${in_slot(cfg, .HandRun)} | legs ${in_slot(cfg, .LegFind)}, ${in_slot(cfg, .LegRead)} | mode ${cfg.mode}"
+    // A pair of limbs filled by one model is named once.
+    let hands = if in_slot(cfg, .HandWrite) == in_slot(cfg, .HandRun) { in_slot(cfg, .HandWrite) } else { "${in_slot(cfg, .HandWrite)}, ${in_slot(cfg, .HandRun)}" }
+    let legs = if in_slot(cfg, .LegFind) == in_slot(cfg, .LegRead) { in_slot(cfg, .LegFind) } else { "${in_slot(cfg, .LegFind)}, ${in_slot(cfg, .LegRead)}" }
+    "brain ${in_slot(cfg, .Brain)} | hands $hands | legs $legs | mode ${cfg.mode}"
+}
+
+/// What a permission mode means, in the words shown when it is chosen.
+priv fn mode_note(mode: str) -> str {
+    if mode == "read-only" { return "nothing is changed: octo only looks and answers" }
+    if mode == "auto" { return "edits and allowed commands run without asking; the gate still runs the tests and undoes what breaks them" }
+    "every edit and every command waits for your yes"
 }
 
 /// One line per slot: which model, and whether it can answer right now.
@@ -514,7 +531,10 @@ priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind
                     say(out.answer.trim())
                     say("")
                 }
-                say("  result   ${if out.answered { "answered" } else { out.text.clone() }}")
+                // A long outcome is folded under its own first row, not back at the margin.
+                let told = octo.term.wrap(if out.answered { "answered" } else { out.text.clone() }, 84)
+                if told.len() == 0 { say("  result") }
+                for i in 0..told.len() { say("${if i == 0 { "  result   " } else { "           " }}${told[i]}") }
                 if !cfg.suite.is_empty() { say("  tests    ${first_line(after.text)}   (before: ${first_line(before.text)})") }
                 say("  work     ${out.turns} turn${if out.turns == 1 { "" } else { "s" }}, ${counts.0} edit${if counts.0 == 1 { "" } else { "s" }} kept, ${counts.1} undone, $seconds s, lowest free memory $lowest%")
                 if use_rows.len() > 0 { say("  models   ${std.text.join(use_rows, " | ")}") }
@@ -606,7 +626,7 @@ priv fn show_panel(cfg: octo.spine.Config, root: str) needs { std.sys.Process, o
     let folder = std.path.file_name(root) ?? root.clone()
     let foot = "$folder · ${cfg.mode} mode · / lists every command · Esc stops work · Ctrl+D leaves"
     if !octo.spine.Stage.panel(VERSION, facts(cfg), foot) {
-        say("dr-octo $VERSION")
+        say("octo $VERSION")
         say("project $root")
         say(slot_line(cfg))
     }
@@ -831,7 +851,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             }
         } else if text.starts_with("/mode ") {
             match try cfg.set_mode(text[6..].trim()) {
-                .Ok(_) => say(slot_line(cfg)),
+                .Ok(_) => say("mode ${cfg.mode}: ${mode_note(cfg.mode)}"),
                 .Err(e) => say("not changed: ${e.why}"),
             }
         } else if text.starts_with("/") {
@@ -919,7 +939,7 @@ priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, s
     if a.command == "up" { return up(cfg) }
     if a.command == "ps" { return ps(cfg) }
     if a.task.is_empty() { return chat(root, a, cfg, loaded.1) }
-    if !a.quiet { say("dr-octo $VERSION   ${slot_line(cfg)}") }
+    if !a.quiet { say("octo $VERSION   ${slot_line(cfg)}") }
     cfg.show = octo.spine.Halt.armed()
     octo.spine.Stage.status(status_of(cfg))
     let mind = octo.brain.Mind.new(system_for(cfg, root), a.task)

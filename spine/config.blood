@@ -327,7 +327,7 @@ pub fn Config.check_for(c: Config, path: str) -> str {
 /// The models live in the machine's file, which `octo setup` writes.
 pub const STARTER: str = """
 # This project's own settings for octo. Everything here is optional: this file is laid over the
-# machine's config (~/.config/dr-octo/octo.toml, written by `octo setup`), so it needs to say only
+# machine's config (~/.config/octo/octo.toml, written by `octo setup`), so it needs to say only
 # what is different for this project. Remove the leading # from a line to switch it on.
 
 [project]

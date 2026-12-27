@@ -17,8 +17,8 @@ test "the recorder line is for this system, capped, and in the format a transcri
 }
 
 test "the transcriber line names the pack, the voice detector and the language" {
-    let line = ear_transcribe_line("/home/u/.local/bin/tinyasr-cli", "/home/u/.local/share/dr-octo/ear", "en-ru-uk", "en")
-    assert line == "'/home/u/.local/bin/tinyasr-cli' -m '/home/u/.local/share/dr-octo/ear/en-ru-uk.tzf' -v '/home/u/.local/share/dr-octo/ear/silero_vad.onnx' -l en {wav}"
+    let line = ear_transcribe_line("/home/u/.local/bin/tinyasr-cli", "/home/u/.local/share/octo/ear", "en-ru-uk", "en")
+    assert line == "'/home/u/.local/bin/tinyasr-cli' -m '/home/u/.local/share/octo/ear/en-ru-uk.tzf' -v '/home/u/.local/share/octo/ear/silero_vad.onnx' -l en {wav}"
     // No language named: the transcriber tries every language in the pack.
     assert !ear_transcribe_line("t", "/d", "hi-mr-ur", "").contains(" -l ")
     assert ear_default_lang("en-ru-uk") == "en" && ear_default_lang("en-fa") == "en" && ear_default_lang("hi-mr-ur") == "" && ear_default_lang("zh") == ""

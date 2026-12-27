@@ -190,10 +190,12 @@ test "ledger notes become readable steps" {
 }
 
 test "the web turns at half the screen's pace, out and back in" {
-    assert web_frame(0) == "·" && web_frame(1) == "·" && web_frame(2) == "✢" && web_frame(8) == "❂" && web_frame(10) == "❋" && web_frame(16) == "·"
+    assert web_frame(0) == "·" && web_frame(1) == "·" && web_frame(2) == "✢" && web_frame(6) == "✺" && web_frame(8) == "❋" && web_frame(16) == "·"
     // Every frame is one cell wide, so the row beside it never shifts.
     for f in WEB_FRAMES { assert cells(f) == 1 }
-    for row in WEB { assert cells(row) == 15 }
+    // The web and the name are blocks: every row as wide as the next.
+    for row in WEB { assert cells(row) == 17 }
+    for row in WORDMARK { assert cells(row) == 15 }
 }
 
 test "the opening panel: the web, the name, the body's facts" {
@@ -204,17 +206,24 @@ test "the opening panel: the web, the name, the body's facts" {
         Fact { label: "desktop", value: "off", note: "computer use · /desk switches it on" },
         Fact { label: "voice", value: "ready", note: "/listen to say a task" },
     ]
-    let rows = banner(Look { color: false, width: 100 }, "0.2.0", facts, "shop · ask mode")
-    assert rows.len() == 8 && rows[0] == "" && rows[1] == " dr-octo 0.2.0" && rows[7] == " shop · ask mode"
-    assert rows[2] == "   ╲   │   ╱     brain    big     plans and decides · local · heavy"
-    assert rows[4].starts_with("  ───┼─❂─┼───    legs     reflex")
-    assert rows[6] == "   ╱   │   ╲     voice    ready   /listen to say a task"
-    // Too narrow for the web: the facts stand alone, and a remark that does not fit is cut.
-    let slim = banner(Look { color: false, width: 44 }, "0.2.0", facts, "")
-    assert slim.len() == 7 && slim[2].starts_with("   brain    big     plans and decides") && cells(slim[2]) <= 44
-    // In colour the web and half the name are red, the values white.
-    let red = banner(Look { color: true, width: 100 }, "0.2.0", facts, "")
-    assert red[1].contains("\x1b[38;5;160m") && red[2].starts_with("\x1b[38;5;160m   ╲") && red[2].contains("\x1b[97mbig")
+    let rows = banner(Look { color: false, width: 100 }, "0.3.0", facts, "shop · ask mode")
+    // A blank row, the nine rows of the web, a blank row, the foot.
+    assert rows.len() == 12 && rows[0] == "" && rows[10] == "" && rows[11] == " shop · ask mode"
+    // The name stands beside the top of the web, the version and what the body is beside the name.
+    assert rows[1] == "    ╲   │   ╱       ╭─╮ ╭─╴ ─┬─ ╭─╮"
+    assert rows[2] == "     ╳──┼──╳        │ │ │    │  │ │   0.3.0"
+    assert rows[3] == "    ╱ ╳─┼─╳ ╲       ╰─╯ ╰─╴  ╵  ╰─╯   a brain, two hands, two legs, two tentacles, an ear"
+    assert rows[4] == "   ╱ ╱ ╲│╱ ╲ ╲   "
+    // The facts stand beside the lower half, one row per pair of limbs.
+    assert rows[5] == "──╳─╳───╳───╳─╳──   brain    big     plans and decides · local · heavy"
+    assert rows[7].starts_with("    ╲ ╳─┼─╳ ╱       legs     reflex")
+    assert rows[9] == "    ╱   │   ╲       voice    ready   /listen to say a task"
+    // Too narrow for the web: the plain name, then the facts, and a remark that does not fit is cut.
+    let slim = banner(Look { color: false, width: 44 }, "0.3.0", facts, "")
+    assert slim.len() == 7 && slim[1] == " octo 0.3.0" && slim[2].starts_with("  brain    big     plans and decides") && cells(slim[2]) <= 44
+    // In colour the web is red and the name and the values are white.
+    let red = banner(Look { color: true, width: 100 }, "0.3.0", facts, "")
+    assert red[1].starts_with("\x1b[38;5;160m    ╲") && red[1].contains("\x1b[97m") && red[5].contains("\x1b[97mbig")
 }
 
 test "a long slash menu shows a window that follows the chosen row" {

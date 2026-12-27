@@ -23,7 +23,7 @@ pub const EAR_LATE_COMMIT: str = "4171b3adb0b5fbeb99864435910d21cc40057652"
 
 /// Where the language packs live.
 pub fn ear_dir() -> str needs { std.sys.Process } {
-    shell("printf '%s' \"$${OCTO_EAR_DIR:-$${XDG_DATA_HOME:-$$HOME/.local/share}/dr-octo/ear}\"", "", 10).out.trim().clone()
+    shell("printf '%s' \"$${OCTO_EAR_DIR:-$${XDG_DATA_HOME:-$$HOME/.local/share}/octo/ear}\"", "", 10).out.trim().clone()
 }
 
 /// The transcriber octo installs: on the PATH, or in ~/.local/bin. Empty when it is not there.

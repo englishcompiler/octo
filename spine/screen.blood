@@ -430,7 +430,11 @@ pub layer Person.Screen(cmds: Vec<octo.term.Cmd>, color: bool): octo.body.Person
         screen_end(st)
     }
     fn status(text: str) {
-        std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () { s.status = text.clone() })
+        // The memory figure belongs to the work that reported it: a new status starts without one.
+        std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {
+            s.status = text.clone()
+            s.free = ""
+        })
     }
     fn seed(text: str) -> bool {
         std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () { s.editor.set(text) })
