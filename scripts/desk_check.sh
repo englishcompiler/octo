@@ -154,5 +154,54 @@ run "read-only mode acts on nothing" browser read-only '' '' '[{"tool":"tentacle
 has   "$work/told" "the step is refused" "read-only mode"
 is    "nothing was opened" url ""
 
+# 9. What a real session did in an app that shows the tool no controls: a new note, then typing.
+#    The tool refuses to type where it cannot confirm the cursor; the brain is told so in words.
+run "typing is refused where the cursor cannot be confirmed, in plain words" vault auto 'wake = "off"' '' '[{"tool":"tentacle_act","args":{"action":"open \"Vault\""}},{"tool":"tentacle_act","args":{"action":"press cmd+n"}},{"tool":"tentacle_act","args":{"action":"type \"Hello\""}},{"tool":"answer","args":{"text":"end"}}]'
+has   "$work/told" "the refusal is told in words"            "can confirm the cursor is in an ordinary text field"
+has   "$work/told" "with the tool's own code to look up"     "(entry_evidence_required)"
+has   "$work/told" "and the brain is told not to repeat it"  "do not repeat it"
+hasnt "$work/told" "the tool's raw answer is not passed on"  "request_id"
+hasnt "$work/out"  "nor shown to the person"                 "request_id"
+is    "nothing was typed" title ""
+
+# 10. The same app, asked to show its controls when the tentacles open it: names to click,
+#     and a field the tool can confirm.
+run "an app asked to show its controls can be read and typed in" vault auto "wake = \"$here/fake_desk.py wake {app}\"" '' '[{"tool":"tentacle_act","args":{"action":"open \"Vault\""}},{"tool":"tentacle_see","args":{"question":"what is here"}},{"tool":"tentacle_act","args":{"action":"click \"New note\""}},{"tool":"tentacle_act","args":{"action":"type \"Hello\" into \"Note title\""}},{"tool":"answer","args":{"text":"end"}}]'
+is    "the app was asked once, when it was opened" wakes "1"
+has   "$work/told" "its controls have names now"   "New note"
+is    "the title was typed" title "Hello"
+hasnt "$work/told" "nothing was refused"           "not done"
+
+# 11. An app that takes the request late: the refused step is offered once more, after asking again.
+run "a refused step is offered once more after the app is asked again" vault-sleepy auto "wake = \"$here/fake_desk.py wake {app}\"" '' '[{"tool":"tentacle_act","args":{"action":"open \"Vault\""}},{"tool":"tentacle_act","args":{"action":"press cmd+n"}},{"tool":"tentacle_act","args":{"action":"type \"Hello\""}},{"tool":"answer","args":{"text":"end"}}]'
+is    "the tool refused once" refusals "1"
+is    "the app was asked a second time" wakes "2"
+is    "and the text landed on the second offer" title "Hello"
+hasnt "$work/told" "the brain is not told of a refusal that was got past the supported way" "not done"
+
+# 12. One chat, two tasks: the app opened in the first is still the tentacles' in the second.
+rm -f "$work/state.json" "$work/told" "$work/out"
+printf '%s' '{"tasks":[{"when":"first open","steps":[{"tool":"tentacle_act","args":{"action":"open \"Vault\""}},{"tool":"answer","args":{"text":"opened"}}]},{"when":"now type","steps":[{"tool":"tentacle_act","args":{"action":"type \"Hello\" into \"Note title\""}},{"tool":"answer","args":{"text":"typed"}}]}]}' > "$work/script.json"
+python3 - "$work/octo.toml" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(re.sub(r'mode = "[a-z-]+"', 'mode = "auto"', s))
+PY
+python3 "$here/fake_brain.py" "$port" "$work/script.json" "$work/told" &
+brain_pid=$!
+i=0
+while [ $i -lt 50 ]; do
+    python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port/v1/models', timeout=1)" >/dev/null 2>&1 && break
+    sleep 0.1; i=$((i+1))
+done
+( cd "$work/proj" && printf 'first open the vault\nnow type the title\n' | FAKE_DESK_STATE="$work/state.json" FAKE_DESK_SCENE=vault "$octo" --config "$work/octo.toml" --plain > "$work/out" 2>&1 ) || true
+kill "$brain_pid" 2>/dev/null || true
+wait "$brain_pid" 2>/dev/null || true
+brain_pid=""
+echo "the app stays the tentacles' from one task to the next"
+hasnt "$work/out"  "the second task is not told to open an app first" "no app is open for the tentacles yet"
+is    "the second task typed in the app the first one opened" title "Hello"
+has   "$work/out"  "each task names the model that works"   "asks scripted"
+
 [ "$fail" -eq 0 ] && echo "desk check: passed"
 exit "$fail"

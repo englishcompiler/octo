@@ -166,8 +166,34 @@ pub struct DeskView {
     why: str = ""
 }
 
-priv fn aim_new() -> std.sync.Mutex<DeskAim> {
-    std.sync.Mutex.new<DeskAim>(DeskAim {})
+/// Where the tentacles are aimed at the start of a task: at the app the last task of the chat
+/// left them in (`cfg.desk_app`), or at none. What was known about the
+/// cursor, and the tool's refusals, belong to the task before and are not kept.
+priv fn aim_of(cfg: Config) -> std.sync.Mutex<DeskAim> {
+    std.sync.Mutex.new<DeskAim>(DeskAim { name: cfg.desk_app.clone(), id: cfg.desk_app_id.clone() })
+}
+
+/// What the chat asks at the end of a task, to carry it into the next one.
+pub service DeskCtrl {
+    /// The app the tentacles are in now. Empty: none.
+    fn app() -> str;
+    /// How the system knows that app.
+    fn app_id() -> str;
+}
+
+/// Asks one app to show its controls to tools that help a person use it. Apps built on a web
+/// engine keep their controls to themselves until an assistive tool asks; this is the way such
+/// tools ask. It gives the desktop tool names to click and lets it see which field holds the
+/// cursor, which it insists on before it types. An app that does not know the request ignores it.
+priv const WAKE_JS: str = r#"ObjC.import("AppKit"); ObjC.import("ApplicationServices"); ObjC.bindFunction("AXUIElementCreateApplication", ["void *", ["int"]]); ObjC.bindFunction("AXUIElementSetAttributeValue", ["int", ["void *", "void *", "void *"]]); ObjC.bindFunction("CFStringCreateWithCString", ["void *", ["void *", "char *", "unsigned int"]]); function run(argv) { var apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]); if (apps.count == 0) { return "none"; } var app = $.AXUIElementCreateApplication(apps.objectAtIndex(0).processIdentifier); var key = $.CFStringCreateWithCString(null, "AXManualAccessibility", 0x08000100); return "" + $.AXUIElementSetAttributeValue(app, key, $.kCFBooleanTrue); }"#
+
+/// Ask the tentacles' app to show its controls (`[desk] wake`). True when the app took the request.
+priv fn desk_wake(cfg: Config, aim: DeskAim) -> bool needs { std.sys.Process } {
+    let own: str = cfg.desk_wake.trim().clone()
+    if own == "off" || aim.name.is_empty() { return false }
+    if !own.is_empty() { return shell("{ ${octo.reflex.open_fill(own, aim.name)}; } > /dev/null 2>&1", "", 10).code == 0 }
+    if !cfg.desk_open.trim().is_empty() || !octo.reflex.app_id_ok(aim.id) { return false }
+    shell("osascript -l JavaScript -e '$WAKE_JS' '${aim.id}' 2>/dev/null", "", 10).out.trim() == "0"
 }
 
 priv fn aim_get(st: std.sync.Mutex<DeskAim>) -> DeskAim {
@@ -215,6 +241,7 @@ priv fn desk_open(cfg: Config, name: str, prev: str) -> str needs { std.sys.Proc
         // The person's own way: trusted to bring the app to the front, and asked again before each step.
         let ran = shell("{ ${octo.reflex.open_fill(cfg.desk_open, name)}; } 2>&1", "", 20)
         if ran.code != 0 { fail octo.body.Refused { why: "\"$name\" could not be opened: ${octo.reflex.one_line(ran.out, 200)}" } }
+        let _ = desk_wake(cfg, DeskAim { name: name.clone() })
         return name.clone()
     }
     if shell("command -v osascript > /dev/null 2>&1 && command -v lsappinfo > /dev/null 2>&1", "", 10).code != 0 {
@@ -224,8 +251,10 @@ priv fn desk_open(cfg: Config, name: str, prev: str) -> str needs { std.sys.Proc
     if !octo.reflex.app_id_ok(id) { fail octo.body.Refused { why: "there is no app called \"$name\" on this machine" } }
     if id == prev { fail octo.body.Refused { why: "\"$name\" is the app octo is running in: the tentacles do not work in their own terminal" } }
     if !desk_bring(id) { fail octo.body.Refused { why: "\"$name\" did not come to the front" } }
-    // A window that has only just opened is still being drawn.
-    let _ = shell("sleep 0.5", "", 5)
+    // A window that has only just opened is still being drawn; an app asked to show its
+    // controls needs a moment to list them.
+    let woke = desk_wake(cfg, DeskAim { name: name.clone(), id: id.clone() })
+    let _ = shell(if woke { "sleep 1" } else { "sleep 0.5" }, "", 5)
     id
 }
 
@@ -386,8 +415,15 @@ priv fn desk_send(mut child: std.sys.IoChild, mut pending: str, id: u64, rid: u6
     let got = wire_call(mut child, mut pending, id, "desktop_act", "{\"request_id\":\"$rid\"$extra,\"action\":$action}", 30000)
     if got.is_empty() { return (octo.reflex.Outcome.Refused("the desktop tool did not answer"), "") }
     let err: str = octo.reflex.tool_error(got)
-    if !err.is_empty() { return (octo.reflex.Outcome.Refused(octo.reflex.one_line(err, 300)), err) }
-    let out = octo.reflex.step_outcome(octo.reflex.tool_text(got) ?? "")
+    if !err.is_empty() {
+        // A refusal can come as an error that holds the tool's answer: it is read like any other.
+        let read = octo.reflex.step_outcome(err)
+        if read is .Refused(_) { return (read, err) }
+        return (octo.reflex.Outcome.Refused(octo.reflex.one_line(err, 300)), err)
+    }
+    let said: str = octo.reflex.tool_text(got) ?? ""
+    let out = octo.reflex.step_outcome(said)
+    if out is .Refused(_) { return (out, said) }
     if !(out is .Waiting) || !wait { return (out, "") }
     octo.body.Person.tell("DeskDive is waiting for your Confirm on its overlay.")
     let tries: u64 = 0
@@ -548,6 +584,14 @@ priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bo
     if aimed && sent.1.contains("preflight_unavailable") {
         let _ = wire_call(mut child, mut pending, 34, "desktop_observe", "{\"include_image\":true,\"max_size\":[1280,1280]}", 30000)
         sent = desk_send(mut child, mut pending, 40, rid + 3, extra, action, wait)
+    }
+    // The tool could not confirm which field holds the cursor. An app that had not yet shown
+    // its controls is asked again, given a moment to list them, and the step is offered once
+    // more after a fresh capture. Refused twice, it stays refused: octo types nothing itself.
+    if octo.reflex.refusal_blind(sent.1) && desk_wake(cfg, aim) {
+        let _ = shell("sleep 1.2", "", 5)
+        let _ = wire_call(mut child, mut pending, 44, "desktop_observe", "{\"include_image\":true,\"max_size\":[64,64]}", 20000)
+        sent = desk_send(mut child, mut pending, 50, rid + 4, extra, action, wait)
     }
     wire_shut(move child)
     match sent.0 {
@@ -835,11 +879,25 @@ priv fn desk_op(status: str, op: str) -> bool fails { std.json.Bad } {
     std.json.Cursor.new(status).field("host_capabilities")?.field("operations")?.field(op)?.as_bool()?
 }
 
+/// A new task with an app kept from the one before: the cursor and the refusals start afresh, and
+/// the app is asked once more to show its controls (it may have been started again since).
+priv fn desk_kept(cfg: Config, st: std.sync.Mutex<DeskAim>) -> bool needs { std.sys.Process } {
+    let aim = aim_get(st)
+    if !cfg.desk_on || aim.name.is_empty() { return false }
+    desk_wake(cfg, aim)
+}
+
 /// The tentacles' gate.
 /// `task` is the person's own request: an address that holds only their words is routine.
-pub layer Desk.Live(cfg: Config, task: str): octo.body.Desk needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
-    let st: std.sync.Mutex<DeskAim> = aim_new()
+/// The tentacles start where the last task of the chat left them (`cfg.desk_app`): the app
+/// opened in one task is still theirs in the next.
+pub layer Desk.Live(cfg: Config, task: str): octo.body.Desk, DeskCtrl needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
+    let st: std.sync.Mutex<DeskAim> = aim_of(cfg)
     let kept: std.sync.Mutex<DeskSeen> = seen_new()
+    let woke: bool = desk_kept(cfg, st)
+
+    fn app() -> str { aim_get(st).name.clone() }
+    fn app_id() -> str { aim_get(st).id.clone() }
 
     fn ready() -> str { desk_ready(cfg) }
     fn look() -> str fails { octo.body.Refused } { desk_look(cfg, st, kept)? }

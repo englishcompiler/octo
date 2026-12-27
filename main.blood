@@ -67,8 +67,9 @@ const CHAT_HELP: str = """
   computer use and voice
   /desk                 switch the tentacles on or off (starts a fresh conversation; opens the ear if it is ready)
   /desk install         download the desktop tool        /desk look APP   what the tentacles see
-  /listen               open the ear and keep it open: say a task and it is sent. Say "stop" to stop work,
-                        "stop listening" (or /listen off) to close it. /listen once: one task, into the input line
+  /listen               open the ear and keep it open: the words show as you speak and are sent on your yes
+                        ("send it", or Enter). Say "stop" to stop work, "stop listening" (or /listen off) to
+                        close it. /listen once: one task, into the input line
   /ear                  whether octo can hear            /ear install     build the transcriber
 
   the work
@@ -469,6 +470,9 @@ pub struct Result {
     lowest_free: u64 = 0
     /// The person said "do not ask again" about edits during this task.
     trusted: bool = false
+    /// The app the tentacles were in when the task ended, and how the system knows it.
+    desk_app: str = ""
+    desk_app_id: str = ""
 }
 
 /// One task, start to end: build the body around the project, let the spine run, write down what happened.
@@ -525,7 +529,11 @@ priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind
                 let use_rows: Vec<str> = []
                 let use_json: Vec<str> = []
                 for p in octo.spine.Tally.parts() {
-                    use_rows.push("${p.who} ${p.calls} call${if p.calls == 1 { "" } else { "s" }} ${p.ms / 1000} s")
+                    // Per part of the body: how often its model was asked, how long that took, what went
+                    // in and came out, and how fast it answered.
+                    let rate = if p.ms == 0 || p.tokens_out == 0 { "" } else { " · ${p.tokens_out * 10_000 / p.ms / 10}.${p.tokens_out * 10_000 / p.ms % 10} tokens/s" }
+                    let used = if p.tokens_in + p.tokens_out == 0 { "" } else { " · ${octo.term.tokens_short(p.tokens_in)} in, ${octo.term.tokens_short(p.tokens_out)} out$rate" }
+                    use_rows.push("${p.who} ${p.calls} call${if p.calls == 1 { "" } else { "s" }} ${p.ms / 1000} s$used")
                     use_json.push("${octo.reflex.q(p.who)}:{\"calls\":${p.calls},\"seconds\":${p.ms / 1000},\"tokens_in\":${p.tokens_in},\"tokens_out\":${p.tokens_out}}")
                 }
                 let falls: Vec<str> = []
@@ -546,7 +554,7 @@ priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind
                 say("  work     ${out.turns} turn${if out.turns == 1 { "" } else { "s" }}, ${counts.0} edit${if counts.0 == 1 { "" } else { "s" }} kept, ${counts.1} undone, $seconds s, lowest free memory $lowest%")
                 if use_rows.len() > 0 { say("  models   ${std.text.join(use_rows, " | ")}") }
                 say("  trace    .octo/runs/$name/trace.jsonl")
-                Result { out, verdict, seconds, kept: counts.0, undone: counts.1, lowest_free: lowest, trusted: octo.spine.GateCtrl.trusted() }
+                Result { out, verdict, seconds, kept: counts.0, undone: counts.1, lowest_free: lowest, trusted: octo.spine.GateCtrl.trusted(), desk_app: octo.spine.DeskCtrl.app(), desk_app_id: octo.spine.DeskCtrl.app_id() }
             }
         }
     }
@@ -637,7 +645,7 @@ priv fn facts(cfg: octo.spine.Config) -> Vec<octo.term.Fact> needs { std.sys.Pro
         out.push(octo.term.Fact { label: "desktop", value: "off", note: "computer use · /desk switches it on" })
     }
     if octo.spine.ear_missing(cfg).len() == 0 {
-        out.push(octo.term.Fact { label: "voice", value: if cfg.ear_on { "listening" } else { "ready" }, note: if cfg.ear_on { "say a task · \"stop\" stops work · /listen off" } else { "/listen to say a task" } })
+        out.push(octo.term.Fact { label: "voice", value: if cfg.ear_on { "listening" } else { "ready" }, note: "${octo.spine.ear_label(cfg)} · ${if cfg.ear_on { "say a task · /listen off" } else { "/listen to say a task" }}" })
     } else {
         out.push(octo.term.Fact { label: "voice", value: "not set up", note: "/ear install" })
     }
@@ -844,8 +852,11 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                 } else {
                     cfg.desk_on = want
                     minds = []
+                    cfg.desk_app = ""
+                    cfg.desk_app_id = ""
                     say(if cfg.desk_on { "tentacles on: the brain may look at one app you allow, and click and type in it. ${desk_note(cfg)} A fresh conversation starts." } else { "tentacles off. A fresh conversation starts." })
                     if cfg.desk_on && octo.spine.desk_path(cfg).is_empty() { say("the desktop tool is not installed yet: /desk install") }
+                    if cfg.desk_on && !octo.spine.desk_vision(cfg).is_empty() { say("The tentacles have no sight in this body: they can click only what an app names. A button that is only a picture stays out of reach until a model that reads pictures sits in the tentacle_see slot (see \"Sight\" in the README).") }
                     // Computer use is driven by voice when there is an ear: it opens with the tentacles.
                     if cfg.desk_on && screen && cfg.ear_with_desk && heard.dir.is_empty() && octo.spine.ear_open_missing(cfg).len() == 0 { queued = "/listen" }
                 }
@@ -869,8 +880,10 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                     .Ok(e) => {
                         heard = e
                         cfg.ear_on = true
-                        let _ = octo.spine.Stage.ear(octo.spine.ear_file(heard), cfg.ear_wake)
-                        say("The ear is open and stays open: say what you want done${if cfg.ear_wake.is_empty() { "" } else { ", starting with \"${cfg.ear_wake}\"" }}, and it is sent when you pause.\nSay \"stop\" to stop the work under way, \"stop listening\" (or /listen off) to close the ear. Questions are answered at the keyboard, never by voice.")
+                        let at: str = octo.spine.shell("date +%H:%M", "", 5).out.trim().clone()
+                        let engine = octo.spine.ear_label(cfg)
+                        let _ = octo.spine.Stage.ear(heard.dir, cfg.ear_wake, engine, at, cfg.ear_confirm)
+                        say("ear open $at · $engine. It stays open: say what you want done${if cfg.ear_wake.is_empty() { "" } else { ", starting with \"${cfg.ear_wake}\"" }}. The words show as you speak${if cfg.ear_confirm { ", and nothing is sent until you say \"send it\" or press Enter" } else { ", and are sent when you pause" }}.\nSay \"stop\" to stop the work under way, \"stop listening\" to close the ear. The microphone is off while a question is open: questions are answered at the keyboard.")
                     },
                     .Err(e) => say("the ear: ${e.why}"),
                 }
@@ -882,9 +895,10 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                 octo.spine.ear_close(heard)
                 heard = octo.spine.EarOpen {}
                 cfg.ear_on = false
-                let _ = octo.spine.Stage.ear("", "")
+                let _ = octo.spine.Stage.ear("", "", "", "", true)
+                let at: str = octo.spine.shell("date +%H:%M", "", 5).out.trim().clone()
                 let why: str = if text.starts_with("/listen closed") { text[14..].trim().clone() } else { "" }
-                say(if text == "/listen off" { "the ear is closed." } else { "the ear closed by itself: the recorder failed${if why.is_empty() { "" } else { " ($why)" }}. If the system asked to let your terminal use the microphone, allow it, then /listen again." })
+                say(if text == "/listen off" { "ear closed $at: the microphone is off." } else { "the ear closed by itself: the recorder failed${if why.is_empty() { "" } else { " ($why)" }}. If the system asked to let your terminal use the microphone, allow it, then /listen again." })
             }
         } else if text == "/listen once" {
             match try octo.spine.ear_hear(cfg) {
@@ -925,6 +939,9 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                 .Err(_) => octo.brain.Mind.new(system_for(cfg, root), text),
             }
             let r = watched(root, cfg, quiet, text, mut mind)
+            // The app the tentacles were in stays theirs for the next task of this chat.
+            cfg.desk_app = r.desk_app.clone()
+            cfg.desk_app_id = r.desk_app_id.clone()
             if r.trusted && !cfg.trust_edits {
                 cfg.trust_edits = true
                 say("Edits will not be asked about again in this session. Commands still are.")
@@ -935,7 +952,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
     }
     // The microphone is let go with the chat.
     octo.spine.ear_close(heard)
-    let _ = octo.spine.Stage.ear("", "")
+    let _ = octo.spine.Stage.ear("", "", "", "", true)
     0
 }
 

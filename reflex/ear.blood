@@ -99,24 +99,38 @@ pub fn ear_words(out: str) -> str {
 /// The shell loop that keeps the ear open. It records one utterance at a time, turns it into
 /// text, adds the text as a line to "heard" in its folder and deletes the recording. It leaves
 /// when octo does, or when octo removes the folder or puts a file called "stop" in it.
+///
+/// What it is doing is always in the file "state": listening (the microphone is on, nobody is
+/// speaking), hearing (someone is), transcribing, or paused. While a file called "pause" is in
+/// the folder the microphone is off: octo puts it there while a question waits for an answer at
+/// the keyboard. The words understood so far in the sentence being spoken are in "live".
 /// A recorder that fails three times in a row is reported as a line that starts with "!closed".
 const EAR_LOOP: str = r#"dir=@DIR@
 wav="$dir/heard.wav"; ev="$dir/events"; err="$dir/err"; fails=0
 gone() { [ ! -d "$dir" ] || [ -e "$dir/stop" ] || ! kill -0 "$OCTO_PID" 2>/dev/null; }
+state() { printf '%s\n' "$1" > "$dir/state.tmp" 2>/dev/null && mv "$dir/state.tmp" "$dir/state" 2>/dev/null; }
 trap 'rm -rf "$dir"' EXIT
 trap 'exit 0' INT TERM HUP
 while ! gone; do
-  rm -f "$wav" "$ev"; spoke=0
+  if [ -e "$dir/pause" ]; then
+    state paused; : > "$dir/live"
+    while [ -e "$dir/pause" ] && ! gone; do sleep 0.2; done
+    continue
+  fi
+  rm -f "$wav" "$ev"; spoke=0; : > "$dir/live"; state listening
 @RECORD@
   gone && break
+  # What was said while a question stood open is not kept.
+  if [ -e "$dir/pause" ]; then rm -f "$wav"; continue; fi
   if [ "$spoke" = 1 ] && [ -s "$wav" ] && [ "$(wc -c < "$wav" | tr -d ' ')" -ge 16000 ]; then
-    fails=0
+    fails=0; state transcribing
     words="$( { @TRANSCRIBE@ ; } 2>> "$err" < /dev/null | tr '\n\t' '  ')"
     rm -f "$wav"
     [ -n "$(printf '%s' "$words" | tr -d ' ')" ] && printf '%s\n' "$words" >> "$dir/heard"
   elif [ "$spoke" = 2 ]; then
     fails=$((fails + 1))
     if [ "$fails" -ge 3 ]; then
+      state closed
       printf '!closed %s\n' "$(tail -c 300 "$err" 2>/dev/null | tr '\n' ' ')" >> "$dir/heard"
       while ! gone; do sleep 1; done
       break
@@ -126,16 +140,24 @@ while ! gone; do
 done
 "#
 
-/// One utterance from a microphone: ffmpeg records and reports where the silences are; the
-/// recording is ended a moment after the person stops speaking. A stretch of nothing but silence
-/// is thrown away after twenty seconds, so no recording grows long; a minute of sound with no
-/// pause in it is taken as it is.
-const EAR_UTTERANCE: str = r#"  ffmpeg -hide_banner -nostdin -nostats -loglevel info @SOURCE@ -af silencedetect=noise=-@QUIET@dB:d=@PAUSE@ -ar 16000 -ac 1 -c:a pcm_s16le -y "$wav" 2> "$ev" < /dev/null &
-  rec=$!; i=0
+/// One utterance from a microphone: ffmpeg records plain samples and reports where the silences
+/// are; the recording is ended a moment after the person stops speaking. The samples are
+/// written out as they come (`-flush_packets 1`): without that ffmpeg keeps them to itself
+/// until it ends, and there would be nothing to read while the person speaks. While they speak, the
+/// samples so far are turned into words about twice a second and written to "live". A stretch
+/// of nothing but silence is thrown away after twenty seconds, so no recording grows long; a
+/// minute of sound with no pause in it is taken as it is.
+const EAR_UTTERANCE: str = r#"  raw="$dir/heard.raw"; rm -f "$raw"
+  ffmpeg -hide_banner -nostdin -nostats -loglevel info @SOURCE@ -af silencedetect=noise=-@QUIET@dB:d=@PAUSE@ -ar 16000 -ac 1 -f s16le -flush_packets 1 -y "$raw" 2> "$ev" < /dev/null &
+  rec=$!; i=0; said=0
   while kill -0 "$rec" 2>/dev/null; do
     sleep 0.2; i=$((i + 1))
-    if gone; then break; fi
+    if gone || [ -e "$dir/pause" ]; then break; fi
     if awk -v lim="$i" '/silence_end:/ { ended = 1 } /silence_start:/ { for (n = 1; n < NF; n++) if ($n == "silence_start:") { t = $(n + 1) + 0; if (ended || (t >= 0.3 && t <= lim * 0.2 + 1)) hit = 1 } } END { exit hit ? 0 : 1 }' "$ev" 2>/dev/null; then spoke=1; break; fi
+    if [ "$said" = 0 ]; then
+      if grep -q 'silence_end:' "$ev" 2>/dev/null || { [ "$i" -ge @LEAD@ ] && ! grep -q 'silence_start:' "$ev" 2>/dev/null; }; then said=1; state hearing; fi
+    fi
+@LIVE@
     if [ "$i" -ge 100 ] && grep -q 'silence_start:' "$ev" 2>/dev/null && ! grep -q 'silence_end:' "$ev" 2>/dev/null; then break; fi
     if [ "$i" -ge 300 ]; then spoke=1; break; fi
   done
@@ -147,7 +169,16 @@ const EAR_UTTERANCE: str = r#"  ffmpeg -hide_banner -nostdin -nostats -loglevel 
       if grep -q 'silence_end:' "$ev" 2>/dev/null; then spoke=1
       elif [ "$rc" -ne 0 ]; then spoke=2; tail -c 300 "$ev" > "$err" 2>/dev/null; fi
     fi
-  fi"#
+  fi
+  rm -f "$dir/part.wav"
+  if [ "$spoke" = 1 ] && [ -s "$raw" ]; then ffmpeg -hide_banner -loglevel error -nostdin -f s16le -ar 16000 -ac 1 -i "$raw" -c:a pcm_s16le -y "$wav" 2>> "$err" < /dev/null; fi
+  rm -f "$raw""#
+
+/// The words so far, while the person is still speaking: every third look (0.6 s) the samples
+/// recorded up to now are wrapped as a recording and given to the transcriber.
+const EAR_LIVE: str = r#"    if [ "$said" = 1 ] && [ $((i % 3)) = 0 ] && [ -s "$raw" ]; then
+      ffmpeg -hide_banner -loglevel error -nostdin -f s16le -ar 16000 -ac 1 -i "$raw" -c:a pcm_s16le -y "$dir/part.wav" 2>/dev/null < /dev/null && { @PARTIAL@ ; } 2>/dev/null < /dev/null | tr '\n\t' '  ' > "$dir/live.tmp" && mv "$dir/live.tmp" "$dir/live"
+    fi"#
 
 /// The person's own way of recording one utterance (`[ear] listen`): a line that writes the
 /// recording and leaves by itself when the person has stopped speaking.
@@ -161,9 +192,14 @@ priv fn swap(text: str, mark: str, with: str) -> str {
 
 /// The recording part of the loop for a microphone. `quiet` is how many decibels under full
 /// volume still counts as silence; `pause` is how many milliseconds of silence end an utterance.
-pub fn ear_utterance(source: str, quiet: u64, pause: u64) -> str {
+/// `partial` is the transcriber's line for the words so far (its recording is "$dir/part.wav");
+/// empty for no live words.
+pub fn ear_utterance(source: str, quiet: u64, pause: u64, partial: str) -> str {
     let secs = "${pause / 1000}.${(pause % 1000) / 100}"
-    swap(swap(swap(EAR_UTTERANCE, "@SOURCE@", source), "@QUIET@", "$quiet"), "@PAUSE@", secs)
+    // With no silence reported by then, the person was already speaking when the recording began.
+    let lead = pause / 200 + 5
+    let live = if partial.trim().is_empty() { "" } else { swap(EAR_LIVE, "@PARTIAL@", partial) }
+    swap(swap(swap(swap(swap(EAR_UTTERANCE, "@LIVE@", live), "@SOURCE@", source), "@QUIET@", "$quiet"), "@PAUSE@", secs), "@LEAD@", "$lead")
 }
 
 /// The recording part of the loop for the person's own line, with the recording's path filled in.
@@ -189,6 +225,57 @@ pub enum Heard {
     Closed(str),
     /// An instruction, in the words that were heard.
     Task(str),
+}
+
+priv const YES_SAID: [str; 22] = ["yes", "yeah", "yep", "yup", "send", "send it", "send that", "go", "go ahead", "do it", "do that", "confirm", "confirmed", "ok", "okay", "correct", "right", "that s right", "yes send it", "yes please", "yes go ahead", "ok send it"]
+priv const NO_SAID: [str; 16] = ["no", "nope", "cancel", "cancel it", "cancel that", "scrap that", "scrap it", "drop it", "drop that", "never mind", "nevermind", "wrong", "not that", "discard", "discard it", "delete that"]
+
+/// What was said about a prompt that waits to be sent.
+pub enum Reply {
+    /// Send it.
+    Yes,
+    /// Drop it.
+    No,
+    /// Something else: a new prompt, or nothing.
+    Other,
+}
+
+/// Read one heard line as an answer to "send this?". This is the person confirming their own
+/// words, the same as pressing Enter on a line they typed. It is not how the gate's questions
+/// are answered: those are answered at the keyboard only.
+pub fn heard_reply(line: str, wake: str) -> Reply {
+    let words = word_list(ear_words(line.trim()))
+    let skip: u64 = 0
+    if !wake.trim().is_empty() {
+        let call = word_list(wake)
+        if words.len() < call.len() { return Reply.Other }
+        for i in 0..call.len() {
+            if words[i] != call[i] { return Reply.Other }
+        }
+        skip = call.len()
+    }
+    let rest: Vec<str> = []
+    for i in skip..words.len() { rest.push(words[i].clone()) }
+    let plain = std.text.join(rest, " ")
+    for w in YES_SAID {
+        if plain == w { return Reply.Yes }
+    }
+    for w in NO_SAID {
+        if plain == w { return Reply.No }
+    }
+    Reply.Other
+}
+
+/// What the ear is doing, in the words shown to the person. `state` is the one word its loop
+/// keeps in its "state" file.
+pub fn ear_state_words(state: str) -> str {
+    let s = state.trim()
+    if s == "hearing" { return "hearing you" }
+    if s == "transcribing" { return "turning it into words" }
+    if s == "paused" { return "not listening: a question is open" }
+    if s == "closed" { return "closed: the recorder failed" }
+    if s == "listening" { return "listening" }
+    "opening"
 }
 
 priv const STOP_SAID: [str; 12] = ["stop", "cancel", "halt", "abort", "stop it", "stop that", "stop now", "cancel it", "cancel that", "never mind", "nevermind", "stop working"]

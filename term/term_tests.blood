@@ -170,7 +170,7 @@ test "ledger notes become readable steps" {
     assert call.rows == ["● hand_write  shop/pricing.py · Use >= for the threshold"] && call.busy == "hand_write is working"
     let read = step(look, "brain", "turn 2 -> leg_read {\"path\":\"a.py\",\"lines\":\"1-40\"} ; leg_find {\"what\":\"discount\"}")
     assert read.rows == ["● leg_read  a.py:1-40", "● leg_find  discount"] && read.busy == "leg_read, leg_find is working"
-    assert step(look, "hand_write", "12.8s  in=152 out=393  (coder)").rows == ["  ⎿ coder · 12.8 s"]
+    assert step(look, "hand_write", "12.8s  in=152 out=393  (coder)").rows == ["  ⎿ coder · 12.8 s · 393 tokens at 30.7/s"]
     assert step(look, "leg_read", "REFLEX exact lines 1-40 of a.py").rows == ["  ⎿ by reflex: exact lines 1-40 of a.py"]
     assert step(look, "gate", "changed shop/pricing.py: 28 of 28 tests pass").rows == ["  ⎿ changed shop/pricing.py: 28 of 28 tests pass"]
     // The spine's housekeeping only changes the busy row; the tests' first state is kept.
@@ -237,4 +237,84 @@ test "a long slash menu shows a window that follows the chosen row" {
     e.pick = 10
     let low = input_frame(e, plain(), "s", "h", many)
     assert low.rows.len() == 12 && low.rows[3].starts_with("  /c3") && low.rows[10].starts_with("❯ /c10") && low.rows[11].contains("11 of 12")
+}
+
+priv fn all(rows: Vec<str>) -> str {
+    std.text.join(rows, "\n")
+}
+
+test "the ear's screen: no input line, the large web, what the ear is doing, the words, and what to do next" {
+    let look = Look { color: false, width: 100 }
+    let v = Voice { state: "listening", engine: "TinyASR · en-ru-uk (en)", since: "20:13" }
+    let rows = voice_frame(look, 40, v, "auto · brain b", 20)
+    let text = all(rows)
+    // Fifteen rows of web, the name beside it, and no box for typing.
+    assert text.contains(BIG_WEB[7]) && text.contains(WORDMARK[1]) && !text.contains("ask for anything")
+    assert text.contains("○ listening") && text.contains("ear  TinyASR · en-ru-uk (en)") && text.contains("open since 20:13")
+    assert text.contains("you are asked before it is sent") && text.contains("type to write instead") && text.contains("auto · brain b")
+    // Every row fits the screen, so the block can be redrawn in place.
+    for r in rows { assert cells(r) <= 100 }
+    // Words being understood show under the web.
+    let hearing = all(voice_frame(look, 40, Voice { state: "hearing", live: "open the notes app and add" }, "", 3))
+    assert hearing.contains("hearing you") && hearing.contains("❯ open the notes app an") && !hearing.contains("open the notes app and add")
+    // A heard instruction waits for a yes, steady, with both ways to answer.
+    let asked = all(voice_frame(look, 40, Voice { state: "listening", pending: "open the notes app and add a new note" }, "", 7))
+    assert asked.contains("❯ open the notes app and add a new note") && asked.contains("waiting for your yes")
+    assert asked.contains("Enter or say \"send it\"") && asked.contains("Esc or say \"scrap that\"") && asked.contains(BIG_WEB[1])
+    // A wake word is part of every answer; a question switches the microphone off.
+    assert all(voice_frame(look, 40, Voice { state: "listening", pending: "x y", wake: "octo" }, "", 7)).contains("say \"octo, send it\"")
+    assert all(voice_frame(look, 40, Voice { state: "paused" }, "", 7)).contains("the microphone is off until the question is answered")
+    // A short terminal gets the small web; a tiny one gets words only.
+    let small = all(voice_frame(look, 22, v, "", 20))
+    assert small.contains(WEB[4]) && !small.contains(BIG_WEB[7])
+    let tiny = voice_frame(Look { color: false, width: 50 }, 10, v, "", 20)
+    assert tiny.len() <= 6 && all(tiny).contains("octo") && all(tiny).contains("listening")
+}
+
+test "the web is worked out of cipher: cells change, the drawing does not move" {
+    let look = Look { color: false, width: 100 }
+    let row: str = BIG_WEB[7].clone()
+    // Still: the drawing as it is.
+    assert decipher(look, row, 7, 3, HEAT_STILL, 100) == row
+    // While someone speaks, part of it is cipher, and every cell keeps its place.
+    let busy = decipher(look, row, 7, 3, HEAT_HEARING, 100)
+    assert busy != row && cells(busy) == cells(row)
+    // Spaces stay spaces: the web's shape is never filled in.
+    let top = decipher(look, BIG_WEB[0], 0, 3, HEAT_HEARING, 100)
+    assert top.starts_with("       ") && cells(top) == 29
+    // Opening: all cipher at first, the web itself a second and a half later.
+    assert !decipher(look, row, 7, 0, HEAT_OPENING, 0).contains("╳") && decipher(look, row, 7, 0, HEAT_OPENING, 15) == row
+    // Listening: it flickers for a moment every five seconds and is whole in between.
+    assert decipher(look, row, 7, 20, HEAT_LISTENING, 100) == row && decipher(look, row, 7, 50, HEAT_LISTENING, 100) != row
+    assert fit_tail("one two three four", 10) == "…hree four" && fit_tail("short", 10) == "short"
+}
+
+test "the meter: which model is working, how full the brain's context is, how fast the last answer came" {
+    let m = meter_note(Meter {}, "brain", "asks inkling-2-mini ctx=66000")
+    assert m.role == "brain" && m.model == "inkling-2-mini" && m.window == 66000
+    assert meter_text(m) == "brain · inkling-2-mini · 66k context"
+    let a = meter_note(m, "brain", "12.5s in=2900 out=250 (inkling-2-mini)")
+    assert a.brain_used == 3150 && a.last_out == 250 && a.speed10 == 200
+    assert meter_text(a) == "brain · inkling-2-mini · context 3.1k of 66k (4%) · last answer 250 tokens at 20.0 tokens/s"
+    // A hand is asked: its own window, and the brain's context stays in view.
+    let h = meter_note(a, "hand_write", "asks neutrino-2 ctx=8000")
+    assert meter_text(h).starts_with("hand_write · neutrino-2 · 8k window · brain context 3.1k of 66k (4%)")
+    let done = meter_note(h, "hand_write", "4.0s in=700 out=120 (neutrino-2)")
+    assert done.brain_used == 3150 && done.last_out == 120 && done.speed10 == 300
+    // Other notes leave it alone; nothing is shown before a model is asked.
+    assert meter_text(meter_note(Meter {}, "gate", "kept: one edit")) == ""
+    assert tokens_short(812) == "812" && tokens_short(3150) == "3.1k" && tokens_short(66000) == "66k" && tokens_short(128000) == "128k"
+    // The busy row names the model; the note itself is not a step.
+    let shown = step(Look { color: false, width: 80 }, "brain", "asks inkling-2-mini ctx=66000")
+    assert shown.rows.len() == 0 && shown.busy == "the brain is thinking · inkling-2-mini"
+    assert step(Look { color: false, width: 80 }, "leg_read", "asks apfel ctx=4096").busy == "leg_read is working · apfel"
+    // A limb's model call is one row: the model, how long, how many tokens and how fast.
+    let cost = step(Look { color: false, width: 80 }, "hand_write", "4.0s in=700 out=120 (neutrino-2)")
+    assert cost.rows.len() == 1 && cost.rows[0].contains("⎿ neutrino-2 · 4.0 s · 120 tokens at 30.0/s")
+    assert cost_note("12.8s  in=152 out=393  (neutrino)") && !cost_note("turn 3 -> answer {} (x)") && !cost_note("")
+    // While the body works the ear has a row of its own.
+    let look = Look { color: false, width: 80 }
+    assert ear_row(look, "listening", "", "").contains("ear · listening · say \"stop\" to interrupt")
+    assert ear_row(look, "hearing", "then open the", "").contains("ear · hearing: then open the") && ear_row(look, "paused", "", "").contains("off while a question is open")
+    assert ear_row(look, "listening", "", "search for flights").contains("kept for when this is done: search for flights")
 }

@@ -747,6 +747,8 @@ priv fn voice_ask(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str, r
         max_response_bytes: .Some(16_000_000),
     }
     let url = "${m.url}/chat/completions"
+    // Which model is asked now, and how much it can hold: the screen shows it while it works.
+    octo.body.Ledger.note(role.name(), "asks ${m.name} ctx=${m.context}")
     let payload = "{\"model\":${q(m.id)},${request[1..]}"
     // With a person at the keyboard the call runs in a scope of its own, and a second task cancels
     // that scope when the person asks to stop: the wait for the model ends at once.

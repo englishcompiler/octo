@@ -27,9 +27,9 @@ pretend notes app in [`scripts/fake_desk.py`](scripts/fake_desk.py).
 > screen, the coding work shown above, `octo bench`. Proven only in part, and each section says
 > exactly how far: the tentacles (computer use was carried out on a real screen in two apps, with
 > a person approving every step; what 0.4.0 adds to them, the web address step, typing into a
-> named field, the two tiers of asking in auto mode, has so far run only against a stand-in
-> desktop), the ear (voice input, and the ear that stays open, were tested with synthetic sound,
-> not yet with a real microphone), and a first-time model download inside setup (tested with a
+> named field, the two tiers of asking in auto mode, asking an app to show its controls, has so
+> far run only against a stand-in desktop), the ear (its own screen, the words while you speak
+> and the yes before sending were tested with synthetic sound, not yet with a real voice), and a first-time model download inside setup (tested with a
 > stand-in runtime, not with a real multi-gigabyte download). The ready-made program is for macOS 15 or
 > newer on Apple Silicon; elsewhere octo builds from source.
 >
@@ -44,7 +44,7 @@ pretend notes app in [`scripts/fake_desk.py`](scripts/fake_desk.py).
 | a sentence | That is a task: *"The tests are failing. Find the causes and fix them."*, *"Which port does staging use?"*, *"Read access.log, find the attacks, and write report.md"*. |
 | `/` | Every command, in a menu that narrows as you type. Everything octo can do is here; there is nothing else to learn. |
 | `/desk` | Switches computer use on: octo can open one app or web page, look at it, click and type. It asks you before every action; in auto mode, before the serious ones. |
-| `/listen` | Opens the ear and keeps it open: say a task and it is sent when you pause. Say "stop" to stop the work. |
+| `/listen` | Opens the ear and keeps it open: the words show as you speak, and the task is sent on your yes ("send it", or Enter). Say "stop" to stop the work. |
 | `Esc` · `/undo` | Stop the work in progress · put back every file the last task changed. |
 
 <p align="center">
@@ -166,8 +166,9 @@ voice. Models belong to their runtimes and stay where those keep them.
 
 Install 0.4.0 the same way. Three things read differently:
 
-- `/listen` now keeps the ear open and sends what it hears. The old behaviour, one task into
-  the input line, is `/listen once`.
+- `/listen` now keeps the ear open, on a screen of its own: the words show as you speak, and a
+  heard task is sent on your yes ("send it", or Enter). The old behaviour, one task into the
+  input line, is `/listen once`.
 - `/desk` in a chat opens the ear too when it is ready (`[ear] with_desk = false` turns that
   off), and in auto mode the tentacles no longer ask before routine steps.
 - `[desk] ask = true` and `ask = false` are still read: they mean `"always"` and `"never"`.
@@ -286,7 +287,7 @@ there, so there is nothing to memorise beyond typing `/`.
 | `/doctor` | Check the models, the config and the memory. |
 | **Computer use and voice** | |
 | `/desk` | Switch the tentacles on or off. `/desk install` gets the desktop tool; `/desk look APP` shows what the tentacles would see. |
-| `/listen` | Open the ear and keep it open: each thing you say is sent as a task when you pause. `/listen off` closes it. `/listen once` takes one task into the input line, where Enter sends it. |
+| `/listen` | Open the ear and keep it open: what you say shows as you speak and is sent as a task on your yes ("send it", or Enter). `/listen off` closes it. `/listen once` takes one task into the input line, where Enter sends it. |
 | `/ear` | Whether octo can hear. `/ear install` builds the transcriber. |
 | **The work** | |
 | `/mode MODE` | `read-only`, `ask` or `auto`. Shift+Tab steps through them. |
@@ -327,7 +328,9 @@ white. Piped output, scripts and every other command get plain lines instead (`-
 | Steps | Each limb call is one headline (`●`) with what came back under it (`⎿`). Housekeeping, such as models handing over memory, only changes the busy row. |
 | Changes | Every edit is shown as a diff, the removed line in red and the added line in white, with the gate's verdict: kept, or undone and why. |
 | Approvals | In `ask` mode an edit or a command waits on a menu: **Yes**, **Yes, and do not ask again in this session** (edits only), **No**. `y`, `a`, `n` and the number keys work too; Esc is No. |
-| Busy row | A small web that turns while something works, with what is working, for how long, and the hint that Esc stops it. |
+| Busy row | A small web that turns while something works, with which part of the body is working and on which model ("the brain is thinking · MODEL"), for how long, and the hint that Esc stops it. |
+| Meter | While work runs, the row under the busy row is a meter: the part of the body and its model, how full the brain's context is ("context 3.1k of 66k (4%)"), and the size and speed of the last answer ("last answer 250 tokens at 20.0 tokens/s"). A limb's model call leaves one line with its seconds, tokens and speed, and the result block adds them up per part ("brain 7 calls 22 s · 17.9k in, 457 out · 20.5 tokens/s"). |
+| Ear's screen | With the ear open and nothing typed, the input line gives way to a large web, what the ear is doing, and the words as they are heard. During work the ear has a row of its own. See [The ear](#the-ear-talking-to-octo). |
 | Status row | The mode, the model in each slot, and the free memory. Shift+Tab steps the mode: ask → auto → read-only. |
 | Esc | Stops the work in progress. A model call is cancelled at once; a test run already started is allowed to finish. What was changed so far stays, and `/undo` puts it back. |
 | Leaving | Ctrl+D, or Ctrl+C twice, or `/quit`. |
@@ -389,6 +392,25 @@ and the brain is told which: **done** (the tool carried it out), **sent** (typed
 presses: the tool sent them and cannot see whether anything changed, so the brain is told to
 look before relying on it), or **not done** (the tool turned the step down, with its reason).
 Nothing is called done that was not.
+
+**When typing is refused.** The desktop tool types only where it can confirm that the cursor
+is in an ordinary text field: never in a password field, and never blind. Some apps (those built
+on Electron or Chromium, which covers many note-taking, chat and code apps) show the system none
+of their controls until an assistive tool asks for them. The tentacles then see a window with
+nothing in it, a look comes back a few lines long, and every typing step is turned down. So when
+the tentacles open an app, octo asks it to show its controls, the request a screen reader makes
+(built in on macOS; `[desk] wake` names your own command for it, and `wake = "off"` never asks).
+If a typing step is still turned down for that reason, octo asks the app once more, looks again
+and offers the step a second time. After that the brain is told in plain words why nothing can be
+typed there, and not to repeat the step. A password field stays refused whatever is asked.
+*Where this stands: the refusal and its cause were read from a real session and from the tool's
+own answers. The request and the second offer are proven against a stand-in app that hides its
+controls the same way, with a scripted brain and with a real local one (seven turns, the note
+titled, nothing refused; with the request switched off, the same task ended in two refusals and
+an honest "could not"). On a real app of that kind they have not been run yet.*
+
+The app the tentacles work in stays theirs from one task to the next in a chat, until you switch
+them off or open another: a second instruction ("now type hello") needs no new `open`.
 
 A brain that writes a form gets it carried out with no model in between. A wish in plain words
 ("save the note") needs a model in the `tentacle_act` slot to turn it into a form; with no model
@@ -594,33 +616,60 @@ tool refuses its own wait action.
 You can say a task instead of typing it. The ear records the microphone and turns the recording
 into text on your own machine. It works in two ways:
 
-- **`/listen` keeps the ear open.** Say what you want done; when you pause, what was heard is
-  shown and sent as the task. Then say the next one. This is how computer use is meant to be
-  driven: switching the tentacles on in a chat opens the ear too, when it is ready.
+- **`/listen` keeps the ear open.** The input line gives way to the ear's own screen: a large
+  web, what the ear is doing, and the words as they are recognised. When you pause, the sentence
+  stands there and waits for your yes. This is how computer use is meant to be driven: switching
+  the tentacles on in a chat opens the ear too, when it is ready.
 - **`/listen once` takes one task into the input line.** You read it, change it where it
   misheard, and press Enter. Nothing is sent before that.
 
-```
-❯ /listen
-The ear is open and stays open: say what you want done, and it is sent when you pause.
-Say "stop" to stop the work under way, "stop listening" (or /listen off) to close the ear.
-Questions are answered at the keyboard, never by voice.
+<p align="center">
+  <img src="docs/media/ear.gif" width="860" alt="The ear's screen: a large red web beside the name octo. The state changes from listening to hearing you, the words of the sentence appear while it is spoken with their last letters still in cipher, and when the speaker pauses the whole sentence stands there, waiting for a yes.">
+</p>
 
-❯ search for flights to Vietnam
-  ⎿ heard by the ear
-● tentacle_act  go "https://www.google.com/search?q=flights+to+Vietnam"
-```
+*The real screen and the real TinyASR, on a sentence spoken by the system's own voice from a
+file. No microphone was open.*
 
-While the ear is open:
+**What the screen tells you.** Beside the web, one line says what the ear is doing right now:
+
+| It says | Meaning |
+|---|---|
+| `○ listening` | The microphone is on and nothing is being said. |
+| `● hearing you` | Speech has started. The words so far show on the line below and are redone about twice a second; the last letters stay in cipher because they may still change. |
+| `turning it into words` | You paused: the whole sentence is transcribed once more, in full. |
+| `❯ heard · waiting for your yes` | The sentence is yours to send, add to, change or drop. |
+| `not listening: a question is open` | octo is asking you something. The microphone is off until you have answered at the keyboard. |
+
+Under it stand the engine that turns sound into words ("TinyASR · en-ru-uk (en)", or the program
+you set) and the time the ear was opened. Opening and closing are written into the conversation
+as well ("ear open 14:02 · …", "ear closed 14:31: the microphone is off."), and the status row
+says "ear open" for as long as it is. The web moves with the ear: it settles while the ear waits,
+and breaks into cipher while you speak.
+
+**Nothing is sent before your yes.** A heard sentence is a draft:
+
+| You | What happens |
+|---|---|
+| say "send it", "yes", "go ahead", or press Enter | The sentence is sent as the task, marked "heard by the ear, sent on your yes". |
+| keep talking | What you say is added to the sentence. |
+| start typing | The input line comes back with the sentence in it, to correct by hand. |
+| say "scrap that", "cancel", or press Esc | The sentence is dropped. |
+
+<p align="center">
+  <img src="docs/media/ear-heard.png" width="860" alt="The ear's screen after the speaker paused: the web is still, the state reads heard, waiting for your yes, and the whole sentence stands under it with the ways to send, drop, add to or change it.">
+</p>
+
+`[ear] confirm = false` sends each sentence when you pause, without the yes. `[ear] live = false`
+switches the words-while-you-speak off: the sentence then appears when you pause.
+
+While octo is working, the ear has a row of its own under the busy row:
 
 | You say | What happens |
 |---|---|
-| a task, then pause | It is shown, marked "heard by the ear", and sent. While you are typing something yourself it is not sent. |
-| a task while octo is working | It is kept, and becomes the next task when the work under way is done. |
+| a task | It is kept ("kept for when this is done") and offered for your yes when the work under way is done. |
 | "stop", "cancel", "never mind" | The work under way stops, as with Esc. A task that was waiting is dropped too. |
 | "stop listening", "close the ear" | The ear closes. `/listen off` does the same. |
 | one word alone, a cough | Nothing. One word by itself is a stray sound far more often than an instruction. |
-| anything, while a question is open | Nothing. A question is answered at the keyboard; what was heard meanwhile is dropped, not kept. |
 
 A sentence ends when you pause for a second (`[ear] pause`, in milliseconds). How quiet counts
 as silence is `[ear] quiet` (35 means 35 decibels under full volume; raise it in a noisy room).
@@ -657,7 +706,8 @@ Finished speaking?
 **With the tentacles.** The ear is only another way to give a task, so it works with every limb.
 `octo --desk` in a chat is computer use by voice: the ear opens with the tentacles, you say what
 you want done on screen, and you are still asked at the keyboard before every action (in auto
-mode, before every serious one). Approvals are never taken by voice.
+mode, before every serious one). The gate's questions are never answered by voice: the
+microphone is off while one is open.
 
 **The transcriber.** By default the ear uses [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR),
 the speech recognition Telegram built for its apps: about 35 MB per language pack, running on the
@@ -695,10 +745,11 @@ recording (16 kHz, one channel). Any program that prints the words of a WAV file
   chat. No model has a tool for it, and no limb can start a program, so nothing a model says can
   switch the microphone on. The anatomy check fails if any code other than the command line
   opens it. While it is open the status row says "ear open".
-- What was heard can become a task, "stop", or "stop listening", and nothing else. It never
-  becomes a slash command and it never answers a question.
-- With the ear open, a heard task is sent as if you had typed it and pressed Enter, so the same
-  gate stands behind it: in ask mode every edit, command and action still waits for a yes at the
+- What was heard can become a task, a yes or a no to that task ("send it", "scrap that"), "stop",
+  or "stop listening", and nothing else. It never becomes a slash command and it never answers a
+  question the gate asks: while one is open the microphone is off.
+- With the ear open, a heard task waits for your yes and is then sent as if you had typed it and
+  pressed Enter, so the same gate stands behind it: in ask mode every edit, command and action still waits for a yes at the
   keyboard. `/listen once` sends nothing until you press Enter.
 - A recording is one temporary file. It is deleted as soon as it has been turned into text.
   Nothing leaves the machine. The ear's small loop stops when you close the ear, and when octo
@@ -708,19 +759,23 @@ recording (16 kHz, one channel). Any program that prints the words of a WAV file
 
 **What is tested, and what is not.** The rules are covered by unit tests. `scripts/screen_check.sh`
 drives `/listen once` in a real terminal with a stand-in recorder and transcriber, and
-[`scripts/ear_check.sh`](scripts/ear_check.sh) drives the open ear the same way: a task is heard
-and sent, a stray sound is not, a task heard during work waits its turn, "stop" stops the work,
-speech while a question is open is dropped, and nothing is left running or on disk when the ear
-closes. The same script runs the built-in recorder on a generated tone with silence around it
+[`scripts/ear_check.sh`](scripts/ear_check.sh) drives the open ear the same way: the ear's screen
+takes the place of the input line, a heard task waits for a yes and is sent on "send it" or
+Enter, "scrap that" drops it, more speech adds to it, typing brings the input line back, a task
+heard during work is kept, "stop" stops the work, the microphone is off while a question is
+open, and nothing is left running or on disk when the ear closes. The same script runs the built-in recorder on a generated tone with silence around it
 (not on a microphone) and checks that the recording ends a moment after the sound does. `octo ear install`
 was run from an empty folder both ways: with no Rust compiler (37 s, the temporary compiler
 included) and with one on the PATH (14 s). With the real `ffmpeg` and the real TinyASR, sentences
 spoken by the system's own voice came back word for word, also when the recording was stopped
 early; and one such spoken task went through the whole body: heard, shown, sent, carried out by
-the tentacles on the stand-in desktop (open, click, type, click Save), each step after its own approval. **Not tested: a real microphone and a
-real voice.** The machine's microphone had not been allowed for the terminal when this was
-written, so the default recorder line, how well the pause detection suits a real room, and how
-well TinyASR hears a person in one, are unproven. Linux is untested.
+the tentacles on the stand-in desktop (open, click, type, click Save), each step after its own approval. The words while you speak were
+watched frame by frame the same way: the real TinyASR redid a spoken sentence about twice a
+second, and it stood complete when the voice stopped. **A real voice: one session, with the
+earlier open ear.** In it two tasks spoken into a laptop microphone were heard and sent. The
+ear's screen, the words while you speak and the spoken yes are newer than that session and have
+not heard a real voice yet; how well the pause detection suits a real room is unproven. Linux is
+untested.
 
 ## Configuration
 
@@ -753,6 +808,8 @@ ask = "serious"          # in auto mode: "serious" asks before a step that sends
 # go = "xdg-open {url}"  # your own way to open a web address (built in on macOS)
 # command = "deskdive"   # the desktop tool to drive
 # open = "wmctrl -a {app}"   # your own way to bring an app to the front (built in on macOS)
+# wake = "show-controls {app}"   # your own way to ask an app to show its controls to the desktop tool
+                         # (built in on macOS); "off" never asks
 
 [ear]                    # voice input; see "The ear" above. Every line here is optional
 # pack = "en-ru-uk"      # the TinyASR language pack to load
@@ -761,6 +818,8 @@ ask = "serious"          # in auto mode: "serious" asks before a step that sends
 # pause = 1000           # with the ear kept open: this many milliseconds of silence end a sentence
 # quiet = 35             # how many decibels under full volume still count as silence
 # wake = "octo"          # only what starts with this word counts ("octo, search for flights")
+# confirm = false        # with the ear kept open: send each sentence when you pause, without waiting for your yes
+# live = false           # do not show the words while you speak
 # source = "-f avfoundation -i :1"   # another microphone, as ffmpeg options
 # with_desk = false      # do not open the ear when the tentacles are switched on
 # listen = "my-recorder {wav}"       # your own recorder for the open ear: records one sentence, then leaves
@@ -1089,9 +1148,14 @@ Prompt: *"The tests are failing. Find the causes and fix them."*
 - **Auto mode on the desktop is new and unproven on a real screen.** What it leaves unasked is
   decided by a list of words in plain code. A control whose name does not say what it does (an
   icon, a bare "Go") is not on that list. Use ask mode for anything you could not undo.
-- **The ear has not yet heard a real voice.** It is proven with synthetic sound only. An ear that
-  stays open in a room where people talk will take their sentences for tasks unless you set a
-  wake word. See
+- **Typing needs an app that shows its controls.** The desktop tool types only into a text field
+  it can confirm. octo asks an app to show its controls, but an app that still shows none, or a
+  field the tool cannot tell from a protected one, cannot be typed into, and octo does not work
+  around that. The request itself is proven on a stand-in only.
+- **The ear is proven mostly with synthetic sound.** One session used a real microphone, before
+  the ear's screen existed. An ear that stays open in a room where people talk will show their
+  sentences as drafts (nothing is sent without your yes), and with `confirm = false` it would take
+  them for tasks unless you set a wake word. See
   [The ear](#the-ear-talking-to-octo). Its default transcriber is pinned to the engine Telegram
   shipped in its Android app, which is older than Telegram's newest packs.
 - **Tested on one kind of machine.** Everything above ran on macOS on Apple Silicon. The Ollama and

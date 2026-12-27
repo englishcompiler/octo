@@ -30,6 +30,7 @@ Use it by pointing octo at it in a scratch project's octo.toml:
 
     octo --desk "In the notes app, type milk into the shopping list and save it."
     FAKE_DESK_SCENE=browser octo --desk "search for flights to vietnam"
+    FAKE_DESK_SCENE=vault   an app that shows no controls until asked: [desk] wake = ".../fake_desk.py wake {app}"
     cat "${FAKE_DESK_STATE:-/tmp/octo-fake-desk.json}"     # what the tentacles did
 
 Delete the state file to start again.
@@ -54,7 +55,8 @@ def load():
     except (OSError, ValueError):
         state = {}
     for key, empty in (("note", ""), ("saved", False), ("actions", []), ("focus", None),
-                       ("address", ""), ("url", ""), ("lost", ""), ("booked", False)):
+                       ("address", ""), ("url", ""), ("lost", ""), ("booked", False),
+                       ("woken", False), ("wakes", 0), ("title", ""), ("body", ""), ("notes", 0), ("refusals", 0)):
         state.setdefault(key, empty)
     return state
 
@@ -109,10 +111,39 @@ def browser_nodes(state):
     return "Browser", nodes
 
 
+def vault_nodes(state):
+    """A notes app built on a web engine. Like many such apps it keeps its controls to itself
+    until a tool that helps a person use it asks to see them: before that, the window is all
+    there is, and nothing says which field holds the cursor."""
+    title = (state["title"] or "Untitled") + " - vault"
+    nodes = [{"id": 0, "role": "AXWindow", "name": title, "parent": None, "at": (0, 0, 1000, 800)}]
+    if not state["woken"]:
+        return "Vault", nodes + [{"id": 1, "role": "AXGroup", "name": state["title"] or "Untitled", "parent": 0, "at": (0, 40, 1000, 760)}]
+    return "Vault", nodes + [
+        {"id": 1, "role": "AXButton", "name": "New note", "parent": 0, "at": (20, 60, 120, 40)},
+        {"id": 2, "role": "AXTextField", "name": "Note title", "parent": 0, "at": (200, 60, 700, 40)},
+        {"id": 3, "role": "AXTextArea", "name": "Note body", "parent": 0, "at": (200, 120, 700, 600)},
+    ]
+
+
+def scene_nodes(state):
+    if SCENE == "browser":
+        return browser_nodes(state)
+    if SCENE.startswith("vault"):
+        return vault_nodes(state)
+    return notes_nodes(state)
+
+
+def blind(state):
+    """Whether typing would be refused: the tool types only where it can confirm the cursor is
+    in an ordinary text field, and an app that shows no controls gives it nothing to confirm."""
+    return SCENE.startswith("vault") and not (state["woken"] and state["focus"] in ("title", "body"))
+
+
 def screen(state):
     """The front window as DeskDive 0.5.2 describes it: a flat list of controls, each naming
     its parent. Like the real tool, it does not say what a text field holds or where the cursor is."""
-    app, nodes = browser_nodes(state) if SCENE == "browser" else notes_nodes(state)
+    app, nodes = scene_nodes(state)
     for n in nodes:
         at = n.pop("at")
         n["bounds"] = {"x": at[0], "y": at[1], "width": at[2], "height": at[3]} if at else None
@@ -159,6 +190,8 @@ def act(state, action):
             state["saved"] = False
         elif state["focus"] == "address":
             state["address"] += body
+        elif state["focus"] in ("title", "body"):
+            state[state["focus"]] += body
         else:
             state["lost"] += body
         return UNSEEN
@@ -171,12 +204,21 @@ def act(state, action):
                 state["focus"] = None
             elif state["focus"] == "note":
                 state["note"] += "\n"
+        elif SCENE.startswith("vault") and [str(k).lower() for k in body.get("chord", [])] == ["cmd", "n"]:
+            # A new note: the cursor is in its title, whether or not the app shows its controls.
+            state["notes"] += 1
+            state["title"] = ""
+            state["focus"] = "title"
         return UNSEEN
     if kind == "click":
         node, role, name = control_at(state, body.get("target", {}).get("point") or {})
         state["focus"] = None
         if role in ("AXTextArea", "AXTextField"):
-            state["focus"] = "note" if name == "note" else "address"
+            state["focus"] = {"note": "note", "note title": "title", "note body": "body"}.get(name, "address")
+        elif name == "new note":
+            state["notes"] += 1
+            state["title"] = ""
+            state["focus"] = "title"
         elif name == "save":
             state["saved"] = True
         elif name.startswith("erase"):
@@ -221,7 +263,7 @@ def serve():
             if name == "desktop_observe":
                 if args.get("include_image", True):
                     captured = True
-                    app = "Browser" if SCENE == "browser" else "Notes"
+                    app = scene_nodes(state)[0]
                     reply(msg_id, json.dumps({"active_window": {"app": app, "title": app}, "observation_id": 1,
                                               "viewport": {"source_bounds": {"x": 0, "y": 0, "width": DESK[0], "height": DESK[1]}}}))
                 elif headless and not captured:
@@ -240,6 +282,11 @@ def serve():
                 state["held"] = args.get("request_id")
                 save(state)
                 reply(msg_id, json.dumps({"request_id": args.get("request_id"), "state": "reviewing"}))
+            elif name == "desktop_act" and "text" in args.get("action", {}) and blind(state):
+                # What the real tool answered in an app that showed it no controls. Nothing is typed.
+                state["refusals"] += 1
+                save(state)
+                reply(msg_id, json.dumps({"request_id": args.get("request_id"), "state": {"refused": "entry_evidence_required"}}), error=True)
             elif name == "desktop_act":
                 done = act(state, args.get("action", {}))
                 save(state)
@@ -262,6 +309,16 @@ def main():
         state["url"] = sys.argv[2]
         state["focus"] = None
         state["actions"].append({"go": sys.argv[2]})
+        save(state)
+        return
+    if len(sys.argv) >= 2 and sys.argv[1] == "wake":
+        # `[desk] wake = "fake_desk.py wake {app}"`: the app is asked to show its controls.
+        # The scene "vault-sleepy" takes the request only the second time, like an app that
+        # is still starting when it is first asked.
+        state = load()
+        state["wakes"] += 1
+        if SCENE != "vault-sleepy" or state["wakes"] >= 2:
+            state["woken"] = True
         save(state)
         return
     if len(sys.argv) < 2 or sys.argv[1] != "mcp":

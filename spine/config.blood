@@ -47,6 +47,9 @@ pub struct Config {
     desk_open: str = ""
     /// The person's own command for opening the web address `{url}`. Empty: the built-in way (macOS).
     desk_go: str = ""
+    /// How an app is asked to show its controls to the desktop tool. Empty: the built-in way on
+    /// macOS. "off": not at all. Anything else: the person's own command, with {app} for the name.
+    desk_wake: str = ""
     /// The ear (voice input): which TinyASR language pack to load and which of its languages to
     /// expect (empty: every language in the pack), and the longest one recording may be.
     ear_pack: str = "en-ru-uk"
@@ -62,6 +65,13 @@ pub struct Config {
     ear_source: str = ""
     /// Switching the tentacles on in a chat opens the ear too.
     ear_with_desk: bool = true
+    /// Session facts: the app the tentacles were in when the last task of this chat ended.
+    desk_app: str = ""
+    desk_app_id: str = ""
+    /// With the ear kept open: a heard task waits for the person's yes before it is sent.
+    ear_confirm: bool = true
+    /// With the ear kept open: show the words understood so far while the person is still speaking.
+    ear_live: bool = true
     /// The ear is open in this chat. Not a setting: it is switched by /listen.
     ear_on: bool = false
     /// Listening on: sound quieter than this many decibels below full scale counts as a pause,
@@ -258,6 +268,8 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
             c.desk_review = w
         }
         if d.get_str("go") is .Some(line) { c.desk_go = line.trim().clone() }
+        if d.get_str("wake") is .Some(line) { c.desk_wake = line.trim().clone() }
+        if d.get_bool("wake") is .Some(on) { c.desk_wake = if on { "" } else { "off" } }
         if d.get_str("command") is .Some(cmd) {
             if !cmd.trim().is_empty() { c.desk_cmd = cmd.trim().clone() }
         }
@@ -282,6 +294,8 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
         if e.get_str("listen") is .Some(l) { c.ear_listen = l.trim().clone() }
         if e.get_str("source") is .Some(src) { c.ear_source = src.trim().clone() }
         if e.get_bool("with_desk") is .Some(b) { c.ear_with_desk = b }
+        if e.get_bool("confirm") is .Some(b) { c.ear_confirm = b }
+        if e.get_bool("live") is .Some(b) { c.ear_live = b }
         c.ear_quiet = std.num.min(std.num.max(number(e, "quiet", c.ear_quiet), 10), 80)
         c.ear_pause = std.num.min(std.num.max(number(e, "pause", c.ear_pause), 300), 5000)
         if e.get_str("wake") is .Some(w) {

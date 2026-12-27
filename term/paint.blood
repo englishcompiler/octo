@@ -280,6 +280,12 @@ priv fn call_row(look: Look, call: str) -> str {
 /// Turn one note from the ledger into rows and a busy text.
 pub fn step(look: Look, who: str, text: str) -> Shown {
     let room = std.num.max(look.width, 30) - 5
+    // A model is asked: the busy row names it. The meter keeps the rest.
+    if text.starts_with("asks ") {
+        let rest: str = text[5..].clone()
+        let model: str = rest[0..(rest.find(" ctx=") ?? rest.len())].trim().clone()
+        return Shown { busy: if who == "brain" { "the brain is thinking · $model" } else { "$who is working · $model" } }
+    }
     if who == "brain" {
         let arrow: Option<u64> = try text.find(" -> ")
         if arrow is .Some(at) {
@@ -319,12 +325,14 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
         let what: str = text[7..].clone()
         return Shown { rows: ["  ${dim(look, "⎿ by reflex: ${fit(what, room - 11)}")}"], busy: "the brain is thinking" }
     }
-    // A model call's cost: "12.8s  in=152 out=393  (neutrino)".
-    if text.ends_with(")") && text.contains("s  in=") {
+    // A model call's cost: "12.8s in=152 out=393 (neutrino)".
+    if cost_note(text) {
         let open = std.text.rfind(text, "(") ?? 0
         let secs: str = text[0..(text.find("s") ?? 0)].clone()
         let model: str = text[open + 1..text.len() - 1].clone()
-        return Shown { rows: ["  ${dim(look, "⎿ $model · $secs s")}"], busy: "the brain is thinking" }
+        let m = meter_note(Meter {}, who, text)
+        let speed = if m.speed10 == 0 { "" } else { " · ${m.last_out} tokens at ${m.speed10 / 10}.${m.speed10 % 10}/s" }
+        return Shown { rows: ["  ${dim(look, "⎿ $model · $secs s$speed")}"], busy: "the brain is thinking" }
     }
     Shown { rows: ["  ${dim(look, "⎿ $row")}"] }
 }

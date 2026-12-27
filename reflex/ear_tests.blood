@@ -76,11 +76,15 @@ test "with a wake word only what starts with it counts, and the word is taken of
 }
 
 test "the open ear's loop is plain shell, with the person's values in their places" {
-    let rec = ear_utterance("-f avfoundation -i :default", 35, 1000)
+    let rec = ear_utterance("-f avfoundation -i :default", 35, 1000, "")
     assert rec.contains("ffmpeg -hide_banner -nostdin -nostats -loglevel info -f avfoundation -i :default -af silencedetect=noise=-35dB:d=1.0 -ar 16000")
-    assert ear_utterance("-f pulse -i default", 40, 1500).contains("silencedetect=noise=-40dB:d=1.5 ") && !rec.contains("@")
+    assert ear_utterance("-f pulse -i default", 40, 1500, "").contains("silencedetect=noise=-40dB:d=1.5 ") && !rec.contains("@")
     // The shell's own dollars are untouched.
-    assert rec.contains("-y \"$$wav\" 2> \"$$ev\"") && rec.contains("rec=$$!; i=0")
+    assert rec.contains("-f s16le -flush_packets 1 -y \"$$raw\" 2> \"$$ev\"") && rec.contains("rec=$$!; i=0; said=0")
+    // The samples become a recording only once the person has stopped speaking.
+    assert rec.contains("-i \"$$raw\" -c:a pcm_s16le -y \"$$wav\"") && rec.contains("rm -f \"$$raw\"")
+    // Without a transcriber for the words so far, nothing is transcribed while the person speaks.
+    assert !rec.contains("part.wav\" 2>/dev/null")
     let own = ear_own(ear_fill("my-recorder {wav}", "/tmp/octo-ear.abc/heard.wav"))
     assert own.contains("{ my-recorder '/tmp/octo-ear.abc/heard.wav' ; } 2> \"$$err\"")
     let script = ear_loop("/tmp/octo-ear.abc", own, ear_fill("my-words {wav}", "/tmp/octo-ear.abc/heard.wav"))
@@ -91,4 +95,37 @@ test "the open ear's loop is plain shell, with the person's values in their plac
     assert script.contains("printf '%s\\n' \"$$words\" >> \"$$dir/heard\"")
     // The microphone is the person's to name.
     assert ear_record_from("-f avfoundation -i :2", 30).contains(" -f avfoundation -i :2 -t 30 ") && ear_source("Linux") == "-f pulse -i default"
+}
+
+test "while the person speaks, the words so far are written down, and the ear says what it is doing" {
+    let rec = ear_utterance("-f avfoundation -i :default", 35, 1000, "my-words '/tmp/octo-ear.abc/part.wav'")
+    // About twice a second the samples so far are wrapped as a recording and transcribed.
+    assert rec.contains("-i \"$$raw\" -c:a pcm_s16le -y \"$$dir/part.wav\"") && rec.contains("{ my-words '/tmp/octo-ear.abc/part.wav' ; }")
+    assert rec.contains("> \"$$dir/live.tmp\" && mv \"$$dir/live.tmp\" \"$$dir/live\"") && !rec.contains("@")
+    // Speech has begun: the state says so. The partial recording does not outlive the utterance.
+    assert rec.contains("state hearing") && rec.contains("rm -f \"$$dir/part.wav\"")
+    let script = ear_loop("/tmp/octo-ear.abc", rec, "my-words '/tmp/octo-ear.abc/heard.wav'")
+    assert script.contains("state listening") && script.contains("state transcribing") && script.contains("state paused") && script.contains("state closed")
+    // The microphone is off for as long as the file "pause" is there, and what was caught meanwhile is not kept.
+    assert script.contains("while [ -e \"$$dir/pause\" ] && ! gone; do sleep 0.2; done")
+    assert script.contains("if [ -e \"$$dir/pause\" ]; then rm -f \"$$wav\"; continue; fi")
+    assert ear_state_words("hearing") == "hearing you" && ear_state_words("paused").contains("question") && ear_state_words("") == "opening"
+}
+
+priv fn reply_word(r: Reply) -> str {
+    match r {
+        .Yes => "yes",
+        .No => "no",
+        .Other => "other",
+    }
+}
+
+test "a heard instruction is sent on the person's yes, dropped on their no, and nothing else answers" {
+    assert reply_word(heard_reply("Send it.", "")) == "yes" && reply_word(heard_reply("yes", "")) == "yes" && reply_word(heard_reply(" Go ahead! ", "")) == "yes"
+    assert reply_word(heard_reply("Scrap that.", "")) == "no" && reply_word(heard_reply("cancel", "")) == "no" && reply_word(heard_reply("Never mind", "")) == "no"
+    // More speech is more of the instruction, not an answer.
+    assert reply_word(heard_reply("and then send it to Sam", "")) == "other" && reply_word(heard_reply("yes I want the second one", "")) == "other"
+    assert reply_word(heard_reply("", "")) == "other" && reply_word(heard_reply("[music]", "")) == "other"
+    // With a wake word, an answer starts with it too.
+    assert reply_word(heard_reply("Octo, send it", "octo")) == "yes" && reply_word(heard_reply("send it", "octo")) == "other" && reply_word(heard_reply("octo scrap that", "octo")) == "no"
 }

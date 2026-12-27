@@ -277,3 +277,16 @@ test "a browser is known by how the system names it, and the cursor's field is r
     // Anything else may have: a click, a key, typing with no field named.
     assert field_after("click \"Favourites\"", "Search") == "" && field_after("press Enter", "Search") == "" && field_after("type \"more\"", "Search") == ""
 }
+
+test "a refusal to type where the cursor cannot be confirmed is told in plain words, and known for what it is" {
+    let answer = "{\"request_id\":\"156056313\",\"state\":{\"refused\":\"entry_evidence_required\"}}"
+    let words = match step_outcome(answer) {
+        .Refused(why) => why.clone(),
+        _ => "",
+    }
+    assert words.contains("can confirm the cursor is in an ordinary text field") && words.contains("(entry_evidence_required)") && words.contains("do not repeat it")
+    // The tool's raw answer is not what the person or the brain reads.
+    assert !words.contains("request_id") && !words.contains("{")
+    assert refusal_blind(answer) && refusal_blind("unknown_focus") && !refusal_blind("{\"state\":{\"refused\":\"stale_target\"}}") && !refusal_blind("{\"status\":\"executed\"}")
+    assert refusal_words("protected_entry").contains("password")
+}

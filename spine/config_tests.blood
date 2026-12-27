@@ -191,3 +191,12 @@ test "how often the tentacles ask: serious steps, every step, or none" {
     assert Config.parse("${base}review = \"tool\"\ngo = \"my-opener {url}\"\n")?.desk_review == "tool" && Config.parse("${base}go = \"my-opener {url}\"\n")?.desk_go == "my-opener {url}"
     assert (try Config.parse("${base}ask = \"sometimes\"\n")).is_err() && (try Config.parse("${base}review = \"nobody\"\n")).is_err()
 }
+
+test "the ear's screen and the app's controls: a yes before sending, words while speaking, and how an app is asked to show its controls" {
+    let base = "[body]\nbrain = \"b\"\n[models.b]\nurl = \"http://x/v1\"\nmodel = \"m\"\n"
+    let c = Config.parse(base)?
+    assert c.ear_confirm && c.ear_live && c.desk_wake.is_empty() && c.desk_app.is_empty()
+    let d = Config.parse("$base[ear]\nconfirm = false\nlive = false\n[desk]\nwake = \"my-wake {app}\"\n")?
+    assert !d.ear_confirm && !d.ear_live && d.desk_wake == "my-wake {app}"
+    assert Config.parse("$base[desk]\nwake = false\n")?.desk_wake == "off" && Config.parse("$base[desk]\nwake = true\n")?.desk_wake.is_empty()
+}
