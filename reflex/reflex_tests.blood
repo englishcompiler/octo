@@ -117,20 +117,20 @@ test "fenced: the file inside a code fence, or the whole reply when there is non
 }
 
 test "go test output: failing tests with their reasons, and a broken build is not a test result" {
-    let out = "--- FAIL: TestBurst (0.00s)\n    limiter_test.go:30: allowed 4, want 5\n--- FAIL: TestRefill (0.00s)\n    limiter_test.go:54: allowed 9, want 4\nFAIL\nFAIL\texample.internal/ratelimit\t0.422s\nFAIL\n"
+    let out = "--- FAIL: TestPush (0.00s)\n    queue_test.go:30: got 4, want 5\n--- FAIL: TestPop (0.00s)\n    queue_test.go:54: got 9, want 4\nFAIL\nFAIL\texample.internal/queue\t0.422s\nFAIL\n"
     let t = condense_tests(1, out)
-    assert t.failing == ["TestBurst", "TestRefill"]
-    assert t.text == "2 of 2 tests fail:\nFAIL TestBurst\n    limiter_test.go:30: allowed 4, want 5\nFAIL TestRefill\n    limiter_test.go:54: allowed 9, want 4"
-    assert condense_tests(0, "ok  \texample.internal/ratelimit\t0.3s\n").text == "the tests pass (exit code 0)"
-    let broken = condense_tests(1, "# example.internal/ratelimit\n./limiter.go:12:5: undefined: x\nFAIL\texample.internal/ratelimit [build failed]\n")
+    assert t.failing == ["TestPush", "TestPop"]
+    assert t.text == "2 of 2 tests fail:\nFAIL TestPush\n    queue_test.go:30: got 4, want 5\nFAIL TestPop\n    queue_test.go:54: got 9, want 4"
+    assert condense_tests(0, "ok  \texample.internal/queue\t0.3s\n").text == "the tests pass (exit code 0)"
+    let broken = condense_tests(1, "# example.internal/queue\n./queue.go:12:5: undefined: x\nFAIL\texample.internal/queue [build failed]\n")
     assert broken.failing == ["(could not run)"]
 }
 
 test "node test output: each failure once, with where it is and what was expected" {
-    let out = "✔ parses one (0.4ms)\n✖ keeps a split event (0.5ms)\nℹ tests 2\nℹ fail 1\n\n✖ failing tests:\n\ntest at test/stream.test.js:34:1\n✖ keeps a split event (0.5ms)\n  AssertionError: Expected values to be strictly deep-equal:\n  + actual - expected\n    actual: [ 1 ],\n    expected: [ 2 ],\n"
+    let out = "✔ parses one (0.4ms)\n✖ handles an empty line (0.5ms)\nℹ tests 2\nℹ fail 1\n\n✖ failing tests:\n\ntest at test/parser.test.js:34:1\n✖ handles an empty line (0.5ms)\n  AssertionError: Expected values to be strictly deep-equal:\n  + actual - expected\n    actual: [ 1 ],\n    expected: [ 2 ],\n"
     let t = condense_tests(1, out)
-    assert t.failing == ["keeps a split event"] && t.ran == 2
-    assert t.text == "1 of 2 tests fail:\nFAIL keeps a split event (test/stream.test.js:34:1)\n    AssertionError: Expected values to be strictly deep-equal:\n    actual: [ 1 ],\n    expected: [ 2 ],"
+    assert t.failing == ["handles an empty line"] && t.ran == 2
+    assert t.text == "1 of 2 tests fail:\nFAIL handles an empty line (test/parser.test.js:34:1)\n    AssertionError: Expected values to be strictly deep-equal:\n    actual: [ 1 ],\n    expected: [ 2 ],"
 }
 
 test "PASS and FAIL lines from a shell test script are counted" {
@@ -146,10 +146,10 @@ test "telling a command line from a request in words" {
     assert runs_tests("python -m pytest -q") && runs_tests("ls -R && python3 -m unittest discover") && runs_tests("go test ./...") && runs_tests("pytest")
     assert !runs_tests("grep -n pytest setup.cfg") && !runs_tests("cat tests/test_a.py")
     // A sentence word outside quotes makes a goal a request, even next to a flag or a file name.
-    assert reads_as_words("wc -l access.log and show all lines") && reads_as_words("grep union jack in access.log case-insensitive")
+    assert reads_as_words("wc -l app.log and show all lines") && reads_as_words("grep timeout in app.log case-insensitive")
     assert reads_as_words("find the config file")
     assert !reads_as_words("grep -c \"the end\" notes.txt") && !reads_as_words("awk '{print $$1}' access.log | sort | uniq -c | sort -rn | head")
-    assert !reads_as_words("grep -ci 'union select' access.log") && !reads_as_words("ls src")
+    assert !reads_as_words("grep -ci 'connection reset' app.log") && !reads_as_words("ls src")
 }
 
 test "one line about a kept edit" {

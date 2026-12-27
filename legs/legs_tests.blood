@@ -82,14 +82,14 @@ test "find with no model uses the names in the request" {
 
 test "a large file is filtered by the question's words before any leg reads it" {
     let rows: Vec<str> = []
-    for i in 0..400 { rows.push(if i == 250 { "the staging port is 8443" } else { "filler line number $i about nothing" }) }
+    for i in 0..400 { rows.push(if i == 250 { "the backup hour is 0300" } else { "filler line number $i about nothing" }) }
     let reply = chat("{\"answer\":\"8443\",\"lines\":[251]}")
     provide { octo.body.Voice.Script([reply]), octo.body.Eyes.Memory([("notes.txt", std.text.join(rows, "\n"))]), octo.body.Ledger.Quiet } {
         let reach = Reach { chunk_bytes: 1500, max_chunks: 2 }
-        let got = read("notes.txt", "what is the staging port", "", mut reach)
+        let got = read("notes.txt", "what is the backup hour", "", mut reach)
         // One part mentions the words, so one leg call is made for a file of about ten parts.
         assert octo.body.ScriptCtrl.asked().len() == 1
-        assert got.contains("this file is large: only 1 of ") && got.contains(" 251: the staging port is 8443")
+        assert got.contains("this file is large: only 1 of ") && got.contains(" 251: the backup hour is 0300")
     }
 }
 

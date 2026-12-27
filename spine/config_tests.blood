@@ -103,10 +103,10 @@ test "the project's file is laid over the machine's" {
 
 test "by default the tests are protected and only looking commands may run" {
     let c = Config.parse("[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n")?
-    for path in ["tests/test_a.py", "test/stream.test.js", "limiter_test.go", "pkg/limiter_test.go", "src/app.test.js", "test_app.py", ".env.local", ".octo/runs/x"] {
+    for path in ["tests/test_a.py", "test/parser.test.js", "queue_test.go", "pkg/queue_test.go", "src/app.test.js", "test_app.py", ".env.local", ".octo/runs/x"] {
         assert octo.reflex.any_path(c.protect, path)
     }
-    for path in ["limiter.go", "src/app.js", "app.py", "deploy.sh", "contest.py"] {
+    for path in ["queue.go", "src/app.js", "app.py", "deploy.sh", "contest.py"] {
         assert !octo.reflex.any_path(c.protect, path)
     }
     assert octo.reflex.any_line(c.allow_run, "grep -c ERROR app.log") && octo.reflex.any_line(c.allow_run, "sort")
@@ -116,8 +116,8 @@ test "by default the tests are protected and only looking commands may run" {
 }
 
 test "tests are found by looking at the project's file names" {
-    assert find_tests(["go.mod", "limiter.go", "limiter_test.go"]).suite == "go test ./..."
-    assert find_tests(["src/stream.js", "test/stream.test.js"]).suite == "node --test"
+    assert find_tests(["go.mod", "queue.go", "queue_test.go"]).suite == "go test ./..."
+    assert find_tests(["src/parser.js", "test/parser.test.js"]).suite == "node --test"
     assert find_tests(["package.json", "test/a.test.js"]).suite == "npm test --silent"
     let py = find_tests(["app.py", "tests/test_app.py"])
     assert py.suite == "python3 -m unittest discover -s tests -t ." && py.test_one == "python3 -m unittest {file}"
