@@ -67,8 +67,11 @@ test "commands: the deny list always wins, the allow list runs, anything else ne
         defer std.test.TempDir.close_quiet(move t)
         let root = project(t)?
         provide { octo.body.Person.Scripted([]), Grip.Gate(root, config("auto")?, "") } {
-            let ran = octo.body.Grip.run("echo hello; pwd")?
-            assert ran.code == 0 && ran.out.starts_with("hello\n") && ran.out.trim().ends_with(root)
+            let ran = octo.body.Grip.run("echo hello; echo there")?
+            assert ran.code == 0 && ran.out == "hello\nthere\n"
+            // Every part of a line must be allowed: one allowed word in front opens nothing.
+            let sneaked = try octo.body.Grip.run("echo hello; pwd")
+            assert sneaked is .Err(e) && e.why.starts_with("`pwd` is not on the allow list")
             assert (try octo.body.Grip.run("echo x && sudo ls")).is_err()
             assert (try octo.body.Grip.run("touch made.txt")).is_err()
             assert !(std.sys.Fs.exists(std.path.join(root, "made.txt"))?)
@@ -80,7 +83,7 @@ test "commands: the deny list always wins, the allow list runs, anything else ne
             assert no is .Err(e) && e.why == "the person said no"
             let nobody = try octo.body.Grip.run("touch third.txt")
             assert nobody is .Err(e) && e.why.starts_with("nobody is at the terminal")
-            assert octo.body.PersonCtrl.told()[0] == "\nThe hand wants to run: touch made.txt"
+            assert octo.body.PersonCtrl.told()[0].starts_with("\nThe hand wants to run: touch made.txt\n(`touch made.txt` is not on the allow list")
         }
     }
 }
@@ -121,6 +124,35 @@ test "in ask mode an edit waits for a yes" {
     }
 }
 
+test "an answer of a approves this edit and the later ones, but never a command" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        // One "a" for the first edit; the command after it is asked about again and gets no answer.
+        provide { octo.body.Person.Scripted(["a"]), Grip.Gate(root, config("ask")?, "") } {
+            assert !octo.spine.GateCtrl.trusted()
+            assert octo.body.Grip.write("app.txt", "ok 2\n")?.kept
+            assert octo.spine.GateCtrl.trusted()
+            assert octo.body.Grip.write("app.txt", "ok 3\n")?.kept
+            let told = octo.body.PersonCtrl.told()
+            // The first edit was shown and asked about; the second was neither.
+            assert told.len() == 2 && told[1] == "Apply this change? [y/N/a] "
+            assert (try octo.body.Grip.run("touch made.txt")).is_err()
+            let after = octo.body.PersonCtrl.told()
+            assert after[2].starts_with("\nThe hand wants to run: touch made.txt") && after[3] == "Run this command? [y/N] "
+        }
+        // A session that already trusts edits starts that way, and can show each change without asking.
+        let cfg = config("ask")?
+        cfg.trust_edits = true
+        cfg.show = true
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, cfg, "") } {
+            assert octo.body.Grip.write("app.txt", "ok 4\n")?.kept
+            assert octo.body.PersonCtrl.told() == ["\nThe hand changes app.txt:\n${octo.reflex.brief_diff("app.txt", "ok 3\n", "ok 4\n")}"]
+        }
+    }
+}
+
 test "the eyes see only text files inside the project" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("octo-eyes")?
@@ -146,4 +178,93 @@ test "paths that try to leave the project are caught" {
     assert safe_rel("./a/b.py") == .Some("a/b.py")
     assert safe_rel("../a") is .None && safe_rel("a/../../b") is .None
     assert safe_rel("/abs") is .None && safe_rel("") is .None
+}
+
+test "scan: a command line is split into its parts, and anything that writes or leaves the project is flagged" {
+    assert scan("grep -c ' 401 ' access.log | sort | uniq -c").parts == ["grep -c ' 401 ' access.log", "sort", "uniq -c"]
+    let quoted = scan("grep 'a|b;c' f.txt")
+    assert quoted.parts.len() == 1 && quoted.risky == ""
+    assert scan("awk '$$9 >= 400' access.log 2>/dev/null").risky == ""
+    assert scan("echo x > out.txt").risky == "it redirects output to a file"
+    assert scan("echo $$(whoami)").risky == "it uses command substitution"
+    assert scan("echo \"`id`\"").risky == "it uses command substitution"
+    assert scan("cat /etc/passwd").risky == "it names a path outside the project"
+    assert scan("cat ../other/file").risky == "it names a path outside the project"
+    assert scan("cat .env").risky == "it names a hidden file"
+    assert scan("ls . ./src").risky == ""
+}
+
+test "commands: every part of a pipe must be allowed, and looking commands are allowed by default" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        let cfg = Config.parse("[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n[permissions]\nmode = \"auto\"\n")?
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, cfg, "") } {
+            assert octo.body.Grip.run("grep -c ok app.txt | sort | uniq -c")?.out.trim() == "1 1"
+            let piped = try octo.body.Grip.may_run("grep ok app.txt | sh")
+            assert piped is .Err(e) && e.why.starts_with("`sh` is not on the allow list")
+            let writes = try octo.body.Grip.may_run("cat app.txt > copy.txt")
+            assert writes is .Err(e) && e.why.starts_with("it redirects output to a file")
+            assert (try octo.body.Grip.may_run("find . -name '*.txt' -delete")).is_err()
+            assert (try octo.body.Grip.may_run("awk '{print > \"x\"}' app.txt")).is_err()
+            assert (try octo.body.Grip.may_run("awk '$$1 > 3' app.txt")).is_ok()
+        }
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, config("read-only")?, "") } {
+            let no = try octo.body.Grip.may_run("echo hi")
+            assert no is .Err(e) && e.why.contains("read-only mode")
+        }
+    }
+}
+
+test "a new file is created through the gate, checked by its ending, and removed again by undo" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        let run_dir = std.path.join(root, "runs")
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, config("auto")?, run_dir) } {
+            let made = octo.body.Grip.write("scripts/new.sh", "echo ok\n")?
+            assert made.kept && made.text.starts_with("created scripts/new.sh:\nnew file scripts/new.sh (1 lines):\n+echo ok")
+            assert std.sys.Fs.read_text(std.path.join(root, "scripts/new.sh"))? == "echo ok\n"
+            let bad = octo.body.Grip.write("broken.sh", "if then\n")?
+            assert !bad.kept && bad.text.contains("does not pass the check") && bad.text.ends_with("The new file was removed again.")
+            assert !(std.sys.Fs.exists(std.path.join(root, "broken.sh"))?)
+            assert (try octo.body.Grip.write("tests/new_test.txt", "x\n")).is_err()
+            assert (try octo.body.Grip.write("../outside.txt", "x\n")).is_err()
+        }
+        assert undo_run(root, run_dir) == ["scripts/new.sh (removed)"]
+        assert !(std.sys.Fs.exists(std.path.join(root, "scripts/new.sh"))?)
+    }
+}
+
+test "an edit after which the tests cannot run at all is undone, even when some already failed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-gate")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        // While app.txt says ok, one test passes and one fails. Without it the "build" breaks.
+        std.sys.write_text(std.path.join(root, "judge.sh"), "grep -q ok app.txt && { echo 'PASS one'; echo 'FAIL two'; exit 1; }\necho 'pkg [build failed]'\nexit 2\n")?
+        let cfg = Config.parse("[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n[permissions]\nmode = \"auto\"\n[project]\ntest = \"sh judge.sh\"\n")?
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, cfg, std.path.join(root, "runs")) } {
+            assert octo.body.Grip.tests("").failing == ["two"]
+            let bad = octo.body.Grip.write("app.txt", "defect\n")?
+            assert !bad.kept && bad.text.starts_with("UNDONE by the gate: the edit made things worse (1 failing, was 1)")
+            assert std.sys.Fs.read_text(std.path.join(root, "app.txt"))? == "ok\n"
+            assert octo.body.Grip.write("app.txt", "ok still\n")?.kept
+        }
+    }
+}
+
+test "the eyes say plainly when a file is not there" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("octo-eyes")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = project(t)?
+        provide { Eyes.Project(root) } {
+            let gone = try octo.body.Eyes.read("nowhere/new.sh")
+            assert gone is .Err(e) && e.why == "no such file"
+            assert octo.body.Eyes.read("app.txt")? == "ok\n"
+        }
+    }
 }

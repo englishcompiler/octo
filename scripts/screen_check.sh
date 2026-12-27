@@ -1,0 +1,87 @@
+#!/bin/sh
+# The screen check: drives the interactive screen in a real (tmux) terminal and looks at what is
+# drawn. No model is needed: it only uses the input line, the slash menu and the commands.
+#
+# Why this exists: the drawing rules are unit-tested in term/, but only a terminal shows whether
+# single-key input, redrawing in place and putting the terminal back really work.
+#
+# Run it from the repository root after building:  sh scripts/screen_check.sh ./octo
+set -eu
+
+octo="${1:-./octo}"
+case "$octo" in /*) ;; *) octo="$(pwd)/$octo" ;; esac
+command -v tmux >/dev/null 2>&1 || { echo "screen check: tmux is not installed; skipped"; exit 0; }
+[ -x "$octo" ] || { echo "screen check: no binary at $octo (build it first)"; exit 1; }
+
+work="$(mktemp -d)"
+sock="octo-screen-$$"
+t() { tmux -L "$sock" "$@"; }
+trap 't kill-server >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+
+# A body whose models are never called here: nothing listens on that port.
+cat > "$work/octo.toml" <<'TOML'
+[body]
+brain = "big"
+hands = "coder"
+legs = "none"
+[models.big]
+url = "http://127.0.0.1:9/v1"
+model = "big-model"
+[models.coder]
+url = "http://127.0.0.1:9/v1"
+model = "coder-model"
+[permissions]
+mode = "ask"
+TOML
+mkdir "$work/proj"
+
+fail=0
+expect() {  # expect "what it checks" "text that must be on the screen"
+    if t capture-pane -p -t ui | grep -q -F -- "$2"; then
+        echo "  ok    $1"
+    else
+        echo "  FAIL  $1   (wanted: $2)"
+        t capture-pane -p -t ui | sed 's/^/        | /' | grep -v '^        | $' | tail -12
+        fail=1
+    fi
+}
+absent() {
+    if t capture-pane -p -t ui | grep -q -F -- "$2"; then
+        echo "  FAIL  $1   (must not show: $2)"
+        fail=1
+    else
+        echo "  ok    $1"
+    fi
+}
+
+t new-session -d -s ui -x 100 -y 30 "cd '$work/proj' && '$octo' --config '$work/octo.toml'; echo LEFT-WITH=\$?; stty -a | grep -o -E '(^| )-?icanon|(^| )-?echo ' | tr -d '\n'; echo; sleep 30"
+sleep 2
+expect "the input line is drawn"            "❯ ask for anything"
+expect "the status row shows mode and body" "ask · brain big · hands coder · legs reflex"
+
+t send-keys -t ui -l "/mo"; sleep 0.5
+expect "typing / opens the menu"            "/mode    read-only | ask | auto"
+expect "the menu filters as you type"       "/model   put a model in a slot"
+absent "commands that do not match are hidden" "/undo"
+
+t send-keys -t ui Down; t send-keys -t ui Tab; sleep 0.4
+t send-keys -t ui -l "hands=none"; t send-keys -t ui Enter; sleep 0.7
+expect "Down, Tab completes; Enter runs the command" "hands reflex, reflex"
+expect "the status row follows"             "ask · brain big · hands reflex · legs reflex"
+
+t send-keys -t ui BTab; sleep 0.4
+expect "Shift+Tab steps the mode"           "auto · brain big"
+
+t send-keys -t ui -l "first line"; t send-keys -t ui M-Enter; t send-keys -t ui -l "second line"; sleep 0.4
+expect "Alt+Enter starts a new line"        "  second line"
+t send-keys -t ui C-u; t send-keys -t ui Up; t send-keys -t ui C-u; t send-keys -t ui Up; sleep 0.4
+expect "Up recalls the last submitted line" "❯ /model hands=none"
+
+t send-keys -t ui C-c; sleep 0.3; t send-keys -t ui C-c; sleep 0.4
+expect "Ctrl+C on an empty line asks once more" "press Ctrl+C again to leave"
+t send-keys -t ui C-c; sleep 1
+expect "the second Ctrl+C leaves cleanly"   "LEFT-WITH=0"
+expect "the terminal is put back"           " icanon echo"
+
+[ "$fail" -eq 0 ] && echo "screen check: passed"
+exit "$fail"

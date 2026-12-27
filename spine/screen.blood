@@ -1,0 +1,399 @@
+/// The interactive screen: an input line with history and a slash menu, live steps while the body
+/// works, coloured changes, a choice menu for approvals, and Esc to interrupt.
+///
+/// Every drawing decision is in `term/` (pure, tested without a terminal). This file only switches
+/// the terminal to single-key input, reads keys, and writes the rows `term/` produced. The block
+/// under the transcript (input, or the busy row) is redrawn in place; everything else is printed
+/// once and scrolls away like ordinary output, so the terminal's own scrollback keeps working.
+namespace octo.spine
+
+/// Whether the person asked to stop the work in progress.
+pub shareable service Halt {
+    /// False when nobody is at a keyboard, so nothing needs to watch for it.
+    fn armed() -> bool;
+    fn wanted() -> bool;
+}
+
+pub layer Halt.Never: Halt {
+    fn armed() -> bool { false }
+    fn wanted() -> bool { false }
+}
+
+/// The part of the screen that lives while the body works. `pulse` is called by a second task.
+pub shareable service Stage {
+    /// Work starts: the busy row appears.
+    fn begin();
+    /// Read the keyboard (waits up to a tenth of a second) and move the busy row on.
+    fn pulse();
+    /// Work is over: the busy row goes.
+    fn end();
+    /// The row under the input: mode and models.
+    fn status(text: str);
+}
+
+pub layer Stage.None: Stage {
+    fn begin() {}
+    fn pulse() {}
+    fn end() {}
+    fn status(text: str) { let _ = text }
+}
+
+pub struct ScreenState {
+    look: octo.term.Look = octo.term.Look {}
+    /// The terminal's settings before octo changed them, to put back.
+    saved: str = ""
+    raw: bool = false
+    /// How many rows the redrawn block takes now, and which of them holds the cursor.
+    live: u64 = 0
+    cur: u64 = 0
+    working: bool = false
+    busy: str = ""
+    t0: u64 = 0
+    tick: u64 = 0
+    stop: bool = false
+    /// A choice menu is open: keys go to it, not to Esc-to-interrupt.
+    choosing: bool = false
+    keys: Vec<octo.term.Key> = []
+    status: str = ""
+    free: str = ""
+    editor: octo.term.Editor = octo.term.Editor {}
+    decoder: octo.term.Decoder = octo.term.Decoder {}
+}
+
+priv fn screen_new(color: bool) -> std.sync.Mutex<ScreenState> {
+    std.sync.Mutex.new<ScreenState>(ScreenState { look: octo.term.Look { color, width: 79 } })
+}
+
+priv fn put(text: str) needs { std.sys.Stdio } {
+    if !text.is_empty() { let _ = try std.sys.Stdio.write_out(text) }
+}
+
+/// The codes that remove the redrawn block and leave the cursor where the block began.
+priv fn wipe(mut s: ScreenState) -> str {
+    if s.live == 0 { return "" }
+    let up = if s.cur > 0 { "\x1b[${s.cur}A" } else { "" }
+    s.live = 0
+    s.cur = 0
+    "\r$up\x1b[J"
+}
+
+/// The codes that draw a block and put the cursor on (`row`, `col`) inside it.
+priv fn show(mut s: ScreenState, rows: Vec<str>, row: u64, col: u64) -> str {
+    if rows.len() == 0 { return "" }
+    let out = std.text.join(rows, "\r\n")
+    let back = rows.len() - 1 - std.num.min(row, rows.len() - 1)
+    if back > 0 { out.push("\x1b[${back}A") }
+    out.push("\r")
+    if col > 0 { out.push("\x1b[${col}C") }
+    s.live = rows.len()
+    s.cur = std.num.min(row, rows.len() - 1)
+    out
+}
+
+priv fn status_text(s: ScreenState) -> str {
+    if s.free.is_empty() { s.status.clone() } else { "${s.status} · ${s.free}% memory free" }
+}
+
+priv fn busy_rows(s: ScreenState, now: u64) -> Vec<str> {
+    let what = if s.stop { "stopping" } else { s.busy.clone() }
+    [
+        octo.term.busy_row(s.look, s.tick, what, (now - s.t0) / 1_000_000_000),
+        "  ${octo.term.dim(s.look, octo.term.fit(status_text(s), std.num.max(s.look.width, 20) - 3))}",
+    ]
+}
+
+/// Single-key input: no line buffering, no echo, Ctrl+C as a key, and reads that give up after a
+/// tenth of a second so the screen can keep moving. `trap '' TTOU` lets the setting through from
+/// a child process that is not in the terminal's foreground group.
+priv fn enter(st: std.sync.Mutex<ScreenState>) needs { std.sys.Process, std.sys.Stdio } {
+    let raw = std.sync.Mutex.with<ScreenState, bool>(st, |mut s: ScreenState| -> bool { s.raw })
+    if !raw {
+        let saved = shell("stty -g < /dev/tty", "", 10).out.trim().clone()
+        let _ = shell("trap '' TTOU; stty -icanon -echo -isig min 0 time 1 < /dev/tty", "", 10)
+        std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {
+            s.saved = saved.clone()
+            s.raw = true
+        })
+        // Pasted text arrives marked, so a line break in it does not submit.
+        put("\x1b[?2004h")
+    }
+    // The width can change between prompts.
+    let size = shell("stty size < /dev/tty", "", 10).out.trim().clone()
+    let cols = std.num.parse_u64(size[(std.text.rfind(size, " ") ?? 0)..].trim()) ?? 80
+    std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {
+        s.look = octo.term.Look { color: s.look.color, width: std.num.max(std.num.min(cols, 200), 30) - 1 }
+    })
+}
+
+/// Put the terminal back as it was.
+priv fn leave(st: std.sync.Mutex<ScreenState>) needs { std.sys.Process, std.sys.Stdio } {
+    let saved = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        let was = if s.raw { s.saved.clone() } else { "" }
+        s.raw = false
+        was
+    })
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str { wipe(mut s) })
+    put("$out\x1b[?2004l\x1b[?25h")
+    if !saved.is_empty() { let _ = shell("trap '' TTOU; stty $saved < /dev/tty", "", 10) }
+}
+
+/// The keys typed since the last read. Empty after a tenth of a second without any.
+priv fn read_keys(st: std.sync.Mutex<ScreenState>) -> Vec<octo.term.Key> needs { std.sys.Stdio } {
+    let chunk = std.bytes.Bytes.new()
+    let n = std.sys.Stdio.read_in(mut chunk) ?? 0
+    if n == 0 { return [] }
+    let text = std.text.from_utf8_lossy(chunk)
+    std.sync.Mutex.with<ScreenState, Vec<octo.term.Key>>(st, |mut s: ScreenState| -> Vec<octo.term.Key> { s.decoder.feed(text) })
+}
+
+/// Keys for the main task. While the body works, the second task is the one reading the keyboard,
+/// and it passes on what it read.
+priv fn next_keys(st: std.sync.Mutex<ScreenState>) -> Vec<octo.term.Key> needs { std.sys.Stdio, std.sys.Clock } {
+    let working = std.sync.Mutex.with<ScreenState, bool>(st, |mut s: ScreenState| -> bool { s.working })
+    if !working { return read_keys(st) }
+    std.sys.Clock.sleep(std.time.millis(30))
+    std.sync.Mutex.with<ScreenState, Vec<octo.term.Key>>(st, |mut s: ScreenState| -> Vec<octo.term.Key> {
+        let got = s.keys.clone()
+        s.keys = []
+        got
+    })
+}
+
+priv fn screen_tell(st: std.sync.Mutex<ScreenState>, text: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        let rows: Vec<str> = []
+        match octo.term.note_of(text) {
+            .Some(n) => {
+                s.free = n.free.clone()
+                // After Esc the steps still under way are not worth showing.
+                if !s.stop {
+                    let shown = octo.term.step(s.look, n.who, n.text)
+                    for r in shown.rows { rows.push(r.clone()) }
+                    if !shown.busy.is_empty() { s.busy = shown.busy.clone() }
+                }
+            },
+            .None => {
+                for r in octo.term.prose(s.look, text) { rows.push(r.clone()) }
+            },
+        }
+        if rows.len() == 0 { return "" }
+        let buf = wipe(mut s)
+        for r in rows {
+            buf.push(r)
+            buf.push("\r\n")
+        }
+        if s.working && !s.choosing { buf.push(show(mut s, busy_rows(s, now), 0, 0)) }
+        buf
+    })
+    put(out)
+}
+
+priv fn draw_input(st: std.sync.Mutex<ScreenState>, cmds: Vec<octo.term.Cmd>, hint: str) needs { std.sys.Stdio } {
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        let f = octo.term.input_frame(s.editor, s.look, if hint.is_empty() { status_text(s) } else { hint.clone() }, "ask for anything · / for commands", cmds)
+        let buf = wipe(mut s)
+        buf.push(show(mut s, f.rows, f.row, f.col))
+        buf
+    })
+    put("$out\x1b[?25h")
+}
+
+/// The input line. `.None` when the person leaves (Ctrl+D, or Ctrl+C twice).
+priv fn edit(st: std.sync.Mutex<ScreenState>, cmds: Vec<octo.term.Cmd>) -> Option<str> needs { std.sys.Stdio, std.sys.Process } {
+    enter(st)
+    draw_input(st, cmds, "")
+    let leaving = false
+    loop {
+        let keys = read_keys(st)
+        if keys.len() == 0 { continue }
+        let hint = ""
+        for k in keys {
+            let act = std.sync.Mutex.with<ScreenState, octo.term.Act>(st, |mut s: ScreenState| -> octo.term.Act { s.editor.press(k, cmds) })
+            match act {
+                .Submit { text } => {
+                    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+                        let buf = wipe(mut s)
+                        buf.push("\r\n")
+                        for r in octo.term.said_rows(s.look, text) {
+                            buf.push(r)
+                            buf.push("\r\n")
+                        }
+                        buf
+                    })
+                    put(out)
+                    return .Some(text.clone())
+                },
+                .Cancel => {
+                    if leaving {
+                        put(std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str { wipe(mut s) }))
+                        return .None
+                    }
+                    leaving = true
+                    hint = "press Ctrl+C again to leave"
+                },
+                .Eof => {
+                    put(std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str { wipe(mut s) }))
+                    return .None
+                },
+                .Clear => {
+                    std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {
+                        s.live = 0
+                        s.cur = 0
+                    })
+                    put("\x1b[2J\x1b[H")
+                },
+                .NextMode => {
+                    put(std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str { wipe(mut s) }))
+                    return .Some("/mode next")
+                },
+                .Redraw => leaving = false,
+                .None => {},
+            }
+        }
+        draw_input(st, cmds, hint)
+    }
+}
+
+/// A yes-or-no question as a menu. Answers "y", "a" (yes, and do not ask again) or "n".
+priv fn choose(st: std.sync.Mutex<ScreenState>, question: str, always: bool) -> str needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    enter(st)
+    let options: Vec<str> = if always { ["Yes", "Yes, and do not ask again in this session", "No"] } else { ["Yes", "No"] }
+    let last = options.len() - 1
+    std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {
+        s.choosing = true
+        s.keys = []
+    })
+    let at: u64 = 0
+    let picked = loop {
+        let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+            let buf = wipe(mut s)
+            buf.push(show(mut s, octo.term.choice_rows(s.look, question, options, at), at + 1, 0))
+            buf
+        })
+        put("$out\x1b[?25l")
+        let done: Option<u64> = loop {
+            let keys = next_keys(st)
+            if keys.len() == 0 { continue }
+            let hit: Option<u64> = .None
+            for k in keys {
+                match k {
+                    .Up => at = (at + last) % (last + 1),
+                    .Down => at = (at + 1) % (last + 1),
+                    .Tab => at = (at + 1) % (last + 1),
+                    .Enter => hit = .Some(at),
+                    .Esc => hit = .Some(last),
+                    .CtrlC => hit = .Some(last),
+                    .Text { s } => {
+                        let c = std.text.lower(s)
+                        if c == "y" || c == "1" { hit = .Some(0) }
+                        if c == "n" || c == "${last + 1}" { hit = .Some(last) }
+                        if always && (c == "a" || c == "2") { hit = .Some(1) }
+                    },
+                    _ => {},
+                }
+            }
+            break hit
+        }
+        if done is .Some(i) { break i }
+    }
+    let now = std.sys.Clock.now()
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        s.choosing = false
+        let buf = wipe(mut s)
+        let said = if picked == last { octo.term.yellow(s.look, "no") } else { octo.term.green(s.look, std.text.lower(options[picked])) }
+        buf.push("  ${octo.term.dim(s.look, "⎿ $question")} $said\r\n")
+        if s.working { buf.push(show(mut s, busy_rows(s, now), 0, 0)) }
+        buf
+    })
+    put(out)
+    if picked == last { "n" } else if always && picked == 1 { "a" } else { "y" }
+}
+
+priv fn screen_ask(st: std.sync.Mutex<ScreenState>, cmds: Vec<octo.term.Cmd>, prompt: str) -> Option<str> needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let p = prompt.trim()
+    // A question that ends in its choices is a menu; anything else is the input line.
+    for mark in ["[y/N/a]", "[y/N]", "[Y/n]"] {
+        if p.ends_with(mark) {
+            let question: str = p[0..p.len() - mark.len()].trim().clone()
+            return .Some(choose(st, question, mark == "[y/N/a]"))
+        }
+    }
+    edit(st, cmds)
+}
+
+priv fn screen_begin(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    enter(st)
+    let now = std.sys.Clock.now()
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        s.working = true
+        s.stop = false
+        s.keys = []
+        s.busy = "the brain is thinking"
+        s.t0 = now
+        s.tick = 0
+        let buf = wipe(mut s)
+        buf.push("\r\n")
+        buf.push(show(mut s, busy_rows(s, now), 0, 0))
+        buf
+    })
+    put("\x1b[?25l$out")
+}
+
+priv fn screen_pulse(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio, std.sys.Clock } {
+    let keys = read_keys(st)
+    let now = std.sys.Clock.now()
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        if !s.working { return "" }
+        s.tick += 1
+        if s.choosing {
+            for k in keys { s.keys.push(k.clone()) }
+            return ""
+        }
+        for k in keys {
+            if k == octo.term.Key.Esc || k == octo.term.Key.CtrlC { s.stop = true }
+        }
+        let buf = wipe(mut s)
+        buf.push(show(mut s, busy_rows(s, now), 0, 0))
+        buf
+    })
+    put(out)
+}
+
+priv fn screen_end(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio } {
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        s.working = false
+        s.choosing = false
+        wipe(mut s)
+    })
+    put("$out\x1b[?25h")
+}
+
+/// A person at an interactive terminal. `color` is false when the person asked for none (NO_COLOR).
+pub layer Person.Screen(cmds: Vec<octo.term.Cmd>, color: bool): octo.body.Person, Halt, Stage needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let st: std.sync.Mutex<ScreenState> = screen_new(color)
+    defer leave(st)
+
+    fn ask(prompt: str) -> Option<str> {
+        screen_ask(st, cmds, prompt)
+    }
+    fn tell(text: str) {
+        screen_tell(st, text)
+    }
+    fn armed() -> bool { true }
+    fn wanted() -> bool {
+        std.sync.Mutex.with<ScreenState, bool>(st, |mut s: ScreenState| -> bool { s.stop })
+    }
+    fn begin() {
+        screen_begin(st)
+    }
+    fn pulse() {
+        screen_pulse(st)
+    }
+    fn end() {
+        screen_end(st)
+    }
+    fn status(text: str) {
+        std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () { s.status = text.clone() })
+    }
+}

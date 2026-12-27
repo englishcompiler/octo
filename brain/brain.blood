@@ -2,17 +2,18 @@
 /// every function here needs only `Voice`, so no file can be read and no command run from this file.
 namespace octo.brain
 
-/// The limbs the brain can call, as the chat API's tool list. Two hands, two legs, and `finish`.
-pub const TOOLS: str = r#"[{"type":"function","function":{"name":"hand_run","description":"Run all tests, one test file, or one command. Returns failing tests with their assertion lines.","parameters":{"type":"object","properties":{"goal":{"type":"string","description":"what to run, in plain words"}},"required":["goal"]}}},{"type":"function","function":{"name":"leg_find","description":"Search the project for text. Returns matching lines and the file list.","parameters":{"type":"object","properties":{"what":{"type":"string","description":"what to look for: a name or a few words"}},"required":["what"]}}},{"type":"function","function":{"name":"leg_read","description":"Look inside one file: the lines that answer a question, or an exact line range.","parameters":{"type":"object","properties":{"path":{"type":"string"},"question":{"type":"string","description":"what you want to know about the file"},"lines":{"type":"string","description":"optional exact range such as 40-60; returns those lines as they are"}},"required":["path"]}}},{"type":"function","function":{"name":"hand_write","description":"Change one file according to a precise instruction. The checks run afterwards.","parameters":{"type":"object","properties":{"path":{"type":"string"},"instruction":{"type":"string"}},"required":["path","instruction"]}}},{"type":"function","function":{"name":"finish","description":"Stop and report the result. Only when the task is done and every test passes.","parameters":{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}}}]"#
+/// What the brain can call, as the chat API's tool list: two hands, two legs, and two ways to speak.
+pub const TOOLS: str = r#"[{"type":"function","function":{"name":"hand_run","description":"Run the tests, one test file, or one shell command. Returns the output.","parameters":{"type":"object","properties":{"goal":{"type":"string","description":"what to run, in plain words, or an exact command line such as: grep -c ERROR app.log"}},"required":["goal"]}}},{"type":"function","function":{"name":"leg_find","description":"Search the project for text. Returns matching lines and the file list.","parameters":{"type":"object","properties":{"what":{"type":"string","description":"what to look for: a name or a few words"}},"required":["what"]}}},{"type":"function","function":{"name":"leg_read","description":"Look inside one file: the lines that answer a question, or an exact line range.","parameters":{"type":"object","properties":{"path":{"type":"string"},"question":{"type":"string","description":"what you want to know about the file"},"lines":{"type":"string","description":"optional exact range such as 40-60; returns those lines as they are"}},"required":["path"]}}},{"type":"function","function":{"name":"hand_write","description":"Change one file, or create a new one, according to a precise instruction. The checks run afterwards.","parameters":{"type":"object","properties":{"path":{"type":"string"},"instruction":{"type":"string"}},"required":["path","instruction"]}}},{"type":"function","function":{"name":"finish","description":"Stop after changing things. Only when the task is done and every test passes.","parameters":{"type":"object","properties":{"summary":{"type":"string","description":"what you changed"}},"required":["summary"]}}},{"type":"function","function":{"name":"answer","description":"Reply to a question, or report what you found. Use this when the task asks for information, not for a change.","parameters":{"type":"object","properties":{"text":{"type":"string","description":"the complete answer"}},"required":["text"]}}}]"#
 
 /// What the brain is told about itself. `notes` is the project's own instruction file, if any.
 pub fn system_prompt(exact_cap: u64, exact_budget: u64, has_tests: bool, notes: str) -> str {
-    let out = "You are the brain of a body. You have no eyes and no hands of your own: you cannot read files or run commands.\nYou act only by calling limbs:\n- hand_run: run the tests (all, or one test file) or one command. Returns which tests fail and why.\n- leg_find: search the project for text. Returns matching lines with line numbers, and the list of files with their sizes.\n- leg_read: look inside one file. Always give a question (name the function you care about) to get the lines that matter, or give `lines` (for example \"40-60\") to get exactly those lines. An exact read returns at most $exact_cap lines, so ask questions to find the right place first.\n- hand_write: change one file. Give the path and a precise instruction: which function, what is wrong, and what the code must do instead. The hand sees the whole file.\n"
+    let out = "You are the brain of a body. You have no eyes and no hands of your own: you cannot read files or run commands.\nYou act only by calling limbs:\n- hand_run: run the tests (all, or one test file), or one shell command for looking, such as grep, awk, sort, uniq, wc, head. Write the exact command to have it run as written. Use it to count and filter large files.\n- leg_find: search the project for text. Returns matching lines with line numbers, and the list of files with their sizes.\n- leg_read: look inside one file. Always give a question (name the function or thing you care about) to get the lines that matter, or give `lines` (for example \"40-60\") to get exactly those lines. An exact read returns at most $exact_cap lines, so ask questions to find the right place first.\n- hand_write: change one file, or create a new one. Give the path and a precise instruction: for a change, which function, what is wrong, and what it must do instead; for a new file, everything it must contain. The hand sees only that file and your instruction.\n"
     if has_tests {
-        out.push("After every hand_write the tests run automatically and you are told the result. A change that makes things worse is undone for you.\nThe legs are weak: trust the quoted lines they return, not their opinions. The tests are correct and cannot be changed.\nWork in small steps: see which tests fail, find the code they exercise, read the exact lines, fix one cause at a time.\nCall finish only when the task is done and every test passes.")
+        out.push("After every hand_write the tests run automatically and you are told the result. A change that makes things worse is undone for you.\nThe legs are weak: trust the quoted lines they return, not their opinions. The tests are correct and cannot be changed.\nWork in small steps: see which tests fail, find the code they exercise, read the exact lines, fix one cause at a time.\n")
     } else {
-        out.push("This project has no test command, so after a hand_write read the changed lines back to check them.\nThe legs are weak: trust the quoted lines they return, not their opinions.\nWork in small steps: find the code, read the exact lines, change one thing at a time.\nCall finish only when the task is done.")
+        out.push("This project has no test command, so after a hand_write read the changed lines back to check them.\nThe legs are weak: trust the quoted lines they return, not their opinions.\nWork in small steps: find the facts, read the exact lines, change one thing at a time.\n")
     }
+    out.push("When the task is to change something, call finish when it is done${if has_tests { " and every test passes" } else { "" }}. When the task is a question or an investigation, gather the facts, write any file the task asks for with hand_write, then call answer with the complete reply.")
     if exact_budget > 0 {
         out.push("\nYou may read at most $exact_budget exact lines in this whole task. Spend them only to confirm the few lines you are about to change; use questions for everything else.")
     }
@@ -95,6 +96,31 @@ pub fn Mind.size(m: Mind) -> u64 {
     let n: u64 = 0
     for x in m.msgs { n += x.content.len() + x.calls.len() + 40 }
     n
+}
+
+/// The conversation as text, one message a line, so a chat can be picked up later.
+pub fn Mind.dump(m: Mind) -> str {
+    let rows: Vec<str> = []
+    for x in m.msgs { rows.push("{\"role\":${q(x.role)},\"content\":${q(x.content)},\"call_id\":${q(x.call_id)},\"calls\":${q(x.calls)}}") }
+    std.text.join(rows, "\n")
+}
+
+priv fn msg_of(row: str) -> Msg fails { std.json.Bad } {
+    let c = std.json.Cursor.new(row)
+    Msg { role: c.str_or("role", "")?, content: c.str_or("content", "")?, call_id: c.str_or("call_id", "")?, calls: c.str_or("calls", "")? }
+}
+
+/// A conversation written by `dump`. `.None` when the text is not one.
+pub fn Mind.load(text: str) -> Option<Mind> {
+    let msgs: Vec<Msg> = []
+    for row in text.lines() {
+        if !row.trim().is_empty() {
+            let m: Option<Msg> = try msg_of(row)
+            msgs.push(m ?? return .None)
+        }
+    }
+    if msgs.len() < 2 || msgs[0].role != "system" { return .None }
+    .Some(Mind { msgs })
 }
 
 /// Forget the oldest turns until the conversation fits `budget` bytes.

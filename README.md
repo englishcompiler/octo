@@ -1,8 +1,11 @@
 # dr-octo
 
-A small command-line coding agent, `octo`, built like a body: **one brain that cannot touch
+A small command-line agent, `octo`, built like a body: **one brain that cannot touch
 anything, two hands, two legs, and a spine that keeps the rules.** Each part can be a different
 model, and every model can be a free one running on your own machine.
+
+> `main` is on the way to 0.2 (model manager, one-command setup, a fuller terminal interface,
+> computer use). What is described below is what is built and tested today.
 
 ```
 you ── octo ──┐
@@ -52,6 +55,7 @@ then you are back to one model doing everything.
 | The brain can only call limbs | Permission mode: `read-only`, `ask`, `auto` |
 | Legs can only look | Protected paths, allowed and denied commands |
 | Hands act only through the gate | Test command, syntax-check command, turn and memory limits |
+| The brain ends a task with `finish` (checked by the tests) or `answer` (a reply) | |
 
 The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lock](#the-anatomy-lock).
 
@@ -68,57 +72,169 @@ The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lo
 
 ## Install
 
-dr-octo is written in [Blood](https://github.com/anomalyco/blood), pinned to version **0.0.25**.
-Blood is a young, pre-alpha language: it is pinned because a newer release may not compile this
-code. It builds on macOS (Apple Silicon) and Linux.
+```sh
+curl -fsSL https://raw.githubusercontent.com/englishcompiler/dr-octo/main/install.sh | sh
+```
+
+The installer puts one program, `octo`, in `~/.local/bin` and then runs `octo setup`. It installs
+nothing else. Where there is no ready-made binary for your system it builds octo from source,
+which needs the [Blood](https://github.com/anomalyco/blood) toolchain, version **0.0.25** (Blood
+is a young, pre-alpha language; the version is pinned because a newer one may not compile this
+code).
+
+From a checkout:
 
 ```sh
-# 1. Install the Blood toolchain (see its README), then:
 git clone https://github.com/englishcompiler/dr-octo && cd dr-octo
 blood test                          # the test suite, no models needed
 blood build octo.main.main -o octo  # one small binary
 sh scripts/anatomy.sh               # checks that no part reaches past its limits
-# 2. Put ./octo somewhere on your PATH.
 ```
 
-You also need at least one model server that speaks the OpenAI chat API
-(`/v1/chat/completions`). The brain's model must support tool calls.
+## Setup: one command
+
+```sh
+octo setup
+```
+
+`octo setup` looks at the machine and writes `~/.config/dr-octo/octo.toml`. It:
+
+1. reads the memory and free disk;
+2. finds the model runtimes that are installed (Splash, Fermion, apfel, Ollama, LM Studio);
+3. finds the models already on disk, with their real sizes, and the servers already answering;
+4. proposes a body from the models that fit the memory, and says why it chose each;
+5. starts the brain's model once to check that it answers, that it can call tools (a brain must),
+   and how wide its context window really is on this machine;
+6. writes the config, keeping any earlier one as a `.bak` copy.
+
+It asks before the test and before writing; `octo setup --yes` does not ask. Run it again whenever
+you add or remove a model: choices you already made are kept while those models are still there.
+
+```
+proposed body
+  brain: <the largest model that fits, on a runtime that can free memory without restarting>
+  hands: <the largest fitting model on another runtime; octo starts it when a hand works>
+  legs:  <a small model that can stay loaded next to a large one, or none: reflex only>
+```
+
+**On a machine with no model**, setup says which runtime and model it suggests for that much
+memory, with the download size and the install command, and asks before running anything.
+`octo setup --get MODEL` chooses a suggested model that is not downloaded yet; its runtime
+downloads it the first time its server starts.
+
+**How "fits" is decided.** A model fits when its weights × 1.15 + 1 GB is at most 70% of the
+machine's memory, and it is *heavy* when that is more than a quarter of the memory. octo never
+has two heavy models loaded at once. `octo models` shows the table for your machine.
+
+| Runtime | Models it serves | octo starts it | Tested here |
+|---|---|---|---|
+| Splash | GGUF and MLX models from Hugging Face | yes; it can free memory without stopping | yes |
+| Fermion | the Neutrino models | yes | yes |
+| apfel | the small model built into macOS 26 | yes | yes |
+| Ollama | models pulled with `ollama pull` | yes | **no**: written from its documentation |
+| LM Studio | models downloaded in LM Studio | no: start its server yourself | **no** |
+| anything else | any server with an OpenAI-style `/v1/chat/completions` | no: setup finds it if it is answering on port 8000, 8001, 8080, 1234 or 11434 | |
+
+**You do not have to start anything.** When a task needs a model whose server is not running,
+octo starts it, and stops it again when the task ends. To keep the brain loaded between tasks:
+
+```sh
+octo up      # start the body's servers now (large models one at a time: the hands' model waits)
+octo ps      # which models answer, who started them, how much memory their processes hold
+octo down    # stop the servers octo up started, and only those
+```
 
 ## First run
 
 ```sh
 cd your-project
-octo init      # writes a starter octo.toml: edit the models and the test command
-octo doctor    # is every slot's model reachable? is there enough memory?
+octo doctor    # is every slot's model reachable? which test command was found? enough memory?
 octo "The tests are failing. Find the causes and fix them."
+octo "Read access.log, find the attacks, and write report.md"
+octo "Which port does staging use?"
 ```
+
+A project needs no file of its own. `octo init` writes an optional `octo.toml` for settings that
+differ in that project.
 
 `octo` with no task opens a chat, where each line is a task and the brain remembers the earlier
-ones:
+ones. `octo --continue` (or `/resume` inside the chat) picks up the last conversation in that
+project.
+
+## The screen
+
+At a terminal, `octo` and `octo "task"` open an interactive screen. Piped output, scripts and
+every other command get plain lines instead (`--plain` or `OCTO_PLAIN=1` forces them).
 
 ```
-octo> why does test_bulk_discount fail?
-octo> fix it
-octo> /mode auto
-octo> /model legs=none
-octo> /undo
+dr-octo 0.2.0
+project /home/you/shop
+
+❯ The tests are failing. Find the causes and fix them.
+
+  tests before: 8 of 28 tests fail
+● hand_run  cat storehouse/pricing.py
+  ⎿ by reflex: exact command: cat storehouse/pricing.py
+● hand_write  storehouse/pricing.py · In bulk_discount_rate, change `if qty > minimum:` to…
+  ⎿ 9.8s in=1497 out=226 (coder)
+The hand changes storehouse/pricing.py:
+--- a/storehouse/pricing.py
++++ b/storehouse/pricing.py
+@@ line 54 @@
+     for minimum, tier_rate in BULK_TIERS:
+-        if qty > minimum:
++        if qty >= minimum:
+             rate = tier_rate
+  ⎿ kept: changed storehouse/pricing.py · all 28 tests pass
+⠸ the brain is thinking (6s · Esc to interrupt)
+  auto · brain big · hands coder · legs reflex · 34% memory free
 ```
+
+| Part | What it does |
+|---|---|
+| Input line | Edit with the arrow keys, Home/End, Ctrl+A/E/K/U/W and word moves (Alt+arrows). Up and Down recall earlier lines. A backslash before Enter, or Alt+Enter, starts a new line. Pasted text never submits by itself. |
+| `/` menu | Typing `/` lists the commands and filters as you type. Up/Down choose, Tab completes, Enter runs. |
+| Steps | Each limb call is one headline (`●`) with what came back under it (`⎿`). Housekeeping, such as models handing over memory, only changes the busy row. |
+| Changes | Every edit is shown as a coloured diff with the gate's verdict: kept, or undone and why. |
+| Approvals | In `ask` mode an edit or a command waits on a menu: **Yes**, **Yes, and do not ask again in this session** (edits only), **No**. `y`, `a`, `n` and the number keys work too; Esc is No. |
+| Busy row | What is working, for how long, and the hint that Esc stops it. |
+| Status row | The mode, the model in each slot, and the free memory. Shift+Tab steps the mode: ask → auto → read-only. |
+| Esc | Stops the work in progress. A model call is cancelled at once; a test run already started is allowed to finish. What was changed so far stays, and `/undo` puts it back. |
+| Leaving | Ctrl+D, or Ctrl+C twice, or `/quit`. |
+
+The screen only redraws its last few rows (the input, or the busy row). Everything above is
+ordinary output, so your terminal's own scrollback, search and copy keep working.
+
+If octo is ever killed from outside while the screen is open, the terminal can be left without
+echo. `stty sane` (typed blind, then Enter) puts it right.
 
 | Command | What it does |
 |---|---|
-| `octo "task"` or `octo -p "task"` | Run one task and exit. Exit code 0 only when the brain finished **and** the tests pass. |
+| `octo "task"` or `octo -p "task"` | Run one task and exit. Exit code 0 when the brain finished **and** the tests pass, or when it answered a question. |
 | `octo` | Chat. `/status`, `/model SLOT=MODEL`, `/mode MODE`, `/undo`, `/runs`, `/new`, `/quit`. |
+| `octo setup` | Find runtimes and models, propose a body, test the brain, write the machine's config. `--yes` does not ask; `--get MODEL` picks a suggested model. |
+| `octo models` | List the models on this machine, their sizes, and which fit its memory. |
+| `octo up`, `octo ps`, `octo down` | Start the body's model servers, show their state, stop the ones `octo up` started. |
 | `octo doctor` | Check models, config and memory. Exit code 1 if something is missing. |
-| `octo init` | Write a starter `octo.toml`. |
-| `octo undo` | Put back every file the last run changed. |
+| `octo init` | Write an optional `octo.toml` for this project. |
+| `octo undo` | Put back every file the last run changed, and remove the files it created. |
 | `octo runs` | List earlier runs and how they ended. |
+| `octo bench DIR` | Run every scenario in `DIR` and let each scenario's own check judge the result. See [Measuring your own models](#measuring-your-own-models). |
 
 Flags: `--dir PATH`, `--config PATH`, `--mode MODE`, `--set SLOT=MODEL` (repeatable), `--turns N`,
-`-q` (result only).
+`-q` (result only). For `bench`: `--runs N`, `--only NAME`, `--out DIR`.
 
 ## Configuration
 
-One file, `octo.toml`, looked for in the project folder and then in `~/.config/dr-octo/`.
+Two files with the same format, the second laid over the first:
+
+| File | Holds | Needed? |
+|---|---|---|
+| `~/.config/dr-octo/octo.toml` | the machine: models, which model sits in which slot, your usual permissions | one of the two must name a brain |
+| `./octo.toml` in the project | what differs for this project: its test command, its own permissions | optional |
+
+A key the project's file names wins; everything else stays as the machine's file has it.
+`--config PATH` uses another file in place of the machine's.
 
 ```toml
 [body]
@@ -148,11 +264,10 @@ context = 4096           # legs get the file in chunks that fit this
 
 [permissions]
 mode = "ask"
-protect = ["tests/", ".git/", ".env*"]
-allow_run = ["python3 *", "ls*"]
-deny_run = ["*sudo *", "*rm -rf*", "*git push*"]
+# protect, allow_run and deny_run have careful defaults (below). Name them to change them.
 
 [project]
+# All three are optional: see "Tests and checks are found for you".
 test = "python3 -m unittest discover -s tests -t ."
 test_one = "python3 -m unittest {file}"
 check = "python3 -m py_compile {file}"
@@ -182,6 +297,31 @@ before every call, so only one heavy model is ever loaded.
 In every mode `protect` paths are never changed and `deny_run` commands never run. A model cannot
 talk its way past either: the check is a string match in the gate, made after the model has spoken.
 
+**The defaults.**
+
+- `protect`: `tests/`, `test/`, `*_test.go`, `*.test.js`, `*.test.ts`, `test_*.py`, `.git/`, `.env*`
+  and octo's own `.octo/`. Tests are the judge, so no hand may edit them.
+- `allow_run`: commands that only look and count: `grep`, `rg`, `awk`, `sed -n`, `sort`, `uniq`,
+  `wc`, `head`, `tail`, `cut`, `tr`, `cat`, `ls`, `find`, `jq`, `diff`, `du`, `nl`, `column`, `echo`.
+- `deny_run`: `sudo`, `rm -rf`, `git push`, `git reset --hard`, piping a download into a shell, and
+  the ways a looking command can write or start another (`find -exec`/`-delete`, `sed -i`,
+  `sort -o`, awk's `system()` and its output redirection).
+
+**How a command is checked.** The gate takes the line apart at `|`, `;` and `&`. *Every* part must
+match `allow_run`, so `grep x f | sh` does not pass on the strength of its first word. A line that
+redirects output to a file, uses command substitution, names a path outside the project (`/…`,
+`~`, `../`) or a hidden file needs your yes in `ask` mode and is refused in `auto`. This catches
+mistakes; it is not a sandbox.
+
+**Tests and checks are found for you.** With no `test` key, octo looks at the project's file
+names: `go.mod` → `go test ./...`; `Cargo.toml` → `cargo test`; `*.test.js` → `npm test` or
+`node --test`; `tests/test_*.py` → `unittest` (or `pytest` when there is a `conftest.py`);
+`tests/run.sh` → `sh tests/run.sh`. `octo doctor` shows what it found; `test = "off"` stops it
+looking. The syntax check after an edit is picked by the file's ending (`.py`, `.go`, `.js`,
+`.sh`, `.json`) unless `check` names one command for all files, or `"off"`. Test results from
+unittest, pytest, `go test`, `node --test`, TAP and plain `PASS`/`FAIL` lines are understood, so
+the gate can count failures before and after an edit.
+
 **Project notes.** If the project has an `AGENTS.md`, its first 1,500 characters are given to the
 brain as notes.
 
@@ -195,20 +335,27 @@ brain as notes.
    names the project really defines, then the spine searches and reports `file:line`.
 4. `leg_read` answers a question about one file. The leg returns line numbers; the spine quotes
    those lines, plus the body of any function the question names. An exact range (`lines: "40-60"`)
-   needs no model at all.
-5. `hand_write` edits one file. The hand replies with search-and-replace blocks; the spine applies
-   them only if every block matches exactly once. The gate then asks you (in `ask` mode), runs the
-   syntax check, runs the tests, and **undoes the edit if more tests fail than before**.
+   needs no model at all. A file too large to read end to end is filtered first: only the parts
+   that mention the question's words go to the leg, and the brain is told to count and filter the
+   whole file with a command instead.
+5. `hand_write` edits one file, or creates one that is not there yet. For an edit the hand replies
+   with search-and-replace blocks, and the spine applies them only if every block matches exactly
+   once; for a new file it writes the whole file. The gate then asks you (in `ask` mode), runs
+   the syntax check, runs the tests, and **undoes the change if more tests fail than before, or if
+   tests that could run before cannot run at all now**.
 6. `hand_run` runs the tests, one test file, or one command. "Run the tests" is a reflex and costs
-   no model call.
+   no model call; so is an exact command line (`grep -c ' 401 ' access.log | sort | uniq -c`),
+   which runs as written once the gate allows it.
 7. `finish` is only accepted after the gate has run the tests. If they fail, the brain is told so
-   and sent back (twice at most).
+   and sent back (twice at most). `answer` ends a task that asked for information: the reply is
+   printed in full and kept in the run's folder, and no test has to agree with it.
 8. The spine also: tells the brain to act after six turns of only looking, stops a brain that
    repeats the same call four times, and waits when free memory drops under the limit.
 
 Every step is written to `.octo/runs/<time>/trace.jsonl`, with a `summary.json` (turns, edits kept
 and undone, seconds and tokens per part, how often a reflex had to stand in for a model). The first
-version of every changed file is kept there too, which is what `octo undo` restores.
+version of every changed file is kept there too, which is what `octo undo` restores; a file the
+run created is removed by it.
 
 ## The anatomy lock
 
@@ -254,22 +401,90 @@ What is its own: the brain has no tools except its limbs, and that is enforced b
 
 ```
 body/     the anatomy: roles, the five services, stand-ins for tests
-brain/    the prompt, the five limb tools, the conversation
+brain/    the prompt, the limb tools, `finish` and `answer`, the conversation
 legs/     leg_find and leg_read
 hands/    hand_write and hand_run
 reflex/   no-model helpers: quoting lines, outlines, edit blocks, patterns, test reports
 spine/    the loop, the config, and the real machine: gate, voice, eyes, ledger, vitals
+term/     what the screen shows, as pure functions: keys, the input line, colours, step rows
+supply/   the model manager: runtime adapters, what fits, proposing a body (not part of the body)
 main.blood    the command line
+setup.blood   `octo setup`, `models`, `up`, `down`, `ps`
+bench.blood   `octo bench`
+install.sh    the installer
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 2,800 lines of Blood, 700 lines of tests, one 2.4 MB binary. Each folder has its own `*_tests.blood`.
+About 5,500 lines of Blood, 1,300 lines of tests, one 2.9 MB binary. Each folder has its own
+`*_tests.blood`; `scripts/anatomy.sh` checks the lock and `scripts/screen_check.sh` drives the
+screen in a real terminal.
+
+## Measuring your own models
+
+Whether a body is any good depends on the models in it and on your kind of work. `octo bench`
+measures that instead of guessing. A scenario is a folder:
+
+```
+my-scenarios/
+  01-fix-the-parser/
+    scenario.toml    # task = "Some parser tests are failing. Find the causes and fix them."
+                     # optional: turns = 25
+    files/           # the project exactly as the body should find it
+    check.sh         # the judge. Called as: sh check.sh <work-folder> <answer-file>
+                     # exit code 0 = pass; on failure its last line says why
+```
+
+For each scenario octo copies `files/` to a fresh folder, runs the task there in `auto` mode, and
+then runs `check.sh` on the result. The body never sees `check.sh`, so it cannot please the judge
+except by doing the work. The second argument is a file holding the brain's closing words, for
+tasks whose result is an answer.
+
+```sh
+octo bench my-scenarios                      # every scenario once
+octo bench my-scenarios --runs 3             # three times each: local models vary from run to run
+octo bench my-scenarios --only parser        # only scenarios whose name contains "parser"
+octo bench my-scenarios --set legs=none      # the same work with another body, to compare
+```
+
+It prints one row per scenario (passes, average time and turns, the judge's reason for the last
+failure) and writes `results.jsonl`, `table.txt`, each run's work folder and each answer under
+`my-scenarios/.results/<time>/`, or under `--out DIR`.
+
+Write the judge to check the *outcome* (the tests pass, the report names the right address, the
+config parses) and to refuse shortcuts (a changed test file, a deleted check). A scenario is only
+useful if it fails untouched and passes with a correct solution: test both before trusting it.
 
 ## Measured
 
-Small samples, one laptop with 16 GB of memory, three free local models: a 2-bit quantised model
-as the brain (its server can release memory on request), a code model for both hands (started on
-demand), and a small on-device model for both legs.
+Small samples, one laptop with 16 GB of memory and no fan, three free local models: a 2-bit
+quantised model as the brain (its server can release memory on request), a code model for both
+hands (started on demand), and the small on-device model for both legs.
+
+### Thirteen kinds of task (0.2.0-dev, before any tuning)
+
+Thirteen scenarios run with `octo bench`, once each per body. They are not part of this
+repository. They cover bug fixes in Python, Go and JavaScript projects, configuration files and
+shell scripts repaired until a checker accepts them, log investigations that end in a written
+report, and a plain question about a file. Each has a judge the body never sees.
+
+| Legs | Scenarios passed | Total time | Median per scenario | Brain turns | Lowest free memory |
+|---|---|---|---|---|---|
+| none (reflex only) | 13 of 13 | 1,216 s | 74 s | 2 to 18 | 15% |
+| small model | 13 of 13 | 1,310 s | 84 s | 2 to 29 | 9% |
+
+- One scenario in the reflex pass was first marked as failed by a fault in its judge (it refused a
+  correct answer that also mentioned the old value). The judge was corrected and the same answer
+  passes; the table counts it as passed.
+- The gate undid one edit in these 26 runs (it took the failing tests from 4 to 11), and the body
+  went on to pass that scenario. That is the first time the undo rule was exercised by a real
+  model mistake.
+- The slowest scenario was a log investigation: 430 s with reflex legs, 261 s with model legs.
+  The brain kept sending the hands goals in prose where an exact command would have run without
+  a model. Every other scenario took under two and a half minutes.
+- The small model answered all 38 leg calls without an error, but model legs were slower in 8 of
+  13 scenarios, faster in 3, and left less memory free.
+
+### One task, many runs (0.1.0)
 
 Task: `examples/storehouse` (545 lines of Python, 28 tests, 8 failing because of two planted bugs).
 Prompt: *"The tests are failing. Find the causes and fix them."*
@@ -279,16 +494,16 @@ Prompt: *"The tests are failing. Find the causes and fix them."*
 | small model | 6 | 6 | 69 to 119 s | 7 to 11 | 13 to 14% |
 | none (reflex only) | 3 | 3 | 46 to 77 s | 6 | 21% |
 
-What these numbers do and do not show:
+### What these numbers do and do not show
 
-- The body holds together on real local models: every run ended with all 28 tests passing, and
-  the hands' server was started and stopped around each edit so the two large models never shared
-  memory.
-- On this small task the model legs cost time and memory and did not raise the success rate. They
-  should start to pay off when files are too large for the brain to read; that is not measured yet.
-- No edit was undone and no `finish` was pushed back in these runs, so those two rules have been
-  exercised by the test suite only, not yet by a real model mistake.
-- There is no comparison with a single model working alone on the same task.
+- The body holds together on real local models across different kinds of work, and the two large
+  models never shared memory: the hands' server was started and stopped around each piece of work.
+- Model legs have not yet earned their cost. On tasks of this size the brain can be shown the
+  exact lines it asks for, which is faster and at least as reliable. Legs should start to pay off
+  when files are too large for the brain to read; that is not measured yet.
+- One run per scenario is a thin sample: local models vary from run to run. Use `--runs 3` or more
+  before drawing conclusions about your own models.
+- There is no comparison with a single model working alone on the same tasks.
 
 ## Limits, honestly
 
@@ -303,6 +518,11 @@ What these numbers do and do not show:
 - **One edit at a time, one file per edit.** There is no parallel work and no multi-file refactor
   tool.
 - **Not a sandbox.** `allow_run` commands run as you, in your project folder. Keep the list short.
+- **Tested on one kind of machine.** Everything above ran on macOS on Apple Silicon. The Ollama and
+  LM Studio adapters and the download of a suggested model are written but not yet run by the
+  author. Linux should work wherever Blood does; that is not tested either.
+- **The memory rule assumes one machine.** "Fits" is worked out from this machine's memory, even
+  for a model served from elsewhere.
 
 ## License
 

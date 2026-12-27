@@ -87,6 +87,8 @@ pub service Grip {
     fn may_write(path: str) fails { Refused };
     /// Replace one file's text. The gate checks permission, runs the tests, and undoes a change that makes things worse.
     fn write(path: str, text: str) -> Change fails { Refused };
+    /// Whether this exact line would run without asking anyone: every part allowed, nothing denied.
+    fn may_run(line: str) fails { Refused };
     /// Run one shell line in the project root.
     fn run(line: str) -> Ran fails { Refused };
     /// Run the project's tests: all of them (`""`) or one test file.

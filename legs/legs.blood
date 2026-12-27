@@ -6,6 +6,9 @@
 namespace octo.legs
 
 /// How far the legs may go for one task.
+/// Lines per exact read when no model sits in the reading leg.
+pub const NO_LEG_CAP: u64 = 250
+
 pub struct Reach {
     /// Most lines one exact read returns.
     exact_cap: u64 = 60
@@ -16,6 +19,8 @@ pub struct Reach {
     chunk_bytes: u64 = 4500
     /// Path patterns left out of the name index.
     skip: Vec<str> = []
+    /// Most chunks of one file a leg reads for one question. A larger file is filtered first.
+    max_chunks: u64 = 6
 }
 
 pub struct Sym {
@@ -183,6 +188,12 @@ pub fn find(what: str, reach: Reach) -> str needs { octo.body.Voice, octo.body.E
 }
 
 /// leg_read: the lines of one file that answer a question, or an exact range.
+/// How many lines one exact read returns. The cap exists to send the brain to its reading leg;
+/// a body with no model in that slot has no other way to look, so it gets more.
+pub fn exact_cap(reach: Reach) -> u64 needs { octo.body.Voice } {
+    if octo.body.Voice.fitted(.LegRead) { reach.exact_cap } else { std.num.max(reach.exact_cap, NO_LEG_CAP) }
+}
+
 pub fn read(path: str, question: str, lines: str, mut reach: Reach) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Ledger } {
     let text = octo.body.Eyes.read(path) catch {
         octo.body.Blind { why } => return "cannot read $path: $why\nfiles in project:\n${std.text.join(file_list(), "\n")}",
@@ -193,7 +204,8 @@ pub fn read(path: str, question: str, lines: str, mut reach: Reach) -> str needs
     if octo.reflex.parse_range(lines) is .Some(r) {
         // Reflex: an exact request needs no model.
         let a = r.0
-        let b = std.num.min(std.num.min(r.1, a + reach.exact_cap - 1), all.len())
+        let cap = exact_cap(reach)
+        let b = std.num.min(std.num.min(r.1, a + cap - 1), all.len())
         if reach.exact_budget > 0 {
             if reach.exact_used >= reach.exact_budget {
                 octo.body.Ledger.note("leg_read", "REFUSED exact read: budget of ${reach.exact_budget} lines used up")
@@ -203,15 +215,15 @@ pub fn read(path: str, question: str, lines: str, mut reach: Reach) -> str needs
             reach.exact_used += if b >= a { b - a + 1 } else { 0 }
         }
         octo.body.Ledger.note("leg_read", "REFLEX exact lines $a-$b of $path")
-        let out: Vec<str> = [head, "lines $a-$b as they are (at most ${reach.exact_cap} lines per exact read):"]
-        out.append_move(move octo.reflex.numbered(all, octo.reflex.span(a, b), reach.exact_cap))
+        let out: Vec<str> = [head, "lines $a-$b as they are (at most $cap lines per exact read):"]
+        out.append_move(move octo.reflex.numbered(all, octo.reflex.span(a, b), cap))
         return std.text.join(out, "\n")
     }
     if !octo.body.Voice.fitted(.LegRead) {
         // No model in this slot: the brain reads the file itself.
         octo.body.Ledger.note("leg_read", "REFLEX whole file $path, ${all.len()} lines")
-        let out: Vec<str> = [head, "whole file:"]
-        out.append_move(move octo.reflex.numbered(all, octo.reflex.span(1, all.len()), 400))
+        let out: Vec<str> = [head, if all.len() > 400 { "the first 400 lines (give `lines` for another part, or use hand_run with an exact grep or awk command to filter):" } else { "whole file:" }]
+        out.append_move(move octo.reflex.numbered(all, octo.reflex.span(1, std.num.min(all.len(), 400)), 400))
         return std.text.join(out, "\n")
     }
     if ask.is_empty() {
@@ -225,17 +237,53 @@ pub fn read(path: str, question: str, lines: str, mut reach: Reach) -> str needs
     for w in octo.reflex.keywords(ask) { words.push(std.text.lower(w)) }
     let picks: Vec<u64> = []
     let opinions: Vec<str> = []
-    let first: u64 = 1
-    while first <= all.len() {
-        // One chunk: as many numbered lines as fit the leg's window.
-        let body = ""
-        let last = loop (n: u64 = first, size: u64 = 0) {
+    // Cut the file into chunks that fit the leg's window.
+    let spans: Vec<(u64, u64)> = []
+    let start: u64 = 1
+    while start <= all.len() {
+        let last = loop (n: u64 = start, size: u64 = 0) {
             if n > all.len() { break n - 1 }
             let cost = all[n - 1].len() + 6
-            if size + cost > reach.chunk_bytes && n > first { break n - 1 }
-            body.push("$n: ${all[n - 1]}\n")
+            if size + cost > reach.chunk_bytes && n > start { break n - 1 }
             continue(n + 1, size + cost)
         }
+        spans.push((start, last))
+        start = last + 1
+    }
+    // Reflex: a large file is not read end to end. Only the parts that mention the question's words go to the leg.
+    let total = spans.len()
+    if total > reach.max_chunks {
+        let hits: Vec<u64> = []
+        for sp in spans {
+            let n: u64 = 0
+            for i in sp.0..=sp.1 {
+                let low = std.text.lower(all[i - 1])
+                if words.any({ w => low.contains(w) }) { n += 1 }
+            }
+            hits.push(n)
+        }
+        let keep: Vec<bool> = []
+        for _ in 0..total { keep.push(false) }
+        for _ in 0..reach.max_chunks {
+            let best = total
+            for i in 0..total {
+                if !keep[i] && hits[i] > 0 && (best == total || hits[i] > hits[best]) { best = i }
+            }
+            if best < total { keep[best] = true }
+        }
+        let chosen: Vec<(u64, u64)> = []
+        for i in 0..total {
+            if keep[i] { chosen.push(spans[i]) }
+        }
+        // No part mentions the question's words: look at the start, which usually says what the file is.
+        if chosen.len() == 0 { chosen.push(spans[0]) }
+        spans = chosen
+    }
+    for sp in spans {
+        let first = sp.0
+        let last = sp.1
+        let body = ""
+        for n in first..=last { body.push("$n: ${all[n - 1]}\n") }
         let user = "<file name=\"$path\" lines=\"$first-$last\">\n$body</file>\n\nQuestion: $ask\n\nReply with a one-sentence answer and the line numbers (at most 8) of the lines that matter most for the question. If nothing here is relevant, give an empty list."
         let got = ask_json(.LegRead, "You find the lines of a source file that answer a question. Use only the text given.", user, READ_SCHEMA)
         let good: Vec<u64> = []
@@ -260,7 +308,6 @@ pub fn read(path: str, question: str, lines: str, mut reach: Reach) -> str needs
             picks.push(n)
             picks.push(n + 1)
         }
-        first = last + 1
     }
     // Reflex: a function the question names is always quoted, whatever the leg said.
     let named: Vec<str> = []
@@ -274,6 +321,9 @@ pub fn read(path: str, question: str, lines: str, mut reach: Reach) -> str needs
         }
     }
     let out: Vec<str> = [head]
+    if total > spans.len() {
+        out.push("this file is large: only ${spans.len()} of its $total parts were read (the ones that mention your question's words). To count or filter the whole file, use hand_run with an exact command such as grep, awk, sort | uniq -c.")
+    }
     if opinions.len() > 0 {
         out.push("the leg's opinion (unchecked):")
         for o in opinions { out.push("  $o") }

@@ -115,3 +115,37 @@ test "a mute brain ends the task with the reason" {
         assert out.text == "the brain went quiet: the script has no more replies"
     }
 }
+
+test "answer ends the task with the brain's own words, and the gate has nothing to check" {
+    let script: Vec<str> = [
+        calls("leg_read", "{\"path\":\"inv.py\",\"lines\":\"1-1\"}"),
+        calls("answer", "{\"text\":\"RATE is 5.\"}"),
+    ]
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        let mind = octo.brain.Mind.new("you are the brain", "what is RATE?")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.done && out.answered && out.answer == "RATE is 5."
+        assert out.text == "brain answered: RATE is 5." && out.turns == 2 && out.pushbacks == 0
+    }
+}
+
+test "a brain that only looks at a project with nothing failing is told to write or answer" {
+    let look = calls("leg_find", "{\"what\":\"RATE\"}")
+    let script: Vec<str> = [calls("hand_write", "{\"path\":\"inv.py\",\"instruction\":\"subtract reserved\"}"), says(FIX)]
+    script.append_move(move times(look, 3))
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        // After the write nothing fails and something was changed: looking on is not being stuck.
+        let mind = octo.brain.Mind.new("s", "t")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan { turns: 4 }, mut mind, mut reach)
+        assert out.writes == 1 && out.nudges == 0
+    }
+    provide { octo.body.Voice.Script(times(calls("hand_run", "{\"goal\":\"run the tests\"}"), 2)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm } {
+        let mind = octo.brain.Mind.new("s", "t")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan { turns: 4 }, mut mind, mut reach)
+        assert out.nudges == 1
+        assert octo.body.ScriptCtrl.asked()[1].contains("3 turns remain. If you know one cause, fix it now with hand_write")
+    }
+}

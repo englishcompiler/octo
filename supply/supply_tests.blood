@@ -1,0 +1,124 @@
+namespace octo.supply
+
+priv fn laptop() -> Machine {
+    Machine { os: "macos", arch: "arm64", ram_mb: 16384, disk_free_mb: 200_000 }
+}
+
+/// A laptop's shelf: two builds of one large model (one too large), a second large model, one not
+/// downloaded yet, and the small model built into the system.
+priv fn shelf() -> Vec<Found> {
+    [
+        Found { kind: "splash", id: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", size_mb: 8715 },
+        Found { kind: "splash", id: "unsloth/Inkling-2-Mini-GGUF:UD-IQ3_XXS", size_mb: 11123 },
+        Found { kind: "fermion", id: "neutrino-2", size_mb: 4617, context: 32000 },
+        Found { kind: "fermion", id: "neutrino-8b", on_disk: false, context: 32000 },
+        Found { kind: "apfel", id: "apple-foundationmodel", context: 4096, url: "http://127.0.0.1:11434/v1" },
+    ]
+}
+
+test "what fits a machine and what is heavy on it" {
+    let m = laptop()
+    assert fits(m, Found { kind: "splash", id: "a", size_mb: 8715 }) && !fits(m, Found { kind: "splash", id: "a", size_mb: 11123 })
+    assert fits(Machine { ram_mb: 32768 }, Found { kind: "splash", id: "a", size_mb: 11123 })
+    assert is_heavy(m, Found { kind: "fermion", id: "n", size_mb: 4617 }) && !is_heavy(m, Found { kind: "apfel", id: "apple-foundationmodel" })
+    assert size_text(8715) == "8.5 GB" && size_text(480) == "480 MB" && size_text(0) == "built in"
+}
+
+test "helper files that sit next to a model are not chat models" {
+    for id in ["mmproj-Inkling-2-Mini-F16.gguf", "Inkling-2-Mini-LoRA.gguf", "unsloth/bge-small-en-v1.5-GGUF", "neutrino-2-draft-mac-v4.weights", "dspark-Inkling-2-Mini-Q8_0.gguf"] {
+        assert !is_chat(id)
+    }
+    assert is_chat("unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL") && is_chat("neutrino-2")
+}
+
+test "a row of the cache listing becomes a model Splash can serve" {
+    let f = gguf_found("8924160\tmodels--unsloth--Inkling-2-Mini-GGUF/snapshots/8078d1/Inkling-2-Mini-UD-Q2_K_XL.gguf") ?? Found { kind: "", id: "" }
+    assert f.kind == "splash" && f.id == "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL" && f.size_mb == 8715
+    assert gguf_found("623616\tmodels--unsloth--Inkling-2-Mini-GGUF/snapshots/80/mmproj-F16.gguf") is .None
+    assert gguf_found("not a row") is .None
+    let odd = gguf_found("1048576\tmodels--org--Some-Model-GGUF/snapshots/1/other-name.gguf") ?? Found { kind: "", id: "" }
+    assert odd.id == "org/Some-Model-GGUF" && odd.size_mb == 1024
+    assert size_mb_of("4.7", "GB") == 4812 && size_mb_of("812", "MB") == 812
+}
+
+test "short names for the config" {
+    assert short_name("unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL") == "inkling-2-mini" && short_name("Org/A-Very-Long-Model-Name-Indeed-GGUF") == "a-very-long-model-name-indee"
+    assert short_name("neutrino-2") == "neutrino-2" && short_name("llama3.2:3b") == "llama3-2" && short_name("///") == "model"
+    assert port_of("http://127.0.0.1:8000/v1") == 8000 && port_of("http://localhost/v1") == 0
+}
+
+test "the body proposed for a laptop with two large models and a small one" {
+    let b = propose(laptop(), shelf(), [])
+    let brain = b.brain ?? Found { kind: "", id: "" }
+    let hands = b.hands ?? Found { kind: "", id: "" }
+    let legs = b.legs ?? Found { kind: "", id: "" }
+    // The model that does not fit and the one that is not downloaded are passed over.
+    assert brain.id == "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL" && hands.id == "neutrino-2" && legs.id == "apple-foundationmodel"
+    assert b.why[0].contains("can free memory without restarting") && b.why[1].contains("another runtime")
+}
+
+test "with one model the hands share it, and with none there is no body" {
+    let one = propose(laptop(), [Found { kind: "fermion", id: "neutrino-2", size_mb: 4617, context: 32000 }], [])
+    assert (one.brain ?? Found { kind: "", id: "" }).id == "neutrino-2" && (one.hands ?? Found { kind: "", id: "" }).id == "neutrino-2" && one.legs is .None
+    assert one.why[2].starts_with("legs: none")
+    // A small model alone cannot be the brain: its window is too narrow for a conversation.
+    let small = propose(laptop(), [Found { kind: "apfel", id: "apple-foundationmodel", context: 4096 }], [])
+    assert small.brain is .None && small.why[0].starts_with("no chat model")
+    // LM Studio's server is not octo's to start, so its models count only while it answers.
+    let lm = Found { kind: "lmstudio", id: "pub/model", size_mb: 5000 }
+    assert propose(laptop(), [lm.clone()], []).brain is .None
+    lm.url = "http://127.0.0.1:1234/v1"
+    assert propose(laptop(), [lm], []).brain is .Some(_)
+}
+
+test "a choice the person already made is kept while the model is still there" {
+    let b = propose(laptop(), shelf(), ["neutrino-2", "neutrino-2", ""])
+    assert (b.brain ?? Found { kind: "", id: "" }).id == "neutrino-2" && b.why[0].ends_with("kept from the existing config")
+    assert (b.hands ?? Found { kind: "", id: "" }).id == "neutrino-2"
+    // A model that is gone is not kept.
+    let gone = propose(laptop(), shelf(), ["someone/Old-Model:Q4", "", ""])
+    assert (gone.brain ?? Found { kind: "", id: "" }).id.starts_with("unsloth/")
+    // With no earlier choice, a model that is being served right now comes before a larger one on disk.
+    let live: Vec<Found> = [
+        Found { kind: "splash", id: "a/Big-GGUF:Q4", size_mb: 8700 },
+        Found { kind: "splash", id: "a/Daily-GGUF:Q2", size_mb: 8200, url: "http://127.0.0.1:8000/v1", context: 66000 },
+    ]
+    let used = propose(laptop(), live, [])
+    assert (used.brain ?? Found { kind: "", id: "" }).id == "a/Daily-GGUF:Q2" && used.why[0].ends_with("being served right now")
+}
+
+test "the config written for a proposed body parses and says how each server starts" {
+    let text = render(laptop(), propose(laptop(), shelf(), []), "ask")
+    let c = octo.spine.Config.parse(text)?
+    assert c.slot(.Brain) == "inkling-2-mini" && c.slot(.HandWrite) == "neutrino-2" && c.slot(.HandRun) == "neutrino-2"
+    assert c.slot(.LegFind) == "apfel" && c.slot(.LegRead) == "apfel" && c.mode == "ask"
+    let brain = c.model_for(.Brain) ?? fail octo.spine.BadConfig { why: "no brain" }
+    assert brain.heavy && brain.url == "http://127.0.0.1:8000/v1" && brain.release == "http://127.0.0.1:8000/v1/memory/release"
+    assert brain.start.starts_with("splash serve --model unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL --port 8000") && brain.ready_seconds == 180
+    let hand = c.model_for(.HandWrite) ?? fail octo.spine.BadConfig { why: "no hand" }
+    assert hand.heavy && hand.start == "fermion serve neutrino-2 --port 8001 --effort low --ctx 32k" && hand.release == "" && hand.context == 32000
+    let leg = c.model_for(.LegRead) ?? fail octo.spine.BadConfig { why: "no leg" }
+    assert !leg.heavy && leg.id == "apple-foundationmodel" && leg.url == "http://127.0.0.1:11434/v1" && leg.context == 4096
+    assert render(laptop(), Body {}, "ask") == ""
+}
+
+test "two models of one runtime get two ports, and legs left to reflex are written as none" {
+    let two: Vec<Found> = [
+        Found { kind: "splash", id: "a/Big-GGUF:Q4", size_mb: 8000 },
+        Found { kind: "ollama", id: "coder:7b", size_mb: 4500 },
+    ]
+    let text = render(laptop(), propose(laptop(), two, []), "auto")
+    let c = octo.spine.Config.parse(text)?
+    assert c.slot(.Brain) == "big" && c.slot(.HandWrite) == "coder" && c.slot(.LegRead) == "" && c.mode == "auto"
+    let hand = c.model_for(.HandWrite) ?? fail octo.spine.BadConfig { why: "no hand" }
+    assert hand.start == "env OLLAMA_HOST=127.0.0.1:11434 ollama serve" && hand.id == "coder:7b"
+}
+
+test "what octo offers a machine with nothing on it" {
+    let o = best_offer(laptop()) ?? Offer { kind: "", id: "", size_mb: 0, context: 0 }
+    assert o.kind == "splash" && fits(laptop(), Found { kind: o.kind.clone(), id: o.id.clone(), size_mb: o.size_mb })
+    // No one-line install is known for Splash on Linux, so a Linux machine is offered what can be installed there.
+    let linux = best_offer(Machine { os: "linux", arch: "x86_64", ram_mb: 16384, disk_free_mb: 100_000 }) ?? Offer { kind: "", id: "", size_mb: 0, context: 0 }
+    assert linux.kind == "fermion"
+    assert best_offer(Machine { os: "macos", ram_mb: 4096 }) is .None
+}

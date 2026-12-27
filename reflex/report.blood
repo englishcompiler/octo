@@ -109,14 +109,88 @@ priv fn pytest_report(code: u64, lines: Vec<str>) -> Option<octo.body.Tests> {
     .Some(octo.body.Tests { ran, failing, text: "${failing.len()} of $ran tests fail:\n$shown" })
 }
 
+/// How one output line marks a test: `kind` 1 for a failure, 2 for a pass, 0 for neither.
+priv struct Mark {
+    kind: u8 = 0
+    name: str = ""
+}
+
+/// A test's name without the timing that some runners append, such as " (0.01s)".
+priv fn bare_name(rest: str) -> str {
+    let t = rest.trim()
+    if t.ends_with(")") {
+        let cut = std.text.rfind(t, " (") ?? t.len()
+        return t[0..cut].trim()
+    }
+    t
+}
+
+/// Result markers shared by Go, Node, TAP and most hand-written shell test scripts.
+priv fn mark(line: str) -> Mark {
+    // Go prints package summaries such as "ok  <tab>pkg", and Node a heading "failing tests:": those are not tests.
+    if line.contains("\t") || line.trim().ends_with(":") { return Mark {} }
+    for p in ["--- FAIL: ", "FAIL: ", "FAIL ", "not ok ", "✖ "] {
+        if line.starts_with(p) { return Mark { kind: 1, name: bare_name(line[p.len()..]) } }
+    }
+    for p in ["--- PASS: ", "PASS: ", "PASS ", "ok ", "✔ "] {
+        if line.starts_with(p) { return Mark { kind: 2, name: bare_name(line[p.len()..]) } }
+    }
+    Mark {}
+}
+
+/// Output that marks each test with a word or sign at the start of a line.
+priv fn marked_report(code: u64, lines: Vec<str>) -> Option<octo.body.Tests> {
+    let failing: Vec<str> = []
+    let passing: Vec<str> = []
+    let last: Vec<u64> = []
+    for i in 0..lines.len() {
+        let m = mark(lines[i])
+        if m.kind == 1 && !m.name.is_empty() {
+            let at = failing.index_of(m.name) ?? failing.len()
+            if at == failing.len() {
+                failing.push(m.name.clone())
+                last.push(i)
+            } else {
+                // Node lists each failure twice: the second time with the reason under it.
+                last[at] = i
+            }
+        } else if m.kind == 2 && !m.name.is_empty() && !passing.contains(m.name) {
+            passing.push(m.name.clone())
+        }
+    }
+    let ran = failing.len() + passing.len()
+    if ran == 0 { return .None }
+    if code == 0 && failing.len() == 0 { return .Some(octo.body.Tests { ran, failing: [], text: "all $ran tests pass" }) }
+    if failing.len() == 0 { return .None }
+    let text: Vec<str> = []
+    for k in 0..std.num.min(failing.len(), 10) {
+        let i = last[k]
+        let place = if i > 0 && lines[i - 1].trim().starts_with("test at ") { " (${lines[i - 1].trim()[8..]})" } else { "" }
+        let why: Vec<str> = []
+        let n = i + 1
+        while n < lines.len() && n < i + 60 && mark(lines[n]).kind == 0 && !lines[n].trim().starts_with("test at ") {
+            let t = lines[n].trim()
+            let telling = t.starts_with("actual:") || t.starts_with("expected:")
+            if !t.is_empty() && (why.len() == 0 || telling) && why.len() < 3 { why.push("    ${clip(t, 200)}") }
+            n += 1
+        }
+        text.push("FAIL ${failing[k]}$place${if why.len() > 0 { "\n" } else { "" }}${std.text.join(why, "\n")}")
+    }
+    let more = if failing.len() > 10 { "\n... ${failing.len() - 10} more" } else { "" }
+    .Some(octo.body.Tests { ran, failing, text: "${failing.len()} of $ran tests fail:\n${std.text.join(text, "\n")}$more" })
+}
+
 /// Reflex, no model: turn a test command's exit code and output into a short verdict.
 pub fn condense_tests(code: u64, out: str) -> octo.body.Tests {
     let lines = out.lines()
     if unittest_report(code, lines) is .Some(t) { return t }
     if pytest_report(code, lines) is .Some(t) { return t }
+    if marked_report(code, lines) is .Some(t) { return t }
     if code == 0 { return octo.body.Tests { ran: 0, failing: [], text: "the tests pass (exit code 0)" } }
+    // A build that fails ran no test at all.
+    let built = !lines.any({ l => l.contains("[build failed]") || l.contains("[setup failed]") })
     let known = lines.filter { l => l.starts_with("Ran ") || l.contains(" passed") || l.contains(" failed") }
-    let label = if known.len() > 0 { "(tests fail)" } else { "(could not run)" }
-    let what = if known.len() > 0 { "the tests fail" } else { "the tests could not run" }
+    let label = if known.len() > 0 && built { "(tests fail)" } else { "(could not run)" }
+    let what = if known.len() > 0 && built { "the tests fail" } else { "the tests could not run" }
     octo.body.Tests { ran: 0, failing: [label], text: "$what (exit code $code):\n${tail(out, 12)}" }
 }

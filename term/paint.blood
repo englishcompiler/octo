@@ -1,0 +1,356 @@
+/// What goes on the screen, as text: colours, wrapping, the input block, step lines, diffs. Pure.
+namespace octo.term
+
+/// How to draw: with or without colour, and how wide.
+@derive(Copy)
+pub struct Look {
+    color: bool = true
+    width: u64 = 80
+}
+
+priv fn sgr(look: Look, code: str, s: str) -> str {
+    if look.color && !s.is_empty() { "\x1b[${code}m$s\x1b[0m" } else { s.clone() }
+}
+
+pub fn dim(look: Look, s: str) -> str { sgr(look, "2", s) }
+pub fn bold(look: Look, s: str) -> str { sgr(look, "1", s) }
+pub fn red(look: Look, s: str) -> str { sgr(look, "31", s) }
+pub fn green(look: Look, s: str) -> str { sgr(look, "32", s) }
+pub fn yellow(look: Look, s: str) -> str { sgr(look, "33", s) }
+pub fn cyan(look: Look, s: str) -> str { sgr(look, "36", s) }
+pub fn accent(look: Look, s: str) -> str { sgr(look, "38;5;173", s) }
+
+/// How many terminal cells a text takes.
+pub fn cells(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += std.text.char_width(c) }
+    n
+}
+
+/// The text cut to `width` cells, with an ellipsis when something was cut.
+pub fn fit(s: str, width: u64) -> str {
+    if cells(s) <= width { return s.clone() }
+    if width == 0 { return "" }
+    let w: u64 = 0
+    for pair in std.text.char_indices(s) {
+        let cw = std.text.char_width(pair.1)
+        if w + cw > width - 1 { return "${s[0..pair.0]}…" }
+        w += cw
+    }
+    s.clone()
+}
+
+/// One line cut into rows of at most `width` cells, wherever the cells run out.
+pub fn hard_wrap(line: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let wide = std.num.max(width, 1)
+    let start: u64 = 0
+    let w: u64 = 0
+    for pair in std.text.char_indices(line) {
+        let cw = std.text.char_width(pair.1)
+        if w + cw > wide && pair.0 > start {
+            out.push(line[start..pair.0].clone())
+            start = pair.0
+            w = 0
+        }
+        w += cw
+    }
+    out.push(line[start..].clone())
+    out
+}
+
+/// Text cut into rows of at most `width` cells, breaking at spaces where it can.
+pub fn wrap(text: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let wide = std.num.max(width, 8)
+    for raw in text.split("\n") {
+        let line = std.text.trim_end(raw)
+        let start: u64 = 0
+        let w: u64 = 0
+        let gap: u64 = 0
+        let has_gap = false
+        for pair in std.text.char_indices(line) {
+            let cw = std.text.char_width(pair.1)
+            if w + cw > wide && pair.0 > start {
+                if has_gap && gap > start {
+                    out.push(line[start..gap].clone())
+                    start = gap + 1
+                } else {
+                    out.push(line[start..pair.0].clone())
+                    start = pair.0
+                }
+                w = cells(line[start..pair.0])
+                has_gap = false
+            }
+            if line.byte(pair.0) == ' ' {
+                gap = pair.0
+                has_gap = true
+            }
+            w += cw
+        }
+        out.push(line[start..].clone())
+    }
+    out
+}
+
+/// A block of rows and where the cursor sits in it.
+pub struct Frame {
+    rows: Vec<str> = []
+    row: u64 = 0
+    col: u64 = 0
+}
+
+/// The input block: a rule, the text being typed, a rule, then the slash menu or the status row.
+pub fn input_frame(e: Editor, look: Look, status: str, hint: str, cmds: Vec<Cmd>) -> Frame {
+    let f = Frame {}
+    let wide = std.num.max(look.width, 20)
+    let inner = wide - 2
+    let rule = dim(look, std.text.repeat("─", wide))
+    f.rows.push(rule.clone())
+    if e.text.is_empty() {
+        f.rows.push("${accent(look, "❯")} ${dim(look, fit(hint, inner))}")
+        f.row = 1
+        f.col = 2
+    } else {
+        // Where the cursor is: which line of the text, and how many cells into it.
+        let seen: u64 = 0
+        let first = true
+        for raw in e.text.split("\n") {
+            let from = seen
+            let to = seen + raw.len()
+            let parts = hard_wrap(raw, inner)
+            if e.cursor >= from && e.cursor <= to {
+                let ahead = cells(raw[0..e.cursor - from])
+                // A cursor at the very end of a full row belongs to the next one.
+                let down = ahead / inner
+                f.row = f.rows.len() + std.num.min(down, parts.len() - 1)
+                f.col = 2 + if down >= parts.len() { inner } else { ahead % inner }
+            }
+            for part in parts {
+                f.rows.push("${if first { accent(look, "❯") } else { " " }} $part")
+                first = false
+            }
+            seen = to + 1
+        }
+    }
+    f.rows.push(rule)
+    let open = menu(e.text, cmds)
+    if open.len() > 0 {
+        let at = std.num.min(e.pick, open.len() - 1)
+        let longest: u64 = 0
+        for c in open { longest = std.num.max(longest, c.name.len()) }
+        for i in 0..open.len() {
+            let c = open[i].clone()
+            let name = "${c.name}${std.text.repeat(" ", longest - c.name.len())}"
+            let row = fit("$name   ${c.hint}", wide - 2)
+            f.rows.push(if i == at { "${accent(look, "❯")} ${bold(look, row)}" } else { "  ${dim(look, row)}" })
+        }
+    } else {
+        f.rows.push("  ${dim(look, fit(status, wide - 2))}")
+    }
+    f
+}
+
+/// A question with choices, one of them marked.
+pub fn choice_rows(look: Look, question: str, options: Vec<str>, at: u64) -> Vec<str> {
+    let rows: Vec<str> = [bold(look, question)]
+    for i in 0..options.len() {
+        let text = "${i + 1}. ${options[i]}"
+        rows.push(if i == at { "${accent(look, "❯")} $text" } else { "  ${dim(look, text)}" })
+    }
+    rows.push(dim(look, "  ↑↓ or a number to choose · Enter to confirm · Esc for no"))
+    rows
+}
+
+const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/// The row shown while the body works.
+pub fn busy_row(look: Look, tick: u64, what: str, seconds: u64) -> str {
+    let took = if seconds >= 60 { "${seconds / 60}m ${seconds % 60}s" } else { "${seconds}s" }
+    let tail = " ($took · Esc to interrupt)"
+    let room = std.num.max(look.width, 30) - 2
+    let body = fit(what, if room > cells(tail) { room - cells(tail) } else { 4 })
+    "${accent(look, FRAMES[tick % 10])} $body${dim(look, tail)}"
+}
+
+/// A diff with its added and removed lines coloured.
+pub fn diff(look: Look, text: str) -> str {
+    let rows: Vec<str> = []
+    for l in text.split("\n") {
+        rows.push(if l.starts_with("+++") || l.starts_with("---") {
+            bold(look, l)
+        } else if l.starts_with("+") {
+            green(look, l)
+        } else if l.starts_with("-") {
+            red(look, l)
+        } else if l.starts_with("@@") {
+            cyan(look, l)
+        } else {
+            l.clone()
+        })
+    }
+    std.text.join(rows, "\n")
+}
+
+/// What a step note becomes on the screen.
+pub struct Shown {
+    /// Rows to print for good. Empty when the note only changes the busy row.
+    rows: Vec<str> = []
+    /// What the busy row should say from now on. Empty to leave it.
+    busy: str = ""
+}
+
+/// One text argument of a limb call. The note may have been cut short, so this reads as far as
+/// the text goes instead of insisting on whole JSON.
+priv fn arg(args: str, key: str) -> str {
+    let mark = "\"$key\":\""
+    let found: Option<u64> = try args.find(mark)
+    let at = found ?? return ""
+    let out = ""
+    let i: u64 = at + mark.len()
+    let n = args.len()
+    while i < n {
+        let b: u8 = args.byte(i)
+        if b == '"' { break }
+        if b == '\\' && i + 1 < n {
+            let c: u8 = args.byte(i + 1)
+            out.push(if c == 'n' || c == 't' || c == 'r' { " " } else { args[i + 1..i + 2].clone() })
+            i += 2
+        } else {
+            // Copy up to the next quote or backslash in one piece, so characters of several bytes stay whole.
+            let end = loop (j: u64 = i) {
+                if j >= n || args.byte(j) == '"' || args.byte(j) == '\\' { break j }
+                continue(j + 1)
+            }
+            out.push(args[i..end])
+            i = end
+        }
+    }
+    out
+}
+
+/// One limb call, as a headline: the limb, then what it was asked.
+priv fn call_row(look: Look, call: str) -> str {
+    let sp = call.find(" ") ?? call.len()
+    let name: str = call[0..sp].clone()
+    let args: str = call[sp..].trim().clone()
+    let about = if name == "hand_write" {
+        "${arg(args, "path")} · ${arg(args, "instruction")}"
+    } else if name == "hand_run" {
+        arg(args, "goal")
+    } else if name == "leg_find" {
+        arg(args, "what")
+    } else if name == "leg_read" {
+        let path = arg(args, "path")
+        let lines = arg(args, "lines")
+        let question = arg(args, "question")
+        "$path${if lines.is_empty() { "" } else { ":$lines" }}${if question.is_empty() { "" } else { " · $question" }}"
+    } else if name == "finish" {
+        arg(args, "summary")
+    } else {
+        ""
+    }
+    let room = std.num.max(look.width, 30) - 4 - name.len()
+    "${accent(look, "●")} ${bold(look, name)}  ${dim(look, fit(octo.reflex.one_line(about, 400), room))}"
+}
+
+/// Turn one note from the ledger into rows and a busy text.
+pub fn step(look: Look, who: str, text: str) -> Shown {
+    let room = std.num.max(look.width, 30) - 5
+    if who == "brain" {
+        let arrow: Option<u64> = try text.find(" -> ")
+        if arrow is .Some(at) {
+            let out = Shown {}
+            let names: Vec<str> = []
+            let calls: str = text[at + 4..].clone()
+            for call in calls.split(" ; ") {
+                out.rows.push(call_row(look, call))
+                names.push(call[0..(call.find(" ") ?? call.len())].clone())
+            }
+            out.busy = "${std.text.join(names, ", ")} is working"
+            return out
+        }
+        // The brain's own model call: how long it thought is not a step.
+        if text.ends_with(")") && text.contains(" in=") && text.contains(" out=") && !text.starts_with("turn ") { return Shown {} }
+        return Shown { rows: ["${yellow(look, "●")} ${fit(text, room)}"], busy: "the brain is thinking" }
+    }
+    if who == "spine" {
+        if text.starts_with("tests before:") { return Shown { rows: [dim(look, "  ${fit(text, room)}")] } }
+        return Shown { busy: text.clone() }
+    }
+    let row = fit(text, room)
+    if who == "gate" {
+        let low = std.text.lower(text)
+        let shade = if low.contains("refused") || low.contains("not allowed") {
+            red(look, row)
+        } else if low.contains("undone") || low.contains("put back") {
+            yellow(look, row)
+        } else {
+            dim(look, row)
+        }
+        return Shown { rows: ["  ${dim(look, "⎿")} $shade"], busy: "the brain is thinking" }
+    }
+    if text.starts_with("ERROR") { return Shown { rows: ["  ${dim(look, "⎿")} ${red(look, row)}"] } }
+    if text.starts_with("REFUSED") { return Shown { rows: ["  ${dim(look, "⎿")} ${yellow(look, row)}"] } }
+    if text.starts_with("REFLEX ") {
+        let what: str = text[7..].clone()
+        return Shown { rows: ["  ${dim(look, "⎿ by reflex: ${fit(what, room - 11)}")}"], busy: "the brain is thinking" }
+    }
+    // A model call's cost: "12.8s  in=152 out=393  (neutrino)".
+    if text.ends_with(")") && text.contains("s  in=") {
+        let open = std.text.rfind(text, "(") ?? 0
+        let secs: str = text[0..(text.find("s") ?? 0)].clone()
+        let model: str = text[open + 1..text.len() - 1].clone()
+        return Shown { rows: ["  ${dim(look, "⎿ $model · $secs s")}"], busy: "the brain is thinking" }
+    }
+    Shown { rows: ["  ${dim(look, "⎿ $row")}"] }
+}
+
+/// A line of the run's trail, taken apart: `  [who      ] free=41%  what happened`.
+pub struct Note {
+    who: str
+    free: str
+    text: str
+}
+
+pub fn note_of(line: str) -> Option<Note> {
+    if !line.starts_with("  [") { return .None }
+    let close: Option<u64> = try line.find("] free=")
+    let at = close ?? return .None
+    let rest: str = line[at + 7..].clone()
+    let pct: Option<u64> = try rest.find("%  ")
+    let p = pct ?? return .None
+    let who: str = line[3..at].trim().clone()
+    let free: str = rest[0..p].clone()
+    let text: str = rest[p + 3..].clone()
+    .Some(Note { who, free, text })
+}
+
+/// Ordinary output as rows that fit the screen. A block that shows a change gets its added and
+/// removed lines coloured.
+pub fn prose(look: Look, text: str) -> Vec<str> {
+    let wide = std.num.max(look.width, 20) - 1
+    let patch = text.contains("\n+") && (text.contains("\n-") || text.contains("new file ")) || text.contains("\n@@")
+    let rows: Vec<str> = []
+    for l in text.split("\n") {
+        if patch && (l.starts_with("+") || l.starts_with("-") || l.starts_with("@@")) {
+            rows.push(diff(look, fit(l, wide)))
+        } else {
+            for part in wrap(l, wide) { rows.push(part.clone()) }
+        }
+    }
+    rows
+}
+
+/// The line a person submitted, as it stays on the screen.
+pub fn said_rows(look: Look, text: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    let first = true
+    for l in text.split("\n") {
+        for part in hard_wrap(l, std.num.max(look.width, 20) - 3) {
+            rows.push("${if first { accent(look, "❯") } else { " " }} ${bold(look, part)}")
+            first = false
+        }
+    }
+    rows
+}

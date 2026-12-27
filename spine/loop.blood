@@ -22,6 +22,10 @@ pub struct Outcome {
     done: bool = false
     /// The tests passed when it did (always true when there is no test command).
     clean: bool = false
+    /// It ended with `answer`: a reply, not a claim that work is done.
+    answered: bool = false
+    /// The brain's own closing words, in full.
+    answer: str = ""
     text: str = "ran out of turns"
     turns: u64 = 0
     bad_calls: u64 = 0
@@ -86,12 +90,19 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
             mind.hear("You must call a limb.")
         } else {
             let names: Vec<str> = []
-            for c in step.calls { names.push("${c.name} ${octo.reflex.one_line(c.args, 80)}") }
+            for c in step.calls { names.push("${c.name} ${octo.reflex.one_line(c.args, 400)}") }
             octo.body.Ledger.note("brain", "turn $turn -> ${std.text.join(names, " ; ")}")
             let wrote = false
             for c in step.calls {
                 let key = "${c.name} ${c.args} ${out.writes}"
-                let result = if c.name == "finish" {
+                let result = if c.name == "answer" {
+                    // A reply is not a claim that work is done, so the gate has nothing to check.
+                    out.done = true
+                    out.answered = true
+                    out.answer = c.arg("text")
+                    out.text = "brain answered: ${octo.reflex.clip(out.answer, 240)}"
+                    "ok"
+                } else if c.name == "finish" {
                     let tests = octo.body.Grip.tests("")
                     if tests.failing.len() > 0 && out.pushbacks < 2 {
                         out.pushbacks += 1
@@ -99,7 +110,8 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                     } else {
                         out.done = true
                         out.clean = tests.failing.len() == 0
-                        out.text = "brain finished: ${octo.reflex.clip(c.arg("summary"), 240)}"
+                        out.answer = c.arg("summary")
+                        out.text = "brain finished: ${octo.reflex.clip(out.answer, 240)}"
                         "ok"
                     }
                 } else if c.name == "hand_write" {
@@ -117,6 +129,8 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                 // What the gate stopped is worth a line of its own in the record.
                 if result.starts_with("refused by") || result.starts_with("UNDONE") {
                     octo.body.Ledger.note("gate", octo.reflex.one_line(result, 150))
+                } else if c.name == "hand_write" && (result.starts_with("changed ") || result.starts_with("created ")) {
+                    octo.body.Ledger.note("gate", "kept: ${octo.reflex.one_line(octo.reflex.kept_line(result), 140)}")
                 }
                 mind.feel(c.id, octo.reflex.clip(result, 7000))
             }
@@ -124,12 +138,17 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
             // The brain tends to keep looking: after six look-only turns the spine tells it to act.
             streak = if wrote { 0 } else { streak + 1 }
             let left = plan.turns - turn
-            let stuck = octo.body.Grip.failing() > 0 || (!plan.has_tests && out.writes == 0)
+            let failing = octo.body.Grip.failing() > 0
+            let stuck = failing || out.writes == 0
             if stuck && (streak >= 6 || left == 3) {
                 out.nudges += 1
                 streak = 0
                 let s = if left == 1 { "" } else { "s" }
-                mind.nudge("You have looked for several turns without changing anything, and $left turn$s remain. If you know one cause, fix it now with hand_write: name the file, the function and the exact change. The checks run after each change and a bad change is undone.")
+                if failing {
+                    mind.nudge("You have looked for several turns without changing anything, and $left turn$s remain. If you know one cause, fix it now with hand_write: name the file, the function and the exact change. The checks run after each change and a bad change is undone. If the task was only a question, call answer.")
+                } else {
+                    mind.nudge("You have looked for several turns, and $left turn$s remain. Act on what you know now: create or change the file the task asks for with hand_write, or give your reply with answer.")
+                }
             }
             if out.repeats >= 4 {
                 out.text = "stopped by the spine: the brain kept repeating the same call"

@@ -1,0 +1,173 @@
+/// Turning the bytes a terminal sends into key presses. Pure: no terminal is needed to test it.
+namespace octo.term
+
+/// One key press.
+@derive(Eq, Show)
+pub enum Key {
+    /// Typed or pasted text. A paste may hold line breaks.
+    Text { s: str }
+    Enter
+    /// A line break inside the input (Alt+Enter).
+    Newline
+    Tab
+    BackTab
+    Backspace
+    Delete
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+    WordLeft
+    WordRight
+    /// Delete the word before the cursor (Ctrl+W, Alt+Backspace).
+    KillWord
+    /// Delete to the start of the line (Ctrl+U) or to its end (Ctrl+K).
+    KillStart
+    KillEnd
+    Esc
+    CtrlC
+    CtrlD
+    CtrlL
+    /// A sequence octo has no use for.
+    Other
+}
+
+/// What the decoder must remember between reads: a paste can arrive in several pieces.
+pub struct Decoder {
+    pasting: bool = false
+    paste: str = ""
+}
+
+const ESC: u8 = 27
+
+priv fn csi(params: str, last: u8) -> Key {
+    // A second parameter is a modifier: 3 is Alt, 5 is Ctrl. Either one moves by word.
+    let by_word = params.ends_with(";3") || params.ends_with(";5")
+    if last == 'A' { return .Up }
+    if last == 'B' { return .Down }
+    if last == 'C' { return if by_word { .WordRight } else { .Right } }
+    if last == 'D' { return if by_word { .WordLeft } else { .Left } }
+    if last == 'H' { return .Home }
+    if last == 'F' { return .End }
+    if last == 'Z' { return .BackTab }
+    if last == '~' {
+        if params == "1" || params == "7" { return .Home }
+        if params == "4" || params == "8" { return .End }
+        if params == "3" { return .Delete }
+    }
+    .Other
+}
+
+/// Pasted text as it should sit in the input: line ends unified, other control bytes dropped.
+priv fn clean(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let b: u8 = text.byte(i)
+        if b == '\r' {
+            if i + 1 >= text.len() || text.byte(i + 1) != '\n' { out.push("\n") }
+        } else if b == '\n' || b == '\t' || b >= 32 && b != 127 {
+            out.push(text[i..i + 1])
+        }
+    }
+    out
+}
+
+/// The keys in one read from the terminal.
+pub fn Decoder.feed(mut d: Decoder, chunk: str) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    let n = chunk.len()
+    let i: u64 = 0
+    while i < n {
+        if d.pasting {
+            // Everything up to the end mark is text, whatever bytes it holds.
+            let rest = chunk[i..n]
+            let found: Option<u64> = try rest.find("\x1b[201~")
+            match found {
+                .Some(end) => {
+                    d.paste.push(rest[0..end])
+                    keys.push(.Text { s: clean(d.paste) })
+                    d.paste = ""
+                    d.pasting = false
+                    i += end + 6
+                },
+                .None => {
+                    d.paste.push(rest)
+                    i = n
+                },
+            }
+            continue
+        }
+        let b: u8 = chunk.byte(i)
+        if b == ESC {
+            if i + 1 >= n {
+                // Alone at the end of a read: the Esc key itd.
+                keys.push(.Esc)
+                i += 1
+            } else if chunk.byte(i + 1) == '[' {
+                let at = loop (j: u64 = i + 2) {
+                    if j >= n { break j }
+                    let c: u8 = chunk.byte(j)
+                    if c >= 64 && c <= 126 { break j }
+                    continue(j + 1)
+                }
+                if at >= n {
+                    keys.push(.Other)
+                    i = n
+                } else {
+                    let params = chunk[i + 2..at]
+                    if params == "200" && chunk.byte(at) == '~' {
+                        d.pasting = true
+                    } else {
+                        keys.push(csi(params, chunk.byte(at)))
+                    }
+                    i = at + 1
+                }
+            } else if chunk.byte(i + 1) == 'O' && i + 2 < n {
+                keys.push(csi("", chunk.byte(i + 2)))
+                i += 3
+            } else {
+                // Alt+key arrives as Esc followed by the key.
+                let c: u8 = chunk.byte(i + 1)
+                if c == 'b' {
+                    keys.push(.WordLeft)
+                    i += 2
+                } else if c == 'f' {
+                    keys.push(.WordRight)
+                    i += 2
+                } else if c == 127 || c == 8 {
+                    keys.push(.KillWord)
+                    i += 2
+                } else if c == '\r' || c == '\n' {
+                    keys.push(.Newline)
+                    i += 2
+                } else {
+                    keys.push(.Esc)
+                    i += 1
+                }
+            }
+        } else if b == '\r' || b == '\n' {
+            keys.push(.Enter)
+            // A carriage return and line feed together are one Enter.
+            i += if b == '\r' && i + 1 < n && chunk.byte(i + 1) == '\n' { 2 } else { 1 }
+        } else if b == 127 || b == 8 {
+            keys.push(.Backspace)
+            i += 1
+        } else if b < 32 {
+            let key: Key = if b == 9 { .Tab } else if b == 1 { .Home } else if b == 5 { .End } else if b == 2 { .Left } else if b == 6 { .Right } else if b == 16 { .Up } else if b == 14 { .Down } else if b == 11 { .KillEnd } else if b == 21 { .KillStart } else if b == 23 { .KillWord } else if b == 3 { .CtrlC } else if b == 4 { .CtrlD } else if b == 12 { .CtrlL } else { .Other }
+            keys.push(key)
+            i += 1
+        } else {
+            let end = loop (j: u64 = i) {
+                if j >= n { break j }
+                let c: u8 = chunk.byte(j)
+                if c < 32 || c == 127 { break j }
+                continue(j + 1)
+            }
+            keys.push(.Text { s: chunk[i..end].clone() })
+            i = end
+        }
+    }
+    keys
+}

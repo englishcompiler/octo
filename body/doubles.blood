@@ -151,6 +151,10 @@ pub layer Grip.Fake: Grip, FakeGripCtrl {
         })
         Change { kept: true, text: "changed $path\ntests after the change:\nall 4 tests pass" }
     }
+    fn may_run(line: str) fails { Refused } {
+        if line.contains("rm ") { fail Refused { why: "this command is on the deny list" } }
+        if !line.starts_with("ls") && !line.starts_with("grep ") { fail Refused { why: "this command is not on the allow list" } }
+    }
     fn run(line: str) -> Ran fails { Refused } {
         if line.contains("rm ") { fail Refused { why: "this command is on the deny list" } }
         std.sync.Mutex.with<FakeGripState, ()>(st, |mut s: FakeGripState| -> () { s.lines.push(line.clone()) })

@@ -1,0 +1,189 @@
+namespace octo.term
+
+priv fn plain() -> Look {
+    Look { color: false, width: 40 }
+}
+
+priv fn cmds() -> Vec<Cmd> {
+    [
+        Cmd { name: "/help", hint: "show the commands" },
+        Cmd { name: "/mode", hint: "read-only | ask | auto", takes: true },
+        Cmd { name: "/model", hint: "put a model in a slot", takes: true },
+        Cmd { name: "/undo", hint: "put back the last run's changes" },
+    ]
+}
+
+/// Type a text into an editor, key by key as a terminal would send it.
+priv fn type_in(mut e: Editor, bytes: str) -> Vec<Act> {
+    let d = Decoder {}
+    let acts: Vec<Act> = []
+    for k in d.feed(bytes) { acts.push(e.press(k, cmds())) }
+    acts
+}
+
+test "plain keys, control keys and escape sequences decode" {
+    let d = Decoder {}
+    assert d.feed("hi") == [Key.Text { s: "hi" }]
+    assert d.feed("a\x7fb\n") == [Key.Text { s: "a" }, Key.Backspace, Key.Text { s: "b" }, Key.Enter]
+    assert d.feed("\x1b[A\x1b[B\x1b[C\x1b[D") == [Key.Up, Key.Down, Key.Right, Key.Left]
+    assert d.feed("\x1b[H\x1b[F\x1b[3~\x1b[Z") == [Key.Home, Key.End, Key.Delete, Key.BackTab]
+    assert d.feed("\x1b[1;5C\x1b[1;3D\x1bb\x1bf") == [Key.WordRight, Key.WordLeft, Key.WordLeft, Key.WordRight]
+    assert d.feed("\x1bOA\x1b\x7f\x1b\n") == [Key.Up, Key.KillWord, Key.Newline]
+    assert d.feed("\x01\x05\x0b\x15\x17\x03\x04\x0c\x09") == [Key.Home, Key.End, Key.KillEnd, Key.KillStart, Key.KillWord, Key.CtrlC, Key.CtrlD, Key.CtrlL, Key.Tab]
+    // Esc alone at the end of a read is the Esc key; before an ordinary key it is Esc, then the key.
+    assert d.feed("\x1b") == [Key.Esc] && d.feed("\x1bx") == [Key.Esc, Key.Text { s: "x" }]
+    assert d.feed("é日本") == [Key.Text { s: "é日本" }] && d.feed("\r\n") == [Key.Enter]
+    assert d.feed("\x1b[99x") == [Key.Other]
+}
+
+test "a paste is one piece of text, even with line breaks and when it comes in two reads" {
+    let d = Decoder {}
+    assert d.feed("\x1b[200~line one\r\nline two\x1b[201~!") == [Key.Text { s: "line one\nline two" }, Key.Text { s: "!" }]
+    assert d.feed("\x1b[200~first\rsec").len() == 0 && d.pasting
+    assert d.feed("ond\x1b[201~") == [Key.Text { s: "first\nsecond" }] && !d.pasting
+    // An Enter inside a paste does not submit.
+    let e = Editor {}
+    let acts = type_in(mut e, "\x1b[200~a\nb\x1b[201~")
+    assert acts == [Act.Redraw] && e.text == "a\nb"
+}
+
+test "typing, moving and deleting in the input" {
+    let e = Editor {}
+    let _ = type_in(mut e, "fix the tets")
+    let _ = type_in(mut e, "\x1b[D\x1b[D")
+    let _ = type_in(mut e, "s")
+    assert e.text == "fix the tests" && e.cursor == 11
+    let _ = type_in(mut e, "\x01")
+    assert e.cursor == 0
+    let _ = type_in(mut e, "\x1bf\x1bf")
+    assert e.cursor == 7
+    let _ = type_in(mut e, "\x17")
+    assert e.text == "fix  tests" && e.cursor == 4
+    let _ = type_in(mut e, "\x0b")
+    assert e.text == "fix "
+    let _ = type_in(mut e, "é!\x7f\x7f")
+    assert e.text == "fix " && e.cursor == 4
+    let _ = type_in(mut e, "ab\x1b[D\x1b[3~\x15")
+    assert e.text == "" && e.cursor == 0
+}
+
+test "Enter submits, a backslash before Enter continues, and history comes back with the arrows" {
+    let e = Editor {}
+    assert type_in(mut e, "first\n") == [Act.Redraw, Act.Submit { text: "first" }] && e.text == ""
+    assert type_in(mut e, "\n") == [Act.None]
+    let _ = type_in(mut e, "second\\\n")
+    assert e.text == "second\n"
+    assert type_in(mut e, "line\n") == [Act.Redraw, Act.Submit { text: "second\nline" }]
+    assert e.history == ["first", "second\nline"]
+    // Up shows the last entry; inside a text of two lines it first moves up a line.
+    let _ = type_in(mut e, "draft\x1b[A")
+    assert e.text == "second\nline"
+    let _ = type_in(mut e, "\x1b[A")
+    assert e.text == "second\nline" && e.cursor == 4
+    let _ = type_in(mut e, "\x1b[A")
+    assert e.text == "first"
+    let _ = type_in(mut e, "\x1b[B\x1b[B\x1b[B")
+    assert e.text == "draft"
+    // The same line twice in a row is kept once.
+    let _ = type_in(mut e, "\x15first\n")
+    let _ = type_in(mut e, "first\n")
+    assert e.history == ["first", "second\nline", "first"]
+}
+
+test "the slash menu filters, moves, completes and runs" {
+    let e = Editor {}
+    let _ = type_in(mut e, "/mo")
+    let open = menu(e.text, cmds())
+    assert open.len() == 2 && open[0].name == "/mode" && open[1].name == "/model"
+    assert menu("/mode auto", cmds()).len() == 0 && menu("fix /x", cmds()).len() == 0
+    // Down picks the second match; Tab completes it and leaves room for its word.
+    let _ = type_in(mut e, "\x1b[B\x09")
+    assert e.text == "/model " && e.cursor == 7
+    // Enter on a command that takes nothing runs it at once.
+    let _ = type_in(mut e, "\x15/un")
+    assert type_in(mut e, "\n") == [Act.Submit { text: "/undo" }]
+    // Enter on a partly typed command that takes a word completes it instead of running it.
+    let _ = type_in(mut e, "/mod")
+    assert type_in(mut e, "\n") == [Act.Redraw] && e.text == "/mode "
+    assert type_in(mut e, "auto\n") == [Act.Redraw, Act.Submit { text: "/mode auto" }]
+}
+
+test "what Esc, Ctrl+C, Ctrl+D, Ctrl+L and Shift+Tab ask for" {
+    let e = Editor {}
+    assert type_in(mut e, "\x1b") == [Act.None] && type_in(mut e, "\x03") == [Act.Cancel] && type_in(mut e, "\x04") == [Act.Eof]
+    assert type_in(mut e, "\x0c") == [Act.Clear] && type_in(mut e, "\x1b[Z") == [Act.NextMode]
+    let _ = type_in(mut e, "abc")
+    assert type_in(mut e, "\x03") == [Act.Redraw] && e.text == ""
+    let _ = type_in(mut e, "abc")
+    assert type_in(mut e, "\x1b") == [Act.Redraw] && e.text == ""
+}
+
+test "cells, fitting and wrapping" {
+    assert cells("abc") == 3 && cells("日本") == 4 && cells("") == 0
+    assert fit("abcdef", 10) == "abcdef" && fit("abcdefghij", 5) == "abcd…" && fit("日本語です", 5) == "日本…"
+    assert hard_wrap("abcdefgh", 3) == ["abc", "def", "gh"] && hard_wrap("", 3) == [""]
+    assert wrap("the quick brown fox jumps", 10) == ["the quick", "brown fox", "jumps"]
+    assert wrap("one\n\ntwo", 10) == ["one", "", "two"] && wrap("abcdefghijklmno", 8) == ["abcdefgh", "ijklmno"]
+}
+
+test "the input block: empty, typed, wrapped, with a menu" {
+    let look = plain()
+    let e = Editor {}
+    let f = input_frame(e, look, "ask · brain big", "type a task", cmds())
+    assert f.rows.len() == 4 && f.rows[1] == "❯ type a task" && f.rows[3] == "  ask · brain big" && f.row == 1 && f.col == 2
+    assert cells(f.rows[0]) == 40
+    e.set("fix it")
+    let typed = input_frame(e, look, "s", "h", cmds())
+    assert typed.rows[1] == "❯ fix it" && typed.row == 1 && typed.col == 8
+    // 38 cells fit on a row; the 45 typed here wrap, and the cursor follows onto the second row.
+    e.set(std.text.repeat("x", 45))
+    let long = input_frame(e, look, "s", "h", cmds())
+    assert long.rows.len() == 5 && long.rows[2] == "  xxxxxxx" && long.row == 2 && long.col == 9
+    e.set("a\nbc")
+    let two = input_frame(e, look, "s", "h", cmds())
+    assert two.rows[1] == "❯ a" && two.rows[2] == "  bc" && two.row == 2 && two.col == 4
+    e.set("/mo")
+    e.pick = 1
+    let m = input_frame(e, look, "s", "h", cmds())
+    assert m.rows.len() == 5 && m.rows[3] == "  /mode    read-only | ask | auto" && m.rows[4] == "❯ /model   put a model in a slot"
+}
+
+test "a choice, a busy row and a coloured diff" {
+    let look = plain()
+    let rows = choice_rows(look, "Apply this change?", ["Yes", "Yes, and do not ask again in this session", "No"], 1)
+    assert rows.len() == 5 && rows[0] == "Apply this change?" && rows[1] == "  1. Yes" && rows[2].starts_with("❯ 2. Yes, and")
+    let wide = Look { color: false, width: 80 }
+    assert busy_row(wide, 3, "hand_write is working", 75) == "⠸ hand_write is working (1m 15s · Esc to interrupt)"
+    assert busy_row(wide, 13, "x", 9) == "⠸ x (9s · Esc to interrupt)"
+    // On a narrow screen the activity is shortened so the Esc hint stays visible.
+    assert busy_row(look, 3, "hand_write is working", 75) == "⠸ hand_writ… (1m 15s · Esc to interrupt)"
+    let colour = Look { color: true, width: 40 }
+    let d = diff(colour, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same")
+    assert d.contains("\x1b[31m-old\x1b[0m") && d.contains("\x1b[32m+new\x1b[0m") && d.contains("\x1b[36m@@ -1 +1 @@\x1b[0m") && d.ends_with("\n same")
+    assert diff(look, "-a\n+b") == "-a\n+b"
+}
+
+test "ledger notes become readable steps" {
+    let look = Look { color: false, width: 80 }
+    let call = step(look, "brain", "turn 3 -> hand_write {\"path\":\"shop/pricing.py\",\"instruction\":\"Use >= for the threshold\"}")
+    assert call.rows == ["● hand_write  shop/pricing.py · Use >= for the threshold"] && call.busy == "hand_write is working"
+    let read = step(look, "brain", "turn 2 -> leg_read {\"path\":\"a.py\",\"lines\":\"1-40\"} ; leg_find {\"what\":\"discount\"}")
+    assert read.rows == ["● leg_read  a.py:1-40", "● leg_find  discount"] && read.busy == "leg_read, leg_find is working"
+    assert step(look, "hand_write", "12.8s  in=152 out=393  (coder)").rows == ["  ⎿ coder · 12.8 s"]
+    assert step(look, "leg_read", "REFLEX exact lines 1-40 of a.py").rows == ["  ⎿ by reflex: exact lines 1-40 of a.py"]
+    assert step(look, "gate", "changed shop/pricing.py: 28 of 28 tests pass").rows == ["  ⎿ changed shop/pricing.py: 28 of 28 tests pass"]
+    // The spine's housekeeping only changes the busy row; the tests' first state is kept.
+    let spine = step(look, "spine", "asked big to release its memory")
+    assert spine.rows.len() == 0 && spine.busy == "asked big to release its memory"
+    assert step(look, "spine", "tests before: 8 of 28 tests fail").rows == ["  tests before: 8 of 28 tests fail"]
+    assert step(look, "brain", "NO LIMB CALL: I think the answer is 4").rows == ["● NO LIMB CALL: I think the answer is 4"]
+    // The brain's own thinking time is not a step, and a call whose note was cut short still reads.
+    assert step(look, "brain", "1.4s  in=1590 out=66  (big)").rows.len() == 0
+    assert step(look, "brain", "3.3s in=6157 out=46 (big)").rows.len() == 0
+    let cut = step(look, "brain", "turn 4 -> hand_write {\"path\":\"a.py\",\"instruction\":\"Change \\\"x\\\" to y and then a very long te")
+    assert cut.rows == ["● hand_write  a.py · Change \"x\" to y and then a very long te"]
+    assert step(look, "brain", "turn 9 -> finish {\"summary\":\"Fixed é and 日本\\nboth\"}").rows == ["● finish  Fixed é and 日本 both"]
+    // Colour marks a refusal and an undone edit.
+    let c = Look { color: true, width: 80 }
+    assert step(c, "gate", "REFUSED: tests/ is protected").rows[0].contains("\x1b[31m") && step(c, "gate", "undone: 3 more tests fail").rows[0].contains("\x1b[33m")
+}

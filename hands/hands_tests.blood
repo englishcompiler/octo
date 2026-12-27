@@ -74,9 +74,50 @@ test "run: the hand picks the tests" {
 test "run: a shell line goes through the gate, even wrapped in a code fence" {
     let fenced = "```json\n{\"cmd\": \"shell\", \"line\": \"ls -la\"}\n```"
     provide { octo.body.Voice.Script([chat(fenced), chat("{\"cmd\":\"shell\",\"line\":\"rm -rf .\"}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        assert run("list the files") == "ran: ls -la\nexit code: 0\noutput (last lines):\nran ls -la"
+        assert run("list the files") == "ran: ls -la\nexit code: 0\noutput:\nran ls -la"
         assert octo.body.FakeGripCtrl.lines() == ["ls -la"]
         assert run("clean up") == "refused by the gate: this command is on the deny list."
         assert octo.body.FakeGripCtrl.lines().len() == 1
+    }
+}
+
+test "a file that does not exist yet is written whole and goes through the gate" {
+    let reply = chat("Here it is:\n```sh\n#!/bin/sh\necho hi\n```\nDone.")
+    provide { octo.body.Voice.Script([reply]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("scripts/new.sh", "a script that prints hi").starts_with("changed scripts/new.sh")
+        let writes = octo.body.FakeGripCtrl.writes()
+        assert writes.len() == 1 && writes[0].0 == "scripts/new.sh" && writes[0].1 == "#!/bin/sh\necho hi\n"
+        let asked = octo.body.ScriptCtrl.asked()[0]
+        assert asked.contains("New file: scripts/new.sh") && asked.contains("a script that prints hi")
+    }
+    provide { octo.body.Voice.Script([chat("   ")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("empty.txt", "nothing").starts_with("the hand wrote nothing")
+        assert octo.body.FakeGripCtrl.writes().len() == 0
+    }
+}
+
+test "run: an exact command needs no model, and the gate still decides" {
+    provide { octo.body.Voice.Absent, octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert run("grep -c RATE inv.py") == "ran: grep -c RATE inv.py\nexit code: 0\noutput:\nran grep -c RATE inv.py"
+        assert run("count the entries with `ls -la`") == "ran: ls -la\nexit code: 0\noutput:\nran ls -la"
+        assert run("please `rm -rf .` now") == "refused by the gate: this command is on the deny list."
+        assert octo.body.FakeGripCtrl.lines() == ["grep -c RATE inv.py", "ls -la"]
+        assert quoted_command("no command here") == "" && quoted_command("``") == ""
+    }
+}
+
+test "run: words are not a command, and a test command of the brain's own becomes the real one" {
+    let picks = chat("{\"cmd\": \"shell\", \"line\": \"ls\"}")
+    provide { octo.body.Voice.Script([picks]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        // "ls and run tests" would pass an allow list that says `ls *`, but it is a sentence: the hand decides.
+        assert run("ls and show what is there").starts_with("ran: ls\n")
+        assert octo.body.ScriptCtrl.asked().len() == 1
+        // A line that is plainly a command goes to the gate as written, with no model call, allowed or not.
+        assert run("touch -a made.txt") == "ran: touch -a made.txt\nexit code: 0\noutput:\nran touch -a made.txt"
+        assert octo.body.ScriptCtrl.asked().len() == 1
+        assert run("ls -R . && python -m pytest -q").starts_with("ran: every test, with the project's own test command")
+        assert run("pytest").starts_with("ran: every test\n") && run("go test ./...").starts_with("ran: every test, with the project's own test command")
+        assert octo.body.ScriptCtrl.asked().len() == 1
+        assert octo.body.FakeGripCtrl.lines() == ["ls", "touch -a made.txt"]
     }
 }

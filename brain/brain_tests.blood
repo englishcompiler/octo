@@ -2,11 +2,11 @@ namespace octo.brain
 
 const REPLY: str = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"leg_read","arguments":"{\"path\": \"a.py\", \"lines\": \"3-9\"}"}},{"id":"c2","type":"function","function":{"name":"hand_run","arguments":"{\"goal\": \"run the tests\"}"}}]}}],"usage":{"prompt_tokens":812,"completion_tokens":40}}"#
 
-test "the tool list is valid JSON with the five limbs" {
+test "the tool list is valid JSON: four limbs and two ways to speak" {
     let list = std.json.Cursor.new(TOOLS)
     let names: Vec<str> = []
     while list.next_elem()? is .Some(t) { names.push(t.field("function")?.field("name")?.as_str()?) }
-    assert names == ["hand_run", "leg_find", "leg_read", "hand_write", "finish"]
+    assert names == ["hand_run", "leg_find", "leg_read", "hand_write", "finish", "answer"]
 }
 
 test "one turn: the request carries the conversation and the reply becomes limb calls" {
@@ -60,4 +60,15 @@ test "a nudge is appended to the newest message" {
     mind.feel("c1", "result")
     mind.nudge("act now")
     assert mind.msgs[2].content == "result\n\n[spine] act now"
+}
+
+test "a conversation can be saved and picked up again" {
+    let m = Mind.new("you are the brain", "fix the tests")
+    m.msgs.push(Msg { role: "assistant", content: "", calls: "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"hand_run\",\"arguments\":\"{}\"}}]" })
+    m.feel("c1", "2 tests fail:\n  test_a\n  \"quoted\"")
+    m.hear("and now the other one")
+    let back = Mind.load(m.dump()) ?? fail octo.body.Mute { why: "did not load" }
+    assert back.msgs.len() == 5 && back.request() == m.request()
+    // Text that is not a saved conversation is not one.
+    assert Mind.load("") is .None && Mind.load("hello") is .None && Mind.load("{\"role\":\"user\",\"content\":\"x\"}\n{\"role\":\"user\",\"content\":\"y\"}") is .None
 }

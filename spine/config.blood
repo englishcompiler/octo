@@ -22,6 +22,8 @@ pub struct Model {
     ready_seconds: u64 = 90
     /// Name of an environment variable holding an API key, for a hosted model.
     key_env: str = ""
+    /// The key itself, read from `key_env` when the config is loaded. Never written anywhere.
+    key: str = ""
 }
 
 pub struct Config {
@@ -30,15 +32,28 @@ pub struct Config {
     slots: Vec<str> = ["", "", "", "", ""]
     /// `read-only`, `ask` or `auto`.
     mode: str = "ask"
-    protect: Vec<str> = ["tests/", ".git/", ".octo/", ".env*"]
-    allow_run: Vec<str> = []
-    deny_run: Vec<str> = ["*sudo *", "*rm -rf*", "*git push*", "*git reset --hard*", "*curl *|*sh*", "*mkfs*", "*> /dev/*"]
+    /// Paths no hand may change, in any mode. Tests are the judge, so they are protected by default.
+    protect: Vec<str> = ["tests/", "test/", "**/*_test.go", "**/*.test.js", "**/*.test.ts", "**/test_*.py", ".git/", ".octo/", ".env*"]
+    /// Commands a hand may run without asking: by default only ones that look and count.
+    /// Every command in a pipe must match one of these.
+    allow_run: Vec<str> = ["grep *", "egrep *", "rg *", "awk *", "sed -n *", "sort", "sort *", "uniq", "uniq *", "wc", "wc *", "head", "head *", "tail", "tail *", "cut *", "tr *", "cat *", "ls", "ls *", "find *", "jq *", "diff *", "du *", "nl *", "column *", "echo *"]
+    /// Never run, in any mode. The second half closes the ways a looking command can write or run another.
+    deny_run: Vec<str> = ["*sudo *", "*rm -rf*", "*git push*", "*git reset --hard*", "*curl *|*sh*", "*mkfs*", "* -exec*", "* -ok *", "* -delete*", "* -fprint*", "*system(*", "*getline*", "*sed *-i*", "*sort * -o*", "*awk *>>*", "*awk *> \"*", "*awk *>\"*", "*awk *| \"*", "*awk *|\"*"]
     /// Command that runs the whole test suite. Empty means the project has none.
     suite: str = ""
     /// Command that runs one test file; `{file}` is replaced by its path.
     test_one: str = ""
     /// Command that checks one changed file for syntax; `{file}` is replaced by its path.
+    /// Empty means: pick one by the file's ending. "off" means none.
     check: str = ""
+    /// False when the project file says `test = "off"`: do not look for a test command.
+    detect: bool = true
+    /// Set when the test command was found by looking at the project, not read from a file.
+    detected: bool = false
+    /// Show every change to the person, also when the gate does not have to ask (the interactive screen).
+    show: bool = false
+    /// The person said "yes, and do not ask again" to an edit earlier in this session.
+    trust_edits: bool = false
     turns: u64 = 20
     exact_cap: u64 = 60
     exact_budget: u64 = 0
@@ -132,16 +147,17 @@ priv fn number(t: toml.Value, key: str, fallback: u64) -> u64 {
 }
 
 /// Read `octo.toml`.
-pub fn Config.parse(text: str) -> Config fails { BadConfig } {
+/// Lay one config file over what `c` already holds: a key the file names wins, the rest stays.
+/// This is how the project's file refines the machine's.
+pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } {
     let doc = toml.parse(text) catch {
-        toml.Error { line, col, msg, .. } => fail BadConfig { why: "octo.toml line $line, column $col: $msg" },
+        toml.Error { line, col, msg, .. } => fail BadConfig { why: "$label line $line, column $col: $msg" },
     }
-    let c = Config {}
     if doc.get_table("models") is .Some(.Table(entries)) {
         for e in entries {
             let t = e.value
-            let url = t.get_str("url") ?? fail BadConfig { why: "[models.${e.key}] needs a url" }
-            c.models.push(Model {
+            let url = t.get_str("url") ?? fail BadConfig { why: "$label: [models.${e.key}] needs a url" }
+            let m = Model {
                 name: e.key.clone(),
                 url: if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url },
                 id: t.get_str("model") ?? e.key.clone(),
@@ -151,7 +167,14 @@ pub fn Config.parse(text: str) -> Config fails { BadConfig } {
                 release: t.get_str("release") ?? "",
                 ready_seconds: number(t, "ready_seconds", 90),
                 key_env: t.get_str("key_env") ?? "",
-            })
+            }
+            // The same name in a later file replaces the earlier model.
+            let kept: Vec<Model> = []
+            for old in c.models {
+                if old.name != m.name { kept.push(old.clone()) }
+            }
+            kept.push(m)
+            c.models = kept
         }
     }
     if doc.get_table("body") is .Some(body) {
@@ -159,7 +182,6 @@ pub fn Config.parse(text: str) -> Config fails { BadConfig } {
             if body.get_str(key) is .Some(name) { c.set("$key=$name")? }
         }
     }
-    if c.slot(.Brain).is_empty() { fail BadConfig { why: "[body] must name a model for the brain" } }
     if doc.get_table("permissions") is .Some(p) {
         if p.get_str("mode") is .Some(mode) { c.set_mode(mode)? }
         c.protect = strings(p, "protect", c.protect)
@@ -168,9 +190,13 @@ pub fn Config.parse(text: str) -> Config fails { BadConfig } {
     }
     if !c.protect.contains(".octo/") { c.protect.push(".octo/") }
     if doc.get_table("project") is .Some(p) {
-        c.suite = p.get_str("test") ?? ""
-        c.test_one = p.get_str("test_one") ?? ""
-        c.check = p.get_str("check") ?? ""
+        if p.get_str("test") is .Some(t) {
+            c.detect = t != "off"
+            c.suite = if t == "off" { "" } else { t }
+            c.detected = false
+        }
+        if p.get_str("test_one") is .Some(t) { c.test_one = t }
+        if p.get_str("check") is .Some(t) { c.check = t }
     }
     if doc.get_table("limits") is .Some(l) {
         c.turns = number(l, "turns", c.turns)
@@ -179,57 +205,98 @@ pub fn Config.parse(text: str) -> Config fails { BadConfig } {
         c.min_free = number(l, "min_free_percent", c.min_free)
         c.command_seconds = std.num.max(number(l, "command_seconds", c.command_seconds), 1)
     }
+}
+
+/// A body needs a brain. Everything else has a default.
+pub fn Config.ready(c: Config) fails { BadConfig } {
+    if c.slot(.Brain).is_empty() { fail BadConfig { why: "[body] must name a model for the brain" } }
+}
+
+/// One file, complete on its own.
+pub fn Config.parse(text: str) -> Config fails { BadConfig } {
+    let c = Config {}
+    c.overlay(text, "octo.toml")?
+    c.ready()?
     c
 }
 
-/// A starting `octo.toml`: three local models, one per kind of part.
+/// The machine's file, then the project's file over it. Either may be empty.
+pub fn Config.layered(machine: str, project: str) -> Config fails { BadConfig } {
+    let c = Config {}
+    if !machine.trim().is_empty() { c.overlay(machine, "the machine's octo.toml")? }
+    if !project.trim().is_empty() { c.overlay(project, "the project's octo.toml")? }
+    c.ready()?
+    c
+}
+
+/// The test commands a project most likely uses, from nothing but its file names.
+pub struct Found {
+    suite: str = ""
+    test_one: str = ""
+}
+
+/// Reflex: look at the file list and say how this project runs its tests. Empty when unsure.
+pub fn find_tests(files: Vec<str>) -> Found {
+    if files.contains("go.mod") { return Found { suite: "go test ./..." } }
+    if files.contains("Cargo.toml") { return Found { suite: "cargo test" } }
+    if files.any({ f => f.ends_with(".test.js") || f.ends_with(".test.mjs") }) {
+        if files.contains("package.json") { return Found { suite: "npm test --silent" } }
+        return Found { suite: "node --test", test_one: "node --test {file}" }
+    }
+    let py = files.any({ f => (f.starts_with("tests/test_") || f.starts_with("test_")) && f.ends_with(".py") })
+    if py {
+        if files.any({ f => f == "conftest.py" || f.ends_with("/conftest.py") }) || files.contains("pytest.ini") { return Found { suite: "python3 -m pytest -q", test_one: "python3 -m pytest -q {file}" } }
+        if files.any({ f => f.starts_with("tests/test_") }) {
+            return Found { suite: "python3 -m unittest discover -s tests -t .", test_one: "python3 -m unittest {file}" }
+        }
+        return Found { suite: "python3 -m unittest discover", test_one: "python3 -m unittest {file}" }
+    }
+    for script in ["tests/run.sh", "test/run.sh", "run_tests.sh", "test.sh"] {
+        if files.contains(script) { return Found { suite: "sh $script" } }
+    }
+    Found {}
+}
+
+/// The command that checks one file for syntax, by its ending. Empty when octo knows none.
+/// `{file}` is replaced by the path. Each exits non-zero only on a real syntax error.
+pub fn syntax_check(path: str) -> str {
+    if path.ends_with(".py") { return "python3 -m py_compile {file}" }
+    if path.ends_with(".go") { return "gofmt -e {file} > /dev/null" }
+    if path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs") { return "node --check {file}" }
+    if path.ends_with(".sh") || path.ends_with(".bash") { return "bash -n {file}" }
+    if path.ends_with(".json") { return "python3 -m json.tool {file} > /dev/null" }
+    ""
+}
+
+/// Which check the gate runs for `path` under this config.
+pub fn Config.check_for(c: Config, path: str) -> str {
+    if c.check == "off" { return "" }
+    if c.check.is_empty() { return syntax_check(path) }
+    c.check.clone()
+}
+
+/// What `octo init` writes: a project's own file, with nothing switched on.
+/// The models live in the machine's file, which `octo setup` writes.
 pub const STARTER: str = """
-# dr-octo: one brain, two hands, two legs, and a spine that keeps the rules.
-# The anatomy is fixed. This file says which model sits in each slot and what the gate allows.
-
-[body]
-brain      = "inkling"     # decides; it cannot read files or run commands
-hand_write = "neutrino"    # edits one file from an instruction
-hand_run   = "neutrino"    # picks which tests or command to run
-leg_find   = "apfel"       # turns a fuzzy request into search strings ("none" = plain search)
-leg_read   = "apfel"       # points at the lines that answer a question ("none" = the brain reads whole files)
-
-# Any server that speaks the OpenAI chat API works. `heavy = true` means the model needs the
-# machine's memory to itself: octo never lets two heavy models be loaded at once.
-[models.inkling]
-url = "http://127.0.0.1:8000/v1"
-model = "AtomicChat/Inkling-2-Mini-Uncensored-GGUF:AD-IQ2_M"
-context = 66000
-heavy = true
-release = "http://127.0.0.1:8000/v1/memory/release"   # frees its memory without stopping the server
-
-[models.neutrino]
-url = "http://127.0.0.1:8001/v1"
-model = "neutrino-2"
-context = 32000
-heavy = true
-start = "fermion serve neutrino-2 --port 8001 --effort low --ctx 32k"   # started when a hand works, stopped when the brain needs the memory back
-
-[models.apfel]
-url = "http://127.0.0.1:11434/v1"
-model = "apple-foundationmodel"
-context = 4096
-
-[permissions]
-mode = "ask"                              # read-only | ask | auto
-protect = ["tests/", ".git/", ".env*"]    # never changed, in any mode
-allow_run = ["python3 *", "ls*", "cat *"] # commands a hand may run without asking
-deny_run = ["*sudo *", "*rm -rf*", "*git push*"]
+# This project's own settings for octo. Everything here is optional: this file is laid over the
+# machine's config (~/.config/dr-octo/octo.toml, written by `octo setup`), so it needs to say only
+# what is different for this project. Remove the leading # from a line to switch it on.
 
 [project]
-test = "python3 -m unittest discover -s tests -t ."
-test_one = "python3 -m unittest {file}"
-check = "python3 -m py_compile {file}"
+# test = "python3 -m unittest discover -s tests -t ."   # found by looking at the project when not named; "off" for none
+# test_one = "python3 -m unittest {file}"               # runs one test file
+# check = "python3 -m py_compile {file}"                # syntax check after an edit; default: by the file's ending
+
+[permissions]
+# mode = "ask"                          # read-only | ask | auto
+# protect = ["tests/", ".git/", ".env*"]  # paths no hand may change (replaces the default list)
+# allow_run = ["grep *", "ls *"]         # commands that run without asking (replaces the default list)
+# deny_run = ["*sudo *", "*rm -rf*"]     # commands that never run (replaces the default list)
+
+[body]
+# hand_run = "none"                     # another model, or none, for one slot in this project
 
 [limits]
-turns = 20              # brain turns per task
-exact_cap = 60          # most lines one exact read returns
-exact_budget = 0        # most exact lines per task (0 = no limit)
-min_free_percent = 15   # below this the spine waits, then stops
-command_seconds = 90
+# turns = 20                            # brain turns per task
+# min_free_percent = 15                 # below this much free memory the spine waits, then stops
 """

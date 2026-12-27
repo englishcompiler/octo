@@ -3,6 +3,7 @@
 namespace octo.hands
 
 const WRITE_SYSTEM: str = "You edit one file. Reply ONLY with edit blocks in exactly this format:\n<<<<<<< SEARCH\n(lines copied exactly from the file)\n=======\n(the lines that replace them)\n>>>>>>> REPLACE\nKeep each SEARCH short: the lines that change plus one line around them, copied exactly with their indentation. Change only what the instruction asks. No explanations."
+const CREATE_SYSTEM: str = "You write one new file. Reply ONLY with the complete content of the file inside one code fence (three backticks before and after). No explanations."
 const RUN_SYSTEM: str = "You operate a project. You choose exactly one command. Reply with JSON only, no other text."
 
 priv fn q(s: str) -> str { octo.reflex.q(s) }
@@ -45,7 +46,11 @@ pub fn write(path: str, instruction: str) -> str needs { octo.body.Voice, octo.b
     }
     if !octo.body.Voice.fitted(.HandWrite) { return "this body has no model in the hand_write slot, so nothing can be changed." }
     let old = octo.body.Eyes.read(path) catch {
-        octo.body.Blind { why } => return "cannot open $path: $why\nfiles in project:\n${std.text.join(octo.legs.file_list(), "\n")}",
+        octo.body.Blind { why } => {
+            // A file that is not there yet is created.
+            if why.starts_with("no such file") { return create(path, instruction) }
+            return "cannot open $path: $why\nfiles in project:\n${std.text.join(octo.legs.file_list(), "\n")}"
+        },
     }
     let job = Job.new(.HandWrite, WRITE_SYSTEM, 3000)
     let fence = "```"
@@ -65,6 +70,18 @@ pub fn write(path: str, instruction: str) -> str needs { octo.body.Voice, octo.b
     if new == old { return "the hand changed nothing. Give a more exact instruction: name the function and the exact change." }
     let change = octo.body.Grip.write(path, new) catch {
         octo.body.Refused { why } => return "refused by the gate: $why. Nothing was changed.",
+    }
+    change.text.clone()
+}
+
+/// hand_write for a file that does not exist yet: the hand writes the whole file, the gate decides.
+priv fn create(path: str, instruction: str) -> str needs { octo.body.Voice, octo.body.Grip, octo.body.Ledger } {
+    let job = Job.new(.HandWrite, CREATE_SYSTEM, 3000)
+    let reply = job.say("New file: $path\n\nWhat it must contain:\n$instruction") ?? return "the hand failed. Try again."
+    let text = octo.reflex.fenced(reply)
+    if text.is_empty() { return "the hand wrote nothing. Say exactly what the file must contain." }
+    let change = octo.body.Grip.write(path, text) catch {
+        octo.body.Refused { why } => return "refused by the gate: $why. Nothing was created.",
     }
     change.text.clone()
 }
@@ -108,17 +125,61 @@ pub fn plain_test_request(goal: str, files: Vec<str>) -> Option<str> {
     .Some(named)
 }
 
+/// The command inside backticks in a goal such as: run `grep -c 401 access.log`. Empty when there is none.
+pub fn quoted_command(goal: str) -> str {
+    let a = goal.find("`") ?? return ""
+    let b = std.text.rfind(goal, "`") ?? return ""
+    if b <= a + 1 { return "" }
+    goal[a + 1..b].trim()
+}
+
+/// Run one line through the gate and report what came back.
+priv fn ran(line: str) -> str needs { octo.body.Grip } {
+    let r = octo.body.Grip.run(line) catch {
+        octo.body.Refused { why } => return "refused by the gate: $why.",
+    }
+    let rows = r.out.lines()
+    let note = if r.timed_out { " (timed out)" } else { "" }
+    // What a command prints first is usually what was asked for, and its last lines say how it ended.
+    let more = if rows.len() > 150 { " (showing the first 110 and the last 40 of ${rows.len()} lines; narrow the command for the rest, for example with sed -n 'A,Bp' or | sort | uniq -c | sort -rn | head)" } else { "" }
+    "ran: $line\nexit code: ${r.code}$note\noutput$more:\n${octo.reflex.ends(r.out, 110, 40)}"
+}
+
 /// hand_run: turn a goal into one command. The hand only chooses; the gate behind `Grip` runs it.
 pub fn run(goal: str) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Ledger } {
     let files = octo.body.Eyes.files()
     // Reflex: a plain request for the tests needs no model, so no model has to be loaded for it.
     let plain = plain_test_request(goal, files)
-    if plain is .None && !octo.body.Voice.fitted(.HandRun) {
-        return "this body has no model in the hand_run slot, so it can only run the tests. Ask for the tests, or one test file."
-    }
     if plain is .Some(only) {
         octo.body.Ledger.note("hand_run", "REFLEX ${if only.is_empty() { "every test" } else { only.clone() }}")
         return "ran: ${if only.is_empty() { "every test" } else { only.clone() }}\n${octo.body.Grip.tests(only).text}"
+    }
+    // Reflex: an exact command needs no model either. A command inside backticks is taken as written.
+    // So is a goal that is a command line (it has a flag or a pipe) or that the gate would allow as it
+    // stands, unless it reads as a request in words ("find the config file", "wc -l app.log and show
+    // the errors"): turning words into a command is the hand's job.
+    let exact = quoted_command(goal)
+    let as_is: str = goal.trim().clone()
+    let direct: str = if !exact.is_empty() {
+        exact.clone()
+    } else if octo.reflex.reads_as_words(as_is) {
+        ""
+    } else if octo.reflex.is_command_line(as_is) || (try octo.body.Grip.may_run(as_is)).is_ok() {
+        as_is.clone()
+    } else {
+        ""
+    }
+    // Reflex: a brain that types its own test command gets the project's real one, which the gate can read.
+    if octo.reflex.runs_tests(if direct.is_empty() { as_is.clone() } else { direct.clone() }) {
+        octo.body.Ledger.note("hand_run", "REFLEX every test (asked for: ${octo.reflex.one_line(as_is, 90)})")
+        return "ran: every test, with the project's own test command (not the line you wrote)\n${octo.body.Grip.tests("").text}"
+    }
+    if !direct.is_empty() {
+        octo.body.Ledger.note("hand_run", "REFLEX exact command: ${octo.reflex.one_line(direct, 110)}")
+        return ran(direct)
+    }
+    if !octo.body.Voice.fitted(.HandRun) {
+        return "this body has no model in the hand_run slot, so it can only run the tests or an exact command. Write the command itself, for example: grep -c ERROR app.log"
     }
     let job = Job.new(.HandRun, RUN_SYSTEM, 700)
     let menu = "{\"cmd\": \"tests\"}  runs every test\n{\"cmd\": \"test_file\", \"path\": \"<a test file>\"}  runs one test file\n{\"cmd\": \"shell\", \"line\": \"<one command line>\"}  runs one other command in the project folder"
@@ -132,12 +193,6 @@ pub fn run(goal: str) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.
         return "ran: every test\n${octo.body.Grip.tests("").text}"
     }
     if cmd == "test_file" { return "ran: $path\n${octo.body.Grip.tests(path).text}" }
-    if cmd == "shell" && !line.trim().is_empty() {
-        let ran = octo.body.Grip.run(line.trim()) catch {
-            octo.body.Refused { why } => return "refused by the gate: $why.",
-        }
-        let note = if ran.timed_out { " (timed out)" } else { "" }
-        return "ran: ${line.trim()}\nexit code: ${ran.code}$note\noutput (last lines):\n${octo.reflex.tail(ran.out, 30)}"
-    }
+    if cmd == "shell" && !line.trim().is_empty() { return ran(line.trim()) }
     "the hand gave no valid command: ${octo.reflex.one_line(text, 160)}"
 }

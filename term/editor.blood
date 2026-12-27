@@ -1,0 +1,269 @@
+/// The input line: text, a cursor, history, and the slash-command menu. Pure.
+namespace octo.term
+
+/// A slash command the input can complete.
+pub struct Cmd {
+    name: str
+    hint: str = ""
+    /// Whether a word follows it (`/mode auto`). One that takes none runs as soon as it is chosen.
+    takes: bool = false
+}
+
+pub struct Editor {
+    text: str = ""
+    /// Byte offset of the cursor in `text`, always between two characters.
+    cursor: u64 = 0
+    history: Vec<str> = []
+    /// Which history entry is shown. `history.len()` is the line being typed.
+    at: u64 = 0
+    draft: str = ""
+    /// The chosen row of the slash menu.
+    pick: u64 = 0
+}
+
+/// What a key press asks the caller to do.
+@derive(Eq, Show)
+pub enum Act {
+    None
+    Redraw
+    Submit { text: str }
+    /// Ctrl+C on an empty line.
+    Cancel
+    /// Ctrl+D on an empty line.
+    Eof
+    /// Ctrl+L: clear the screen.
+    Clear
+    /// Shift+Tab: step to the next permission mode.
+    NextMode
+}
+
+/// The commands that match what is typed: only while the line is a single word that starts with "/".
+pub fn menu(text: str, cmds: Vec<Cmd>) -> Vec<Cmd> {
+    let out: Vec<Cmd> = []
+    if !text.starts_with("/") || text.contains(" ") || text.contains("\n") { return out }
+    for c in cmds {
+        if c.name.starts_with(text) { out.push(c.clone()) }
+    }
+    out
+}
+
+priv fn before(text: str, at: u64) -> u64 {
+    if at == 0 { 0 } else { std.text.floor_char_boundary(text, at - 1) }
+}
+
+priv fn after(text: str, at: u64) -> u64 {
+    if at >= text.len() { text.len() } else { at + std.text.decode_char(text, at).len }
+}
+
+priv fn line_start(text: str, at: u64) -> u64 {
+    loop (i: u64 = at) {
+        if i == 0 || text.byte(i - 1) == '\n' { break i }
+        continue(i - 1)
+    }
+}
+
+priv fn line_end(text: str, at: u64) -> u64 {
+    loop (i: u64 = at) {
+        if i >= text.len() || text.byte(i) == '\n' { break i }
+        continue(i + 1)
+    }
+}
+
+priv fn is_gap(b: u8) -> bool {
+    b == ' ' || b == '\n' || b == '\t'
+}
+
+priv fn word_left(text: str, at: u64) -> u64 {
+    let i = loop (i: u64 = at) {
+        if i == 0 || !is_gap(text.byte(i - 1)) { break i }
+        continue(i - 1)
+    }
+    loop (j: u64 = i) {
+        if j == 0 || is_gap(text.byte(j - 1)) { break j }
+        continue(j - 1)
+    }
+}
+
+priv fn word_right(text: str, at: u64) -> u64 {
+    let n = text.len()
+    let i = loop (i: u64 = at) {
+        if i >= n || !is_gap(text.byte(i)) { break i }
+        continue(i + 1)
+    }
+    loop (j: u64 = i) {
+        if j >= n || is_gap(text.byte(j)) { break j }
+        continue(j + 1)
+    }
+}
+
+/// Put text in at the cursor.
+pub fn Editor.insert(mut e: Editor, s: str) {
+    e.text = "${e.text[0..e.cursor]}$s${e.text[e.cursor..]}"
+    e.cursor += s.len()
+    e.pick = 0
+}
+
+/// Replace the whole line, cursor at its end.
+pub fn Editor.set(mut e: Editor, text: str) {
+    e.text = text.clone()
+    e.cursor = e.text.len()
+    e.pick = 0
+}
+
+priv fn cut(mut e: Editor, from: u64, to: u64) {
+    e.text = "${e.text[0..from]}${e.text[to..]}"
+    e.cursor = from
+    e.pick = 0
+}
+
+/// Show another history entry. The line being typed is kept and comes back at the end.
+priv fn recall(mut e: Editor, to: u64) {
+    if e.at == e.history.len() { e.draft = e.text.clone() }
+    e.at = to
+    let shown = if to >= e.history.len() { e.draft.clone() } else { e.history[to].clone() }
+    e.set(shown)
+}
+
+/// Move the cursor one line up or down inside a text of several lines, keeping the column.
+/// False when there is no such line.
+priv fn move_line(mut e: Editor, up: bool) -> bool {
+    let start = line_start(e.text, e.cursor)
+    let col = e.cursor - start
+    if up {
+        if start == 0 { return false }
+        let prev = line_start(e.text, start - 1)
+        e.cursor = std.text.floor_char_boundary(e.text, std.num.min(prev + col, start - 1))
+        return true
+    }
+    let end = line_end(e.text, e.cursor)
+    if end >= e.text.len() { return false }
+    let next_end = line_end(e.text, end + 1)
+    e.cursor = std.text.floor_char_boundary(e.text, std.num.min(end + 1 + col, next_end))
+    true
+}
+
+/// One key press.
+pub fn Editor.press(mut e: Editor, key: Key, cmds: Vec<Cmd>) -> Act {
+    let open = menu(e.text, cmds)
+    match key {
+        .Text { s } => {
+            e.insert(s)
+            .Redraw
+        },
+        .Newline => {
+            e.insert("\n")
+            .Redraw
+        },
+        .Enter => {
+            // A backslash before Enter continues on a new line.
+            if e.cursor > 0 && e.text.byte(e.cursor - 1) == '\\' {
+                cut(mut e, e.cursor - 1, e.cursor)
+                e.insert("\n")
+                return .Redraw
+            }
+            if open.len() > 0 {
+                let c = open[std.num.min(e.pick, open.len() - 1)].clone()
+                if c.name != e.text && c.takes {
+                    e.set("${c.name} ")
+                    return .Redraw
+                }
+                e.set(c.name)
+            }
+            let text = e.text.trim().clone()
+            if text.is_empty() { return .None }
+            if e.history.len() == 0 || e.history[e.history.len() - 1] != text { e.history.push(text.clone()) }
+            e.text = ""
+            e.cursor = 0
+            e.at = e.history.len()
+            e.draft = ""
+            e.pick = 0
+            .Submit { text }
+        },
+        .Tab => {
+            if open.len() == 0 { return .None }
+            let c = open[std.num.min(e.pick, open.len() - 1)].clone()
+            e.set(if c.takes { "${c.name} " } else { c.name.clone() })
+            .Redraw
+        },
+        .BackTab => .NextMode,
+        .Backspace => {
+            if e.cursor == 0 { return .None }
+            cut(mut e, before(e.text, e.cursor), e.cursor)
+            .Redraw
+        },
+        .Delete => {
+            if e.cursor >= e.text.len() { return .None }
+            cut(mut e, e.cursor, after(e.text, e.cursor))
+            .Redraw
+        },
+        .Left => {
+            e.cursor = before(e.text, e.cursor)
+            .Redraw
+        },
+        .Right => {
+            e.cursor = after(e.text, e.cursor)
+            .Redraw
+        },
+        .WordLeft => {
+            e.cursor = word_left(e.text, e.cursor)
+            .Redraw
+        },
+        .WordRight => {
+            e.cursor = word_right(e.text, e.cursor)
+            .Redraw
+        },
+        .Home => {
+            e.cursor = line_start(e.text, e.cursor)
+            .Redraw
+        },
+        .End => {
+            e.cursor = line_end(e.text, e.cursor)
+            .Redraw
+        },
+        .Up => {
+            if open.len() > 0 {
+                e.pick = (std.num.min(e.pick, open.len() - 1) + open.len() - 1) % open.len()
+            } else if !move_line(mut e, true) && e.at > 0 {
+                recall(mut e, e.at - 1)
+            }
+            .Redraw
+        },
+        .Down => {
+            if open.len() > 0 {
+                e.pick = (std.num.min(e.pick, open.len() - 1) + 1) % open.len()
+            } else if !move_line(mut e, false) && e.at < e.history.len() {
+                recall(mut e, e.at + 1)
+            }
+            .Redraw
+        },
+        .KillWord => {
+            cut(mut e, word_left(e.text, e.cursor), e.cursor)
+            .Redraw
+        },
+        .KillStart => {
+            cut(mut e, line_start(e.text, e.cursor), e.cursor)
+            .Redraw
+        },
+        .KillEnd => {
+            cut(mut e, e.cursor, line_end(e.text, e.cursor))
+            .Redraw
+        },
+        .Esc => {
+            if e.text.is_empty() { return .None }
+            e.set("")
+            .Redraw
+        },
+        .CtrlC => {
+            if e.text.is_empty() { return .Cancel }
+            e.set("")
+            .Redraw
+        },
+        .CtrlD => {
+            if e.text.is_empty() { return .Eof }
+            if e.cursor < e.text.len() { cut(mut e, e.cursor, after(e.text, e.cursor)) }
+            .Redraw
+        },
+        .CtrlL => .Clear,
+        .Other => .None,
+    }
+}

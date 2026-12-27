@@ -1,0 +1,412 @@
+/// The supply: what the body runs on. It knows the model runtimes octo can drive, judges which
+/// models fit this machine's memory, proposes a body from them, and writes that as a config.
+/// Nothing here is part of the body: no model ever calls this code, and this file is pure.
+namespace octo.supply
+
+/// The machine octo runs on, as far as choosing models goes.
+pub struct Machine {
+    /// "macos" or "linux".
+    os: str = ""
+    arch: str = ""
+    ram_mb: u64 = 0
+    disk_free_mb: u64 = 0
+}
+
+/// A program that serves models over the OpenAI chat API.
+pub struct Runtime {
+    kind: str
+    installed: bool = false
+    version: str = ""
+}
+
+/// The runtimes octo knows how to drive, and the program each is started with.
+pub const KINDS: [str; 5] = ["splash", "fermion", "apfel", "ollama", "lmstudio"]
+
+pub fn program(kind: str) -> str {
+    if kind == "lmstudio" { "lms" } else { kind.clone() }
+}
+
+/// A model on this machine, or one a runtime here can fetch.
+pub struct Found {
+    /// The runtime that serves it.
+    kind: str
+    /// What that runtime calls it.
+    id: str
+    /// Weights on disk in MB. 0 when the model is built into the system or its size is unknown.
+    size_mb: u64 = 0
+    on_disk: bool = true
+    /// Context window in tokens, when known.
+    context: u64 = 0
+    /// Base URL of a server that serves it right now, if one is running.
+    url: str = ""
+}
+
+/// Memory a model needs while loaded: its weights, room for the conversation, and the runtime itself.
+/// A rule of thumb, checked against the models this project was built with.
+pub fn needs_mb(f: Found) -> u64 {
+    if f.size_mb == 0 { return 0 }
+    f.size_mb * 115 / 100 + 1024
+}
+
+/// Whether the model can be loaded with the rest of the machine still usable.
+pub fn fits(m: Machine, f: Found) -> bool {
+    needs_mb(f) <= m.ram_mb * 70 / 100
+}
+
+/// Whether the model takes so much memory that no second large model may be loaded with it.
+pub fn is_heavy(m: Machine, f: Found) -> bool {
+    needs_mb(f) > m.ram_mb / 4
+}
+
+/// Whether an id names a chat model, and not a helper file that sits next to one.
+pub fn is_chat(id: str) -> bool {
+    let low = std.text.lower(id)
+    for mark in ["embed", "bge-", "mmproj", "lora", "draft", "rerank", "whisper", "phonon", "speech", "tts", "dspark", "clip", "vae"] {
+        if low.contains(mark) { return false }
+    }
+    true
+}
+
+/// A short name for the config, from a model id: letters, digits and dashes.
+pub fn short_name(id: str) -> str {
+    let cut = id.split(":")[0]
+    let parts = cut.split("/")
+    let last = std.text.lower(parts[parts.len() - 1])
+    let out = ""
+    for i in 0..last.len() {
+        let c: u8 = last.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if plain {
+            out.push(last[i..i + 1])
+        } else if !out.is_empty() && !out.ends_with("-") {
+            out.push("-")
+        }
+    }
+    for tail in ["-gguf", "-mlx", "-"] {
+        if out.ends_with(tail) { out = out[0..out.len() - tail.len()].clone() }
+    }
+    if out.is_empty() { return "model" }
+    if out.len() > 28 { out[0..28].clone() } else { out }
+}
+
+// ---------- one adapter per runtime ----------
+
+/// The port a runtime's server listens on unless told otherwise.
+pub fn default_port(kind: str) -> u64 {
+    if kind == "splash" { return 8000 }
+    if kind == "fermion" { return 8001 }
+    if kind == "lmstudio" { return 1234 }
+    // apfel and ollama share a default; `ports` moves the second one.
+    11434
+}
+
+/// The command that starts a server for one model. Empty when octo cannot start this runtime
+/// itself and its server has to be running already.
+pub fn start_line(kind: str, id: str, port: u64) -> str {
+    if kind == "splash" { return "splash serve --model $id --port $port --language-only --default-reasoning-effort low --thinking-token-budget 2048" }
+    if kind == "fermion" { return "fermion serve $id --port $port --effort low --ctx 32k" }
+    if kind == "apfel" { return "apfel --serve --port $port" }
+    if kind == "ollama" { return "env OLLAMA_HOST=127.0.0.1:$port ollama serve" }
+    ""
+}
+
+/// The URL that makes a running server give its memory back without stopping. Empty when it has none.
+pub fn release_url(kind: str, port: u64) -> str {
+    if kind == "splash" { return "http://127.0.0.1:$port/v1/memory/release" }
+    ""
+}
+
+/// The model id sent in each request.
+pub fn request_id(kind: str, id: str) -> str {
+    if kind == "apfel" { "apple-foundationmodel" } else { id.clone() }
+}
+
+/// How to install a runtime with one command. Empty when there is no such command for this system.
+pub fn install_line(kind: str, os: str) -> str {
+    if kind == "splash" && os == "macos" { return "brew install incoai/tap/splash" }
+    if kind == "fermion" { return "uv tool install --python 3.12 fermion-research" }
+    if kind == "apfel" && os == "macos" { return "brew install apfel" }
+    if kind == "ollama" && os == "macos" { return "brew install ollama" }
+    if kind == "ollama" && os == "linux" { return "curl -fsSL https://ollama.com/install.sh | sh" }
+    ""
+}
+
+/// What a runtime is, in one line, for a person choosing.
+pub fn about(kind: str) -> str {
+    if kind == "splash" { return "serves GGUF and MLX models from Hugging Face; can free memory without stopping" }
+    if kind == "fermion" { return "serves the Neutrino models" }
+    if kind == "apfel" { return "serves the small model built into macOS 26; nothing to download" }
+    if kind == "ollama" { return "serves models pulled with `ollama pull`" }
+    if kind == "lmstudio" { return "serves models downloaded in LM Studio; start its server yourself" }
+    ""
+}
+
+// ---------- proposing a body ----------
+
+/// The models chosen for the three kinds of slot. `.None` leaves that pair of limbs to reflex.
+pub struct Body {
+    brain: Option<Found> = .None
+    hands: Option<Found> = .None
+    legs: Option<Found> = .None
+    /// Why each choice was made, for the person.
+    why: Vec<str> = []
+}
+
+/// Whether octo can put this model in a slot: it is here, it is a chat model, it fits, and either
+/// octo can start its server or one is already answering.
+priv fn usable(m: Machine, f: Found) -> bool {
+    f.on_disk && is_chat(f.id) && fits(m, f) && (!start_line(f.kind, f.id, 1).is_empty() || !f.url.is_empty())
+}
+
+/// The larger of two candidates, or the only one.
+priv fn larger(best: Option<Found>, f: Found) -> Option<Found> {
+    match best {
+        .None => .Some(f.clone()),
+        .Some(b) => if f.size_mb > b.size_mb { .Some(f.clone()) } else { .Some(b.clone()) },
+    }
+}
+
+/// Whether a model's window is wide enough for a whole conversation. Unknown counts as wide enough.
+priv fn roomy(f: Found) -> bool {
+    f.context == 0 || f.context >= 16000
+}
+
+/// The candidate with this id, if it is among the usable ones.
+priv fn kept(m: Machine, found: Vec<Found>, id: str) -> Option<Found> {
+    if id.is_empty() { return .None }
+    for f in found {
+        if usable(m, f) && (f.id == id || request_id(f.kind, f.id) == id) { return .Some(f.clone()) }
+    }
+    .None
+}
+
+priv fn wanted(keep: Vec<str>, i: u64) -> str {
+    if i < keep.len() { keep[i].clone() } else { "" }
+}
+
+/// Choose a body from what is on this machine.
+///
+/// - The brain speaks every turn, so it should sit on a runtime that can free its memory without
+///   restarting; among those, the largest model that fits. Failing that, the largest that fits.
+/// - The hands get the largest fitting model on another runtime, so the two specialise; with only
+///   one model, the hands use it too, in a fresh context.
+/// - The legs get a small model that costs little memory, or none: then they work by reflex.
+///
+/// `keep` names the models an existing config has in brain, hands and legs ("" for none). A choice
+/// the person already made stands while that model is still here and still fits.
+pub fn propose(m: Machine, found: Vec<Found>, keep: Vec<str>) -> Body {
+    let body = Body {}
+    let brain: Option<Found> = kept(m, found, wanted(keep, 0))
+    let chosen = brain is .Some(_)
+    if brain is .None {
+        // A model that is being served right now is what this person uses: it comes first.
+        for f in found {
+            if usable(m, f) && f.size_mb > 0 && roomy(f) && !f.url.is_empty() { brain = larger(brain, f) }
+        }
+    }
+    let serving = brain is .Some(_) && !chosen
+    if brain is .None {
+        for f in found {
+            if usable(m, f) && f.size_mb > 0 && roomy(f) && !release_url(f.kind, 1).is_empty() { brain = larger(brain, f) }
+        }
+    }
+    if brain is .None {
+        for f in found {
+            if usable(m, f) && f.size_mb > 0 && roomy(f) { brain = larger(brain, f) }
+        }
+    }
+    if brain is .None {
+        // Last resort: a model some other server already serves. Its size is unknown, so it is not managed.
+        for f in found {
+            if brain is .None && usable(m, f) && f.kind == "server" && roomy(f) { brain = .Some(f.clone()) }
+        }
+    }
+    let b = brain ?? return Body { why: ["no chat model that fits this machine's memory was found"] }
+    let size = if b.size_mb > 0 { ", ${size_text(b.size_mb)}" } else { "" }
+    if chosen {
+        body.why.push("brain: ${b.id} (${b.kind}$size): kept from the existing config")
+    } else if serving {
+        body.why.push("brain: ${b.id} (${b.kind}$size): it fits and is being served right now")
+    } else if b.kind == "server" {
+        body.why.push("brain: ${b.id}: already served at ${b.url} by a server octo does not manage")
+    } else {
+        body.why.push("brain: ${b.id} (${b.kind}$size): the largest model that fits${if release_url(b.kind, 1).is_empty() { "" } else { " on a runtime that can free memory without restarting" }}")
+    }
+    let hands: Option<Found> = kept(m, found, wanted(keep, 1))
+    if hands is .Some(h) {
+        body.why.push("hands: ${h.id} (${h.kind}): kept from the existing config")
+    } else {
+        for f in found {
+            if usable(m, f) && f.size_mb > 0 && roomy(f) && f.kind != b.kind { hands = larger(hands, f) }
+        }
+        match hands {
+            .Some(h) => body.why.push("hands: ${h.id} (${h.kind}, ${size_text(h.size_mb)}): the largest fitting model on another runtime; octo starts it when a hand works"),
+            .None => {
+                hands = .Some(b.clone())
+                body.why.push("hands: the brain's model again, in a fresh context (no second model fits)")
+            },
+        }
+    }
+    let legs: Option<Found> = kept(m, found, wanted(keep, 2))
+    if legs is .Some(l) {
+        body.why.push("legs: ${l.id} (${l.kind}): kept from the existing config")
+    } else {
+        for f in found {
+            if usable(m, f) && !is_heavy(m, f) && f.kind != "server" && (f.id != b.id || f.kind != b.kind) {
+                // Smallest wins: a leg only points at lines.
+                legs = match legs {
+                    .None => .Some(f.clone()),
+                    .Some(l) => if f.size_mb < l.size_mb { .Some(f.clone()) } else { .Some(l.clone()) },
+                }
+            }
+        }
+        match legs {
+            .Some(l) => body.why.push("legs: ${l.id} (${l.kind}): small enough to stay loaded next to a large model"),
+            .None => body.why.push("legs: none, so they work by reflex (plain search and whole-file reads)"),
+        }
+    }
+    body.brain = .Some(b)
+    body.hands = hands
+    body.legs = legs
+    body
+}
+
+/// One `[models.*]` entry to be written.
+priv struct Entry {
+    name: str
+    f: Found
+    port: u64
+    heavy: bool
+}
+
+/// The config for a proposed body, as the text of an octo.toml. Empty when there is no brain.
+pub fn render(m: Machine, body: Body, mode: str) -> str {
+    let brain = body.brain ?? return ""
+    let entries: Vec<Entry> = []
+    let slot_names: Vec<str> = []
+    let picks: Vec<Option<Found>> = [Option.Some(brain.clone()), body.hands.clone(), body.legs.clone()]
+    for pick in picks {
+        match pick {
+            .None => slot_names.push("none"),
+            .Some(f) => {
+                let at = entries.len()
+                for i in 0..entries.len() {
+                    if entries[i].f.kind == f.kind && entries[i].f.id == f.id { at = i }
+                }
+                if at == entries.len() {
+                    // A server already running keeps its port; otherwise the runtime's default, moved if taken.
+                    let port = if f.url.is_empty() { default_port(f.kind) } else { port_of(f.url) }
+                    while entries.any({ e => e.port == port }) { port += 1 }
+                    let name = if f.kind == "apfel" { "apfel" } else { short_name(f.id) }
+                    let n: u64 = 2
+                    let unique = name.clone()
+                    while entries.any({ e => e.name == unique }) {
+                        unique = "$name-$n"
+                        n += 1
+                    }
+                    entries.push(Entry { name: unique, f: f.clone(), port, heavy: is_heavy(m, f) })
+                }
+                slot_names.push(entries[at].name.clone())
+            },
+        }
+    }
+    let out = "# Written by `octo setup`. Edit freely; run `octo setup` again to rebuild it from what is on this machine.\n\n"
+    out.push("[body]\nbrain      = \"${slot_names[0]}\"\nhand_write = \"${slot_names[1]}\"\nhand_run   = \"${slot_names[1]}\"\nleg_find   = \"${slot_names[2]}\"\nleg_read   = \"${slot_names[2]}\"\n")
+    for e in entries {
+        out.push("\n[models.${e.name}]\nurl = \"http://127.0.0.1:${e.port}/v1\"\nmodel = \"${request_id(e.f.kind, e.f.id)}\"\n")
+        if e.f.context > 0 { out.push("context = ${e.f.context}\n") }
+        if e.heavy { out.push("heavy = true\n") }
+        let start = start_line(e.f.kind, e.f.id, e.port)
+        if !start.is_empty() { out.push("start = \"$start\"\n") }
+        let release = release_url(e.f.kind, e.port)
+        if !release.is_empty() { out.push("release = \"$release\"\n") }
+        if e.heavy { out.push("ready_seconds = 180\n") }
+    }
+    out.push("\n[permissions]\nmode = \"$mode\"   # read-only | ask | auto\n")
+    out
+}
+
+/// The port in a base URL such as http://127.0.0.1:8000/v1. 0 when it has none.
+pub fn port_of(url: str) -> u64 {
+    let rest = url.split("://")
+    let host = rest[rest.len() - 1].split("/")[0]
+    let parts = host.split(":")
+    if parts.len() < 2 { return 0 }
+    std.num.parse_u64(parts[parts.len() - 1]) ?? 0
+}
+
+/// A size for a person: 8263 MB reads as "8.1 GB".
+pub fn size_text(mb: u64) -> str {
+    if mb == 0 { return "built in" }
+    if mb < 1024 { return "$mb MB" }
+    "${mb / 1024}.${mb % 1024 * 10 / 1024} GB"
+}
+
+/// The GGUF variant a file holds, as Splash names it: the part of the file name after the repo's name.
+/// `Inkling-2-Mini-UD-Q2_K_XL.gguf` in `unsloth/Inkling-2-Mini-GGUF` is `UD-Q2_K_XL`. Empty when it cannot be told.
+pub fn gguf_variant(repo: str, file: str) -> str {
+    let name = if file.ends_with(".gguf") { file[0..file.len() - 5].clone() } else { file.clone() }
+    let base = if std.text.lower(repo).ends_with("-gguf") { repo[0..repo.len() - 5].clone() } else { repo.clone() }
+    if name.len() > base.len() + 1 && std.text.lower(name).starts_with("${std.text.lower(base)}-") { return name[base.len() + 1..].clone() }
+    ""
+}
+
+/// One line of the listing `disk_models` asks the shell for: "<kilobytes><tab><path under the cache>".
+/// Turns `models--OWNER--REPO/snapshots/REV/FILE.gguf` into a model Splash can serve.
+pub fn gguf_found(row: str) -> Option<Found> {
+    let cols = row.split("\t")
+    if cols.len() != 2 { return .None }
+    let kb = std.num.parse_u64(cols[0].trim()) ?? return .None
+    let parts = cols[1].split("/")
+    if parts.len() < 4 || !parts[0].starts_with("models--") { return .None }
+    let pair = parts[0][8..].clone()
+    let cut = pair.find("--") ?? return .None
+    let owner = pair[0..cut].clone()
+    let repo = pair[cut + 2..].clone()
+    let file = parts[parts.len() - 1]
+    if !is_chat(file) { return .None }
+    let variant = gguf_variant(repo, file)
+    let id = if variant.is_empty() { "$owner/$repo" } else { "$owner/$repo:$variant" }
+    .Some(Found { kind: "splash", id, size_mb: kb / 1024 })
+}
+
+/// A size as `ollama list` prints it ("4.7 GB", "812 MB"), in MB.
+pub fn size_mb_of(number: str, unit: str) -> u64 {
+    let parts = number.split(".")
+    let whole = std.num.parse_u64(parts[0]) ?? 0
+    let tenth = if parts.len() > 1 && parts[1].len() > 0 { std.num.parse_u64(parts[1][0..1]) ?? 0 } else { 0 }
+    if std.text.lower(unit).starts_with("g") { return whole * 1024 + tenth * 1024 / 10 }
+    whole
+}
+
+/// A model octo can suggest when a machine has none. Each one is a file this project was run with:
+/// the sizes are measured, not estimated.
+pub struct Offer {
+    kind: str
+    id: str
+    size_mb: u64
+    context: u64
+}
+
+pub fn offers() -> Vec<Offer> {
+    [
+        Offer { kind: "splash", id: "unsloth/Inkling-2-Mini-GGUF:UD-IQ3_XXS", size_mb: 11123, context: 32000 },
+        Offer { kind: "splash", id: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", size_mb: 8715, context: 32000 },
+        Offer { kind: "fermion", id: "neutrino-2", size_mb: 4617, context: 32000 },
+    ]
+}
+
+/// The largest offered model that fits this machine and whose runtime can be installed on it.
+pub fn best_offer(m: Machine) -> Option<Offer> {
+    let best: Option<Offer> = .None
+    for o in offers() {
+        let f = Found { kind: o.kind.clone(), id: o.id.clone(), size_mb: o.size_mb }
+        if fits(m, f) && !install_line(o.kind, m.os).is_empty() {
+            best = match best {
+                .None => .Some(o.clone()),
+                .Some(b) => if o.size_mb > b.size_mb { .Some(o.clone()) } else { .Some(b.clone()) },
+            }
+        }
+    }
+    best
+}

@@ -79,3 +79,26 @@ test "find with no model uses the names in the request" {
         assert got.contains("  tests/test_inv.py:1: def test_reserve():")
     }
 }
+
+test "a large file is filtered by the question's words before any leg reads it" {
+    let rows: Vec<str> = []
+    for i in 0..400 { rows.push(if i == 250 { "the staging port is 8443" } else { "filler line number $i about nothing" }) }
+    let reply = chat("{\"answer\":\"8443\",\"lines\":[251]}")
+    provide { octo.body.Voice.Script([reply]), octo.body.Eyes.Memory([("notes.txt", std.text.join(rows, "\n"))]), octo.body.Ledger.Quiet } {
+        let reach = Reach { chunk_bytes: 1500, max_chunks: 2 }
+        let got = read("notes.txt", "what is the staging port", "", mut reach)
+        // One part mentions the words, so one leg call is made for a file of about ten parts.
+        assert octo.body.ScriptCtrl.asked().len() == 1
+        assert got.contains("this file is large: only 1 of ") && got.contains(" 251: the staging port is 8443")
+    }
+}
+
+test "with no model in the reading leg an exact read may be long" {
+    let rows: Vec<str> = []
+    for i in 0..300 { rows.push("line $i") }
+    provide { octo.body.Voice.Absent, octo.body.Eyes.Memory([("big.txt", std.text.join(rows, "\n"))]), octo.body.Ledger.Quiet } {
+        let reach = Reach {}
+        let got = read("big.txt", "", "1-300", mut reach)
+        assert got.starts_with("file: big.txt (300 lines)\nlines 1-250 as they are (at most 250 lines per exact read):")
+    }
+}

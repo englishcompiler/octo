@@ -1,0 +1,152 @@
+/// The supply's look at the real machine: what it is, which runtimes are installed, which models are
+/// on disk, and which servers already answer. It only looks; it starts and installs nothing.
+namespace octo.supply
+
+/// The trimmed output of a shell line, or nothing when it fails.
+priv fn sh(line: str, seconds: u64) -> str needs { std.sys.Process } {
+    let r = octo.spine.shell(line, "", seconds)
+    if r.code == 0 { r.out.trim() } else { "" }
+}
+
+priv fn number(text: str) -> u64 {
+    std.num.parse_u64(text.trim()) ?? 0
+}
+
+pub fn machine() -> Machine needs { std.sys.Process } {
+    let mac = sh("uname -s", 10) == "Darwin"
+    let ram_mb = if mac {
+        number(sh("sysctl -n hw.memsize", 10)) / 1_048_576
+    } else {
+        number(sh("awk '/MemTotal/{print $$2}' /proc/meminfo", 10)) / 1024
+    }
+    Machine {
+        os: if mac { "macos" } else { "linux" },
+        arch: sh("uname -m", 10),
+        ram_mb,
+        disk_free_mb: number(sh("df -Pk \"$$HOME\" 2>/dev/null | tail -1 | awk '{print $$4}'", 10)) / 1024,
+    }
+}
+
+pub fn runtimes() -> Vec<Runtime> needs { std.sys.Process } {
+    let out: Vec<Runtime> = []
+    for kind in KINDS {
+        let prog = program(kind)
+        let installed = !sh("command -v $prog", 10).is_empty()
+        // LM Studio's command starts its background service whenever it runs, so it is not asked for a version.
+        let version = if installed && kind != "lmstudio" { octo.reflex.one_line(sh("$prog --version 2>/dev/null | head -1", 20), 40) } else { "" }
+        out.push(Runtime { kind: kind.clone(), installed, version })
+    }
+    out
+}
+
+priv fn has(rts: Vec<Runtime>, kind: str) -> bool {
+    rts.any({ r => r.kind == kind && r.installed })
+}
+
+/// Models whose weights are on this machine, for every runtime that is installed.
+pub fn disk_models(rts: Vec<Runtime>) -> Vec<Found> needs { std.sys.Process } {
+    let out: Vec<Found> = []
+    if has(rts, "splash") {
+        // The Hugging Face cache keeps each file as a link, so sizes are taken through the links.
+        let cache = "H=\"$${HF_HUB_CACHE:-$${HF_HOME:-$$HOME/.cache/huggingface}/hub}\""
+        let listing = sh("$cache; for f in \"$$H\"/models--*/snapshots/*/*.gguf; do [ -e \"$$f\" ] && printf '%s\\t%s\\n' \"$$(du -skL \"$$f\" | cut -f1)\" \"$${f#$$H/}\"; done", 120)
+        for row in listing.lines() {
+            if gguf_found(row) is .Some(f) {
+                if f.size_mb >= 200 && !out.any({ o => o.id == f.id }) { out.push(f) }
+            }
+        }
+    }
+    if has(rts, "fermion") {
+        let weights = sh("for f in \"$$HOME\"/.fermion/models/*.weights; do [ -e \"$$f\" ] && printf '%s\\t%s\\n' \"$$(du -skL \"$$f\" | cut -f1)\" \"$$(basename \"$$f\")\"; done", 60)
+        let json = sh("fermion models --json 2>/dev/null", 60)
+        let list = try {
+            let cur = std.json.Cursor.new(json).field("llm")?
+            let items: Vec<Found> = []
+            while cur.next_elem()? is .Some(m) {
+                let alias = m.field("aliases")?.index(0)?.as_str()?
+                let f = Found { kind: "fermion", id: alias.clone(), on_disk: m.bool_or("installed", false)?, context: 32000 }
+                // Its weights file starts with its alias; the largest such file that is not a draft model.
+                for row in weights.lines() {
+                    let cols = row.split("\t")
+                    if cols.len() == 2 && cols[1].starts_with("$alias-") && is_chat(cols[1]) {
+                        f.size_mb = std.num.max(f.size_mb, number(cols[0]) / 1024)
+                    }
+                }
+                items.push(f)
+            }
+            items
+        } catch {
+            std.json.Bad { .. } => [],
+        }
+        for f in list { out.push(f.clone()) }
+    }
+    if has(rts, "apfel") && sh("apfel --model-info 2>&1", 30).contains("available:  yes") {
+        out.push(Found { kind: "apfel", id: "apple-foundationmodel", context: 4096 })
+    }
+    if has(rts, "ollama") {
+        for row in sh("ollama list 2>/dev/null | tail -n +2", 30).lines() {
+            let cols = row.split(" ").filter { c => !c.is_empty() }
+            if cols.len() >= 4 { out.push(Found { kind: "ollama", id: cols[0].clone(), size_mb: size_mb_of(cols[2], cols[3]) }) }
+        }
+    }
+    // LM Studio keeps models as <publisher>/<repo>/<file>.gguf. Read from disk: its own command would start its service.
+    let lm = sh("for f in \"$$HOME\"/.lmstudio/models/*/*/*.gguf; do [ -e \"$$f\" ] && printf '%s\\t%s\\n' \"$$(du -skL \"$$f\" | cut -f1)\" \"$${f#$$HOME/.lmstudio/models/}\"; done", 60)
+    for row in lm.lines() {
+        let cols = row.split("\t")
+        let parts = if cols.len() == 2 { cols[1].split("/") } else { [] }
+        if parts.len() == 3 { out.push(Found { kind: "lmstudio", id: "${parts[0]}/${parts[1]}", size_mb: number(cols[0]) / 1024 }) }
+    }
+    out
+}
+
+/// A model that a local server lists.
+pub struct Served {
+    url: str
+    id: str
+    context: u64 = 0
+}
+
+/// What the servers on the usual local ports say they serve right now.
+pub fn serving() -> Vec<Served> needs { http.Client } {
+    let out: Vec<Served> = []
+    let quick = http.RequestOptions { timeout: .Some(http.ClientTimeout { connect_ms: 700, headers_ms: 2500, total_ms: 2500, idle_ms: 2500 }) }
+    for port in [8000u64, 8001, 8080, 1234, 11434] {
+        let url = "http://127.0.0.1:$port/v1"
+        if (try http.Client.get("$url/models", quick)) is .Ok(resp) {
+            let body = std.text.from_utf8_lossy(resp.bytes())
+            let found = try {
+                let cur = std.json.Cursor.new(body).field("data")?
+                let items: Vec<Served> = []
+                while cur.next_elem()? is .Some(m) {
+                    let window = std.num.max(m.u64_or("context_length", 0)?, m.u64_or("max_model_len", 0)?)
+                    items.push(Served { url: url.clone(), id: m.str_or("id", "")?, context: window })
+                }
+                items
+            } catch {
+                std.json.Bad { .. } => [],
+            }
+            for s in found {
+                if !s.id.is_empty() { out.push(s.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// Everything octo could put in a slot: models on disk, marked when a server already serves them,
+/// plus models served by something octo does not manage.
+pub fn models(rts: Vec<Runtime>) -> Vec<Found> needs { std.sys.Process, http.Client } {
+    let out = disk_models(rts)
+    for s in serving() {
+        let hit = false
+        for i in 0..out.len() {
+            if request_id(out[i].kind, out[i].id) == s.id || out[i].id == s.id {
+                out[i].url = s.url.clone()
+                if s.context > 0 { out[i].context = s.context }
+                hit = true
+            }
+        }
+        if !hit && is_chat(s.id) { out.push(Found { kind: "server", id: s.id.clone(), context: s.context, url: s.url.clone() }) }
+    }
+    out
+}

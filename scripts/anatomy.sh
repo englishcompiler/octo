@@ -65,6 +65,19 @@ check brain  'octo\.body\.Voice'
 check legs   'octo\.body\.(Voice|Eyes|Ledger)'
 check hands  'octo\.body\.(Voice|Eyes|Grip|Ledger)'
 check reflex 'NOTHING'
+# What the screen shows is decided by pure functions too: they are tested without a terminal.
+check term   'NOTHING'
+
+# The model manager's rules (what fits, which body to propose) are pure: the part that
+# touches the machine is supply/live.blood, and no limb may call either file.
+if flat supply/supply.blood | grep -q -E 'needs[[:space:]]*\{'; then
+    echo "anatomy: supply/supply.blood must stay pure, but it has a needs row"
+    fail=1
+fi
+if grep -n 'octo\.supply\.' brain/*.blood legs/*.blood hands/*.blood reflex/*.blood body/*.blood > /dev/null 2>&1; then
+    echo "anatomy: a part of the body calls the model manager (octo.supply)"
+    fail=1
+fi
 
 # FFI is a package-wide switch. It stays off.
 if grep -n -i 'ffi' package.blood > /dev/null 2>&1; then

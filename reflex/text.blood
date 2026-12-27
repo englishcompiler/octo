@@ -210,3 +210,111 @@ pub fn parse_range(s: str) -> Option<(u64, u64)> {
     if a == 0 || b < a { return .None }
     .Some((a, b))
 }
+
+/// The content of the first code fence in a reply, or the whole reply when it has none.
+/// Always ends with exactly one newline, as a file should.
+pub fn fenced(reply: str) -> str {
+    let mark = "```"
+    let a = reply.find(mark) ?? reply.len()
+    let body = if a == reply.len() {
+        reply.trim()
+    } else {
+        // Skip the rest of the opening line: it holds only the language name.
+        let rest = reply[a + 3..].clone()
+        let nl = rest.find("\n") ?? rest.len()
+        let inner = if nl == rest.len() { rest.clone() } else { rest[nl + 1..].clone() }
+        let b = std.text.rfind(inner, mark) ?? inner.len()
+        inner[0..b].clone()
+    }
+    let text = std.text.trim_end(body)
+    if text.is_empty() { return "" }
+    "$text\n"
+}
+
+/// Whether a shell line is a way of running the project's tests: some part of it starts a known test runner.
+pub fn runs_tests(line: str) -> bool {
+    let flat = line.replace("&&", ";").replace("||", ";").replace("|", ";")
+    for part in flat.split(";") {
+        let p = part.trim()
+        for r in ["python -m pytest", "python3 -m pytest", "python -m unittest", "python3 -m unittest", "pytest", "go test", "npm test", "npm run test", "node --test", "cargo test", "make test", "sh tests/run.sh", "./tests/run.sh"] {
+            if p == r || p.starts_with("$r ") { return true }
+        }
+    }
+    false
+}
+
+/// Whether text is certainly a command line and not a request in words: it has a flag, a pipe or a chain.
+pub fn is_command_line(text: str) -> bool {
+    if text.contains("|") || text.contains("&&") || text.contains(";") { return true }
+    for w in text.split(" ") {
+        if w.len() > 1 && w.starts_with("-") && w != "--" { return true }
+    }
+    false
+}
+
+/// Whether text reads as a request in plain words: three or more words, each made of letters only.
+/// "find the config file" is one; "find . -name x" and "ls src" are not.
+pub fn plain_words(text: str) -> bool {
+    let n: u64 = 0
+    for raw in text.split(" ") {
+        let w = raw.trim()
+        if !w.is_empty() {
+            n += 1
+            for i in 0..w.len() {
+                let c: u8 = w.byte(i)
+                let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '\''
+                // A sentence may end in a mark; a file name has its dot in the middle.
+                let closing = i + 1 == w.len() && (c == '.' || c == ',' || c == '?' || c == '!' || c == ':')
+                if !letter && !closing { return false }
+            }
+        }
+    }
+    n >= 3
+}
+
+/// Words that belong to a sentence and almost never stand bare in a command line.
+const SENTENCE: [str; 26] = ["and", "the", "in", "for", "with", "show", "all", "from", "of", "to", "please", "then", "who", "what", "which", "how", "by", "per", "each", "that", "this", "is", "are", "me", "every", "does"]
+
+/// Whether a goal is, at least partly, a request in words: it is made of plain words, or a sentence
+/// word stands in it outside quotes ("wc -l access.log and show all lines"). Such a goal is for a
+/// hand to turn into a command, not for the shell.
+pub fn reads_as_words(text: str) -> bool {
+    if plain_words(text) { return true }
+    let inside = false
+    for raw in text.split(" ") {
+        let quotes: u64 = 0
+        for i in 0..raw.len() {
+            let c: u8 = raw.byte(i)
+            if c == '\'' || c == '"' { quotes += 1 }
+        }
+        if quotes == 0 && !inside {
+            let low = std.text.lower(raw.trim())
+            if SENTENCE.any({ w => w == low }) { return true }
+        }
+        if quotes % 2 == 1 { inside = !inside }
+    }
+    false
+}
+
+/// One line about an edit the gate kept: what changed, and what the tests said afterwards.
+pub fn kept_line(result: str) -> str {
+    let end = result.find("\n") ?? result.len()
+    let head: str = result[0..end].clone()
+    let what = if head.ends_with(":") { head[0..head.len() - 1].clone() } else { head.clone() }
+    let mark: Option<u64> = try result.find("\ntests after the change")
+    let at = mark ?? return what
+    let rest: str = result[at + 1..].clone()
+    let nl = rest.find("\n") ?? rest.len()
+    if nl >= rest.len() { return what }
+    let tail: str = rest[nl + 1..].clone()
+    let verdict: str = tail[0..(tail.find("\n") ?? tail.len())].trim().clone()
+    if verdict.is_empty() { what } else { "$what · $verdict" }
+}
+
+/// Long output cut to its start and its end, with a line saying how much was left out between them.
+pub fn ends(text: str, head: u64, tail: u64) -> str {
+    let lines = text.trim().lines()
+    if lines.len() <= head + tail { return std.text.join(lines, "\n") }
+    let left = lines.len() - head - tail
+    "${std.text.join(lines.slice(0, head), "\n")}\n[... $left lines left out ...]\n${std.text.join(lines.slice(lines.len() - tail, lines.len()), "\n")}"
+}

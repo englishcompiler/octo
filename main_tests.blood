@@ -22,3 +22,30 @@ test "arguments that make no sense are reported" {
     assert parse_args(["--turns", "many"]).bad == "--turns needs a number above 0"
     assert parse_args(["--fast"]).bad == "unknown option --fast"
 }
+
+test "bench takes one folder and its own options" {
+    let a = parse_args(["bench", "scen", "--runs", "3", "--only", "k8s", "--set", "legs=none"])
+    assert a.command == "bench" && a.target == "scen" && a.runs == 3 && a.only == "k8s" && a.sets == ["legs=none"] && a.bad == ""
+    assert parse_args(["bench"]).bad == "bench needs one folder of scenarios"
+    assert parse_args(["--runs", "0", "bench", "x"]).bad == "--runs needs a number above 0"
+    assert parse_args(["-p", "bench the parser"]).command == ""
+}
+
+test "the model manager's commands and their options" {
+    for c in ["setup", "models", "up", "down", "ps"] {
+        let got = parse_args([c.clone()])
+        assert got.command == c
+    }
+    let a = parse_args(["setup", "--yes", "--get", "neutrino-2"])
+    assert a.command == "setup" && a.yes && a.get == "neutrino-2" && a.bad == ""
+    assert parse_args(["set", "up", "the", "project"]).task == "set up the project"
+}
+
+test "the options of the interactive screen" {
+    let a = parse_args(["--continue", "--plain"])
+    assert a.resume && a.plain && a.command == "" && a.task == "" && a.bad == ""
+    assert parse_args(["-c"]).resume && !parse_args(["fix", "it"]).resume
+    let names: Vec<str> = []
+    for c in chat_cmds() { names.push(c.name.clone()) }
+    assert names.contains("/mode") && names.contains("/resume") && names.contains("/quit")
+}

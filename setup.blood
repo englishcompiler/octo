@@ -1,0 +1,401 @@
+/// The model manager's commands: `octo setup`, `octo models`, `octo up`, `octo down`, `octo ps`.
+/// They find what this machine can run, write the machine's config, and start and stop model
+/// servers. Installing a program or downloading weights happens only after a person says yes.
+namespace octo.main
+
+/// Where octo keeps what it must remember between commands: the servers `octo up` started, their logs.
+priv fn state_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let base = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    std.path.join(base, "dr-octo")
+}
+
+/// A yes-or-no question. `fallback` is the answer to a bare Enter; `.None` means nobody is there to ask.
+priv fn confirm(question: str, fallback: bool) -> Option<bool> needs { octo.body.Person } {
+    let answer = octo.body.Person.ask("$question ${if fallback { "[Y/n]" } else { "[y/N]" }} ") ?? return .None
+    let a = std.text.lower(answer.trim())
+    if a.is_empty() { return .Some(fallback) }
+    .Some(a == "y" || a == "yes")
+}
+
+priv fn model_rows(m: octo.supply.Machine, found: Vec<octo.supply.Found>) -> Vec<str> {
+    let rows: Vec<str> = ["  ${pad("runtime", 9)} ${pad("model", 52)} ${pad("size", 9)} ${pad("fits", 5)} state"]
+    for f in found {
+        let fit = if !f.on_disk { "-" } else if octo.supply.fits(m, f) { "yes" } else { "no" }
+        let state = if !f.url.is_empty() {
+            "answering at ${f.url}"
+        } else if !f.on_disk {
+            "not downloaded"
+        } else if !octo.supply.is_chat(f.id) {
+            "on disk (not a chat model)"
+        } else {
+            "on disk"
+        }
+        rows.push("  ${pad(f.kind, 9)} ${pad(octo.reflex.clip(f.id, 52), 52)} ${pad(if f.on_disk { octo.supply.size_text(f.size_mb) } else { "-" }, 9)} ${pad(fit, 5)} $state")
+    }
+    rows
+}
+
+priv fn show_machine(m: octo.supply.Machine, rts: Vec<octo.supply.Runtime>) needs { octo.body.Person } {
+    say("machine   ${m.os} ${m.arch}, ${m.ram_mb / 1024} GB memory, ${m.disk_free_mb / 1024} GB free disk")
+    say("\nruntimes")
+    for r in rts {
+        say("  ${pad(r.kind, 9)} ${pad(if r.installed { "installed ${r.version}" } else { "not installed" }, 26)} ${octo.supply.about(r.kind)}")
+    }
+}
+
+/// `octo models`: what this machine has, and what would fit.
+priv fn models(a: Args) -> u8 needs { std.sys.Process, http.Client, octo.body.Person } {
+    let _ = a
+    let m = octo.supply.machine()
+    let rts = octo.supply.runtimes()
+    show_machine(m, rts)
+    let found = octo.supply.models(rts)
+    say("\nmodels")
+    if found.len() == 0 { say("  none found") }
+    for row in if found.len() > 0 { model_rows(m, found) } else { [] } { say(row) }
+    say("\n\"fits\" means the model can be loaded with the rest of the machine still usable")
+    say("(weights x 1.15 + 1 GB is at most 70% of memory). Large models are loaded one at a time.")
+    0
+}
+
+/// What to do on a machine with no model that can be the brain.
+priv fn suggest(m: octo.supply.Machine, rts: Vec<octo.supply.Runtime>, yes: bool) -> u8 needs { std.sys.Process, octo.body.Person } {
+    say("\nNo model that can be the brain was found on this machine.")
+    let offer = octo.supply.best_offer(m) ?? {
+        say("octo knows no model that fits ${m.ram_mb / 1024} GB of memory with a one-line install on ${m.os}.")
+        say("Start any server that speaks the OpenAI chat API, then run `octo setup` again: it will find it.")
+        return 1
+    }
+    let have = rts.any({ r => r.kind == offer.kind && r.installed })
+    let install = octo.supply.install_line(offer.kind, m.os)
+    say("For ${m.ram_mb / 1024} GB of memory octo suggests:")
+    if !have { say("  1. the ${offer.kind} runtime:   $install") }
+    say("  ${if have { "1" } else { "2" }}. the model ${offer.id} (${octo.supply.size_text(offer.size_mb)} to download, ${m.disk_free_mb / 1024} GB free)")
+    if offer.size_mb + 2048 > m.disk_free_mb {
+        say("There is not enough free disk for that model. Free some space, then run `octo setup` again.")
+        return 1
+    }
+    if !have {
+        let tool = install.split(" ")[0]
+        if octo.spine.shell("command -v '$tool'", "", 10).code != 0 {
+            say("That install needs `$tool`, which is not on this machine. Install it, or the runtime by hand, then run `octo setup` again.")
+            return 1
+        }
+        let go: Option<bool> = if yes { Option.Some(true) } else { confirm("Install ${offer.kind} now by running: $install ?", false) }
+        if !(go ?? false) {
+            say("Nothing was installed. Run that command yourself, then `octo setup` again.")
+            return 1
+        }
+        say("installing ${offer.kind} ...")
+        let ran = octo.spine.shell(install, "", 1800)
+        if ran.code != 0 {
+            say("The install failed (exit code ${ran.code}):\n${octo.reflex.tail(ran.out, 12)}")
+            return 1
+        }
+        say("installed ${offer.kind}.")
+    }
+    say("The model is downloaded the first time its server starts. Run `octo setup --get ${offer.id}` to choose it,")
+    say("then `octo up`: the first start downloads ${octo.supply.size_text(offer.size_mb)}.")
+    1
+}
+
+/// What one real start of the brain's model showed.
+priv struct Probe {
+    /// It answered at all.
+    ok: bool = false
+    /// It answered a tool call with a tool call. A brain must: limb calls are tool calls.
+    tools: bool = false
+    /// Its context window as its server reports it. 0 when the server does not say.
+    context: u64 = 0
+    why: str = ""
+}
+
+const PING: str = r#"{"model":MODEL,"max_tokens":300,"messages":[{"role":"user","content":"Call the tool named ping with word set to ok."}],"tools":[{"type":"function","function":{"name":"ping","description":"Answer a ping.","parameters":{"type":"object","properties":{"word":{"type":"string"}},"required":["word"]}}}]}"#
+
+/// Start the model's server if it is not running, read its context window, send one tool call, and
+/// stop the server again if this function started it.
+priv fn probe(f: octo.supply.Found, port: u64, dir: str) -> Probe needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, octo.body.Person } {
+    let url = if f.url.is_empty() { "http://127.0.0.1:$port/v1" } else { f.url.clone() }
+    let id = octo.supply.request_id(f.kind, f.id)
+    let m = octo.spine.Model { name: "probe", url: url.clone(), id: id.clone() }
+    let pid: u64 = 0
+    if !octo.spine.alive(m) {
+        let start = octo.supply.start_line(f.kind, f.id, port)
+        if start.is_empty() { return Probe { why: "its server is not running and octo cannot start it" } }
+        let _ = try std.sys.Fs.make_dir_all(dir)
+        let log = std.path.join(dir, "server-probe.log")
+        pid = octo.spine.spawn(start, log) ?? return Probe { why: "its server could not be started" }
+        let up = loop (i: u64 = 0) {
+            if octo.spine.alive(m) { break true }
+            if !octo.spine.running(pid) || i >= 600 { break false }
+            if i > 0 && i % 40 == 0 { say("  still starting (${i / 2} s) ...") }
+            std.sys.Clock.sleep(std.time.millis(500))
+            continue(i + 1)
+        }
+        if !up {
+            octo.spine.stop_pid(pid)
+            return Probe { why: "its server did not answer within 5 minutes; see $log" }
+        }
+    }
+    let out = Probe { ok: true }
+    let quick = http.RequestOptions { timeout: .Some(http.ClientTimeout { connect_ms: 3000, headers_ms: 10000, total_ms: 10000, idle_ms: 10000 }) }
+    if (try http.Client.get("$url/models", quick)) is .Ok(resp) {
+        let listed = std.text.from_utf8_lossy(resp.bytes())
+        out.context = try {
+            let cur = std.json.Cursor.new(listed).field("data")?
+            let best: u64 = 0
+            while cur.next_elem()? is .Some(e) {
+                if e.str_or("id", "")? == id { best = std.num.max(e.u64_or("context_length", 0)?, e.u64_or("max_model_len", 0)?) }
+            }
+            best
+        } catch {
+            std.json.Bad { .. } => 0,
+        }
+    }
+    let long = http.RequestOptions { timeout: .Some(http.ClientTimeout { connect_ms: 5000, headers_ms: 300000, total_ms: 300000, idle_ms: 300000 }) }
+    match try http.Client.post("$url/chat/completions", .Json(PING.replace("MODEL", octo.reflex.q(id))), long) {
+        .Err(_) => out.why = "it did not answer a chat request",
+        .Ok(resp) => {
+            let body = std.text.from_utf8_lossy(resp.bytes())
+            let name = try {
+                let msg = std.json.Cursor.new(body).field("choices")?.index(0)?.field("message")?
+                match msg.opt_field("tool_calls")? {
+                    .Some(calls) => calls.index(0)?.field("function")?.str_or("name", "")?,
+                    .None => "",
+                }
+            } catch {
+                std.json.Bad { .. } => "",
+            }
+            out.tools = name == "ping"
+            if !out.tools { out.why = if resp.status >= 300 { "its server answered HTTP ${resp.status}: ${octo.reflex.one_line(body, 160)}" } else { "it replied in words instead of calling the tool" } }
+        },
+    }
+    if pid > 0 { octo.spine.stop_pid(pid) }
+    out
+}
+
+/// `octo setup`: look at the machine, propose a body, and write the machine's config.
+priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
+    say("octo $VERSION setup: finding what this machine can run\n")
+    let m = octo.supply.machine()
+    let rts = octo.supply.runtimes()
+    show_machine(m, rts)
+    let found = octo.supply.models(rts)
+    // A model the person asked for by id counts as present: its runtime fetches it on first start.
+    if !a.get.is_empty() {
+        let hit = false
+        for o in octo.supply.offers() {
+            if o.id == a.get {
+                found.push(octo.supply.Found { kind: o.kind.clone(), id: o.id.clone(), size_mb: o.size_mb, context: o.context })
+                hit = true
+            }
+        }
+        if !hit {
+            say("\nocto: `${a.get}` is not a model octo offers. `octo models` lists what is here; any other model can be named in octo.toml by hand.")
+            return 2
+        }
+    }
+    say("\nmodels")
+    if found.len() == 0 { say("  none found") }
+    for row in if found.len() > 0 { model_rows(m, found) } else { [] } { say(row) }
+    // A body the person already has is the starting point: its models stay while they are still here.
+    let keep: Vec<str> = []
+    let old_text = std.sys.Fs.read_text(machine_config(a)) ?? ""
+    if a.get.is_empty() && !old_text.trim().is_empty() {
+        if (try octo.spine.Config.parse(old_text)) is .Ok(have) {
+            for role in [octo.body.Role.Brain, octo.body.Role.HandWrite, octo.body.Role.LegRead] {
+                keep.push(match have.model_for(role) {
+                    .Some(model) => model.id.clone(),
+                    .None => "",
+                })
+            }
+        }
+    }
+    let body = octo.supply.propose(m, found, keep)
+    if body.brain is .None { return suggest(m, rts, a.yes) }
+    say("\nproposed body")
+    for w in body.why { say("  $w") }
+    // One real start of the brain tells what no file listing can: that it answers, that it can call
+    // tools, and how wide its window really is on this machine.
+    let b = body.brain ?? return 1
+    let port = if b.url.is_empty() { octo.supply.default_port(b.kind) } else { octo.supply.port_of(b.url) }
+    let try_it: Option<bool> = if a.yes { Option.Some(true) } else { confirm("\nTest the brain now? Its server is started once (unless it is running) and sent one request.", true) }
+    if try_it ?? false {
+        say("testing the brain: ${b.id} ...")
+        let p = probe(b, port, state_dir())
+        if !p.ok {
+            say("  the brain could not be tested: ${p.why}")
+        } else {
+            if p.context > 0 { b.context = p.context }
+            say("  it answers${if p.context > 0 { ", context window ${p.context} tokens" } else { "" }}")
+            if p.tools {
+                say("  it calls tools: it can be a brain")
+            } else {
+                say("  WARNING: ${p.why}. A brain must call tools, so this model cannot drive the limbs.")
+                say("  Choose another model for the brain in the config, or name one with `octo setup --get MODEL`.")
+            }
+        }
+        body.brain = .Some(b.clone())
+    }
+    let text = octo.supply.render(m, body, "ask")
+    let path = machine_config(a)
+    if path.is_empty() {
+        say("octo: there is no home folder to write the config to; give one with --config PATH")
+        return 2
+    }
+    let old = there(path)
+    say("\nconfig    $path${if old { "   (the existing file is kept as a .bak copy)" } else { "" }}")
+    let go: Option<bool> = if a.yes { Option.Some(true) } else { confirm("Write this body to the config?", true) }
+    if go is .None {
+        say("\nNobody is at the terminal to confirm. This is what would be written; run `octo setup --yes` to write it:\n\n$text")
+        return 1
+    }
+    if !(go ?? false) {
+        say("Nothing was written.")
+        return 1
+    }
+    if old && (try std.sys.Fs.rename(path, "$path.bak-${stamp()}")).is_err() {
+        say("octo: could not keep a copy of the existing $path; nothing was written.")
+        return 1
+    }
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")
+    if (try std.sys.write_text(path, text)).is_err() {
+        say("octo: could not write $path")
+        return 1
+    }
+    say("wrote $path")
+    say("\nnext")
+    say("  octo doctor    check the body (starts nothing)")
+    say("  octo up        start the brain's server now and keep it running (optional: octo starts what a task needs)")
+    say("  octo           chat;  or  octo \"your task\"  in any project folder")
+    0
+}
+
+priv fn up_file(dir: str) -> str {
+    std.path.join(dir, "up.pids")
+}
+
+/// The servers `octo up` started and that still run: (pid, model name).
+priv fn up_list(dir: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<(u64, str)> = []
+    for row in (std.sys.Fs.read_text(up_file(dir)) ?? "").lines() {
+        let cols = row.split("\t")
+        if cols.len() == 2 {
+            let pid = std.num.parse_u64(cols[0]) ?? 0
+            // A pid can be reused by another program after a restart: only a server counts.
+            if pid > 0 && octo.spine.running(pid) && octo.spine.shell("ps -p $pid -o command=", "", 10).out.contains("serve") { out.push((pid, cols[1].clone())) }
+        }
+    }
+    out
+}
+
+priv fn save_up(dir: str, list: Vec<(u64, str)>) needs { std.sys.Fs } {
+    let rows: Vec<str> = []
+    for x in list { rows.push("${x.0}\t${x.1}") }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let _ = try std.sys.write_text(up_file(dir), "${std.text.join(rows, "\n")}\n")
+}
+
+/// The models that sit in a slot, the brain's first, each once.
+priv fn in_use(cfg: octo.spine.Config) -> Vec<octo.spine.Model> {
+    let out: Vec<octo.spine.Model> = []
+    for role in octo.body.ROLES {
+        if cfg.model_for(role) is .Some(m) {
+            if !out.any({ o => o.name == m.name }) { out.push(m.clone()) }
+        }
+    }
+    out
+}
+
+/// `octo up`: start the servers the body needs and leave them running.
+priv fn up(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
+    let dir = state_dir()
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let list = up_list(dir)
+    let heavy_up = ""
+    let bad: u8 = 0
+    for m in in_use(cfg) {
+        let label = pad(m.name, 22)
+        if octo.spine.alive(m) {
+            say("  $label already answering at ${m.url}")
+            if m.heavy && heavy_up.is_empty() { heavy_up = m.name.clone() }
+        } else if m.start.is_empty() {
+            say("  $label NOT answering at ${m.url}, and it has no start command: start its server yourself")
+            bad = 1
+        } else if m.heavy && !heavy_up.is_empty() {
+            say("  $label left for later: it and $heavy_up do not fit in memory together, so octo starts it when its limb works")
+        } else {
+            let log = std.path.join(dir, "server-${m.name}.log")
+            say("  $label starting: ${octo.reflex.one_line(m.start, 100)}")
+            match octo.spine.spawn(m.start, log) {
+                .None => {
+                    say("  $label could not be started")
+                    bad = 1
+                },
+                .Some(pid) => {
+                    list.push((pid, m.name.clone()))
+                    save_up(dir, list)
+                    let ok = loop (i: u64 = 0) {
+                        if octo.spine.alive(m) { break true }
+                        if !octo.spine.running(pid) || i >= m.ready_seconds * 2 { break false }
+                        // A first start may be downloading the weights: say that it is still going.
+                        if i > 0 && i % 60 == 0 { say("  $label still starting (${i / 2} s) ... ${octo.reflex.one_line(octo.reflex.tail(std.sys.Fs.read_text(log) ?? "", 1), 90)}") }
+                        std.sys.Clock.sleep(std.time.millis(500))
+                        continue(i + 1)
+                    }
+                    if ok {
+                        say("  $label answering at ${m.url} (pid $pid)")
+                        if m.heavy { heavy_up = m.name.clone() }
+                    } else {
+                        say("  $label did not come up; see $log")
+                        bad = 1
+                    }
+                },
+            }
+        }
+    }
+    say("\n`octo down` stops what `octo up` started.")
+    bad
+}
+
+/// `octo down`: stop the servers `octo up` started, and only those.
+priv fn down() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, octo.body.Person } {
+    let dir = state_dir()
+    let list = up_list(dir)
+    if list.len() == 0 {
+        say("nothing to stop: no server started by `octo up` is running.")
+    }
+    for x in list {
+        octo.spine.stop_pid(x.0)
+        say("  stopped ${x.1} (pid ${x.0})")
+    }
+    let _ = try std.sys.Fs.remove(up_file(dir))
+    0
+}
+
+/// `octo ps`: which of the body's models answer, and who started them.
+priv fn ps(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
+    let list = up_list(state_dir())
+    let wide: u64 = 12
+    for m in in_use(cfg) { wide = std.num.max(wide, m.name.len()) }
+    say("  ${pad("model", wide)} ${pad("slots", 34)} ${pad("state", 16)} process")
+    for m in in_use(cfg) {
+        let slots: Vec<str> = []
+        for role in octo.body.ROLES {
+            if cfg.slot(role) == m.name { slots.push(role.name()) }
+        }
+        let pid: u64 = 0
+        for x in list {
+            if x.1 == m.name { pid = x.0 }
+        }
+        let state = if !octo.spine.alive(m) { "not running" } else if pid > 0 { "up (pid $pid)" } else { "up (not octo's)" }
+        // A runtime often keeps the model in a child process, so the whole family is added up.
+        let rss = if pid > 0 { std.num.parse_u64(octo.spine.shell("ps -axo pid=,ppid=,rss= | awk -v root=$pid '{ up[$$1] = $$2; kb[$$1] = $$3 } END { for (p in up) { q = p; n = 0; while (q != root && (q in up) && n < 40) { q = up[q]; n++ }; if (q == root) sum += kb[p] }; print sum + 0 }'", "", 10).out.trim()) ?? 0 } else { 0 }
+        say("  ${pad(m.name, wide)} ${pad(std.text.join(slots, ","), 34)} ${pad(state, 16)} ${if rss > 0 { octo.supply.size_text(rss / 1024) } else { "" }}")
+    }
+    provide { octo.spine.Vitals.Host } {
+        say("\nfree memory ${octo.body.Vitals.free_percent()}%")
+    }
+    0
+}

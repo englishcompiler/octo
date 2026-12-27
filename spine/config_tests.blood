@@ -1,18 +1,64 @@
 namespace octo.spine
 
-test "the starter config parses into the five slots" {
-    let c = Config.parse(STARTER)?
+const SAMPLE: str = """
+[body]
+brain      = "big"
+hand_write = "coder"
+hand_run   = "coder"
+leg_find   = "small"
+leg_read   = "small"
+
+[models.big]
+url = "http://127.0.0.1:8000/v1"
+model = "org/Big-Model-GGUF:Q4"
+context = 66000
+heavy = true
+release = "http://127.0.0.1:8000/v1/memory/release"
+
+[models.coder]
+url = "http://127.0.0.1:8001/v1"
+model = "coder-2"
+context = 32000
+heavy = true
+start = "coder-runtime serve coder-2 --port 8001"
+
+[models.small]
+url = "http://127.0.0.1:11434/v1"
+model = "small-model"
+context = 4096
+
+[permissions]
+mode = "ask"
+
+[limits]
+turns = 20
+exact_cap = 60
+min_free_percent = 15
+"""
+
+test "a full config parses into the five slots" {
+    let c = Config.parse(SAMPLE)?
     assert c.models.len() == 3
-    assert c.slot(.Brain) == "inkling" && c.slot(.HandWrite) == "neutrino" && c.slot(.HandRun) == "neutrino"
-    assert c.slot(.LegFind) == "apfel" && c.slot(.LegRead) == "apfel"
+    assert c.slot(.Brain) == "big" && c.slot(.HandWrite) == "coder" && c.slot(.HandRun) == "coder"
+    assert c.slot(.LegFind) == "small" && c.slot(.LegRead) == "small"
     let brain = c.model_for(.Brain) ?? fail BadConfig { why: "no brain" }
     assert brain.heavy && brain.context == 66000 && brain.url == "http://127.0.0.1:8000/v1"
     assert brain.release == "http://127.0.0.1:8000/v1/memory/release" && brain.start == ""
     let hand = c.model_for(.HandWrite) ?? fail BadConfig { why: "no hand" }
-    assert hand.start.starts_with("fermion serve neutrino-2") && hand.id == "neutrino-2"
+    assert hand.start.starts_with("coder-runtime serve coder-2") && hand.id == "coder-2"
     assert c.mode == "ask" && c.turns == 20 && c.exact_cap == 60 && c.min_free == 15
-    assert c.suite == "python3 -m unittest discover -s tests -t ."
-    assert c.protect == ["tests/", ".git/", ".env*", ".octo/"]
+    // Nothing names a test command or the permissions, so they are found and defaulted.
+    assert c.suite == "" && c.detect && c.check == ""
+    assert c.protect.contains("tests/") && c.protect.contains(".octo/") && c.allow_run.contains("grep *")
+}
+
+test "the file `octo init` writes changes nothing until a line is switched on" {
+    let plain = Config.parse(SAMPLE)?
+    let with_project = Config.layered(SAMPLE, STARTER)?
+    assert with_project.slot(.HandRun) == "coder" && with_project.mode == plain.mode && with_project.turns == plain.turns
+    assert with_project.protect == plain.protect && with_project.allow_run == plain.allow_run && with_project.suite == "" && with_project.detect
+    // On its own it is not a body: the models come from the machine's file.
+    assert (try Config.parse(STARTER)).is_err()
 }
 
 test "a pair name sets both slots, and none leaves a limb to its reflexes" {
@@ -37,4 +83,55 @@ test "mistakes are refused with the reason" {
     assert (try c.set("brain=none")).is_err()
     assert (try c.set("tail=a")).is_err()
     assert (try c.set("hands")).is_err()
+}
+
+test "the project's file is laid over the machine's" {
+    let machine = "[body]\nbrain = \"a\"\nhands = \"b\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n[models.b]\nurl = \"http://127.0.0.1:2/v1\"\n[permissions]\nmode = \"auto\"\n[limits]\nturns = 9\n"
+    let project = "[project]\ntest = \"go test ./...\"\n[permissions]\nprotect = [\"vendor/\"]\n[models.b]\nurl = \"http://127.0.0.1:3/v1/\"\n"
+    let c = Config.layered(machine, project)?
+    assert c.slot(.Brain) == "a" && c.slot(.HandWrite) == "b" && c.mode == "auto" && c.turns == 9
+    assert c.suite == "go test ./..." && c.protect == ["vendor/", ".octo/"]
+    let b = c.model("b") ?? fail BadConfig { why: "model b is gone" }
+    assert c.models.len() == 2 && b.url == "http://127.0.0.1:3/v1"
+    let alone = try Config.layered("", project)
+    assert alone is .Err(e) && e.why == "[body] must name a model for the brain"
+    let plain = Config.layered(machine, "")?
+    assert plain.suite.is_empty() && plain.detect
+    let off = Config.layered(machine, "[project]\ntest = \"off\"\n")?
+    assert off.suite.is_empty() && !off.detect
+}
+
+test "by default the tests are protected and only looking commands may run" {
+    let c = Config.parse("[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n")?
+    for path in ["tests/test_a.py", "test/stream.test.js", "limiter_test.go", "pkg/limiter_test.go", "src/app.test.js", "test_app.py", ".env.local", ".octo/runs/x"] {
+        assert octo.reflex.any_path(c.protect, path)
+    }
+    for path in ["limiter.go", "src/app.js", "app.py", "deploy.sh", "contest.py"] {
+        assert !octo.reflex.any_path(c.protect, path)
+    }
+    assert octo.reflex.any_line(c.allow_run, "grep -c ERROR app.log") && octo.reflex.any_line(c.allow_run, "sort")
+    assert !octo.reflex.any_line(c.allow_run, "python3 x.py") && !octo.reflex.any_line(c.allow_run, "sed -i s/a/b/ f")
+    assert octo.reflex.any_line(c.deny_run, "find . -name x -delete") && octo.reflex.any_line(c.deny_run, "awk '{print > \"x\"}' f")
+    assert !octo.reflex.any_line(c.deny_run, "awk '$$9 >= 400 {print $$1}' access.log | sort | uniq -c")
+}
+
+test "tests are found by looking at the project's file names" {
+    assert find_tests(["go.mod", "limiter.go", "limiter_test.go"]).suite == "go test ./..."
+    assert find_tests(["src/stream.js", "test/stream.test.js"]).suite == "node --test"
+    assert find_tests(["package.json", "test/a.test.js"]).suite == "npm test --silent"
+    let py = find_tests(["app.py", "tests/test_app.py"])
+    assert py.suite == "python3 -m unittest discover -s tests -t ." && py.test_one == "python3 -m unittest {file}"
+    assert find_tests(["conftest.py", "test_x.py"]).suite == "python3 -m pytest -q"
+    assert find_tests(["deploy.sh", "tests/run.sh"]).suite == "sh tests/run.sh"
+    assert find_tests(["notes.txt", "report.md"]).suite.is_empty()
+}
+
+test "the syntax check is picked by the file's ending unless the config names one" {
+    let c = Config {}
+    assert c.check_for("a/b.py") == "python3 -m py_compile {file}" && c.check_for("x.go").starts_with("gofmt -e")
+    assert c.check_for("deploy.sh") == "bash -n {file}" && c.check_for("notes.md") == ""
+    c.check = "off"
+    assert c.check_for("a.py") == ""
+    c.check = "make lint"
+    assert c.check_for("notes.md") == "make lint"
 }
