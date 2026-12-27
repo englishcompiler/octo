@@ -1,0 +1,148 @@
+/// The ear: how the person speaks to octo. One program records the microphone, another turns the
+/// recording into text. By default the second is TinyASR, Telegram's on-device speech recognition:
+/// a separate GPL-3.0 program that `octo ear install` builds on this machine. It runs on the
+/// processor, with no network.
+///
+/// The rules this file keeps:
+///   - only the person opens the ear (`/listen`, `--listen`). No model has a tool for it, and no
+///     limb can start a process, so nothing the brain says can switch the microphone on
+///   - what was heard comes back as text for the person to read; this file sends it nowhere
+///   - the recording is one temporary file, removed as soon as it has been turned into text
+namespace octo.spine
+
+/// What `octo ear install` builds: a small command-line program around Telegram's engine, at one
+/// commit; and the engine's own repository at the commit that program carries, where the
+/// language packs come from. Pinned: a later commit may speak differently.
+pub const EAR_SOURCE: str = "https://github.com/aminghaseminia/telegram-offline-asr-tinyasr"
+pub const EAR_COMMIT: str = "3b29a488598a7bd3d50cbff3db38002f7c3d9693"
+pub const EAR_ENGINE: str = "https://github.com/dkaraush/tinyasr"
+pub const EAR_ENGINE_COMMIT: str = "5144cc9dc6251fc6f451d59f3431e1664ab07fc3"
+/// One pack was published after that commit; it is taken from this later one.
+pub const EAR_LATE_PACK: str = "pl-cs-sk"
+pub const EAR_LATE_COMMIT: str = "4171b3adb0b5fbeb99864435910d21cc40057652"
+
+/// Where the language packs live.
+pub fn ear_dir() -> str needs { std.sys.Process } {
+    shell("printf '%s' \"$${OCTO_EAR_DIR:-$${XDG_DATA_HOME:-$$HOME/.local/share}/dr-octo/ear}\"", "", 10).out.trim().clone()
+}
+
+/// The transcriber octo installs: on the PATH, or in ~/.local/bin. Empty when it is not there.
+pub fn ear_program() -> str needs { std.sys.Process } {
+    shell("command -v tinyasr-cli 2>/dev/null || { b=\"$${OCTO_BIN_DIR:-$$HOME/.local/bin}/tinyasr-cli\"; [ -x \"$$b\" ] && echo \"$$b\"; }", "", 10).out.trim().clone()
+}
+
+priv fn first_word(line: str) -> str {
+    let t: str = line.trim().clone()
+    let parts = t.split(" ")
+    if parts.len() == 0 { "" } else { parts[0].clone() }
+}
+
+priv fn has_program(name: str) -> bool needs { std.sys.Process } {
+    if name.is_empty() { return false }
+    shell("command -v ${octo.reflex.ear_word(name)} > /dev/null 2>&1", "", 10).code == 0
+}
+
+/// The two command lines the ear uses now: the recorder, then the transcriber. The person's own
+/// lines from `[ear]` win over octo's.
+pub fn ear_lines(cfg: Config) -> (str, str) needs { std.sys.Process } {
+    let own_record: str = cfg.ear_record.trim().clone()
+    let own_transcribe: str = cfg.ear_transcribe.trim().clone()
+    let os: str = shell("uname -s", "", 10).out.trim().clone()
+    let record = if own_record.is_empty() { octo.reflex.ear_record_line(os, cfg.ear_seconds) } else { own_record }
+    let transcribe = if own_transcribe.is_empty() { octo.reflex.ear_transcribe_line(ear_program(), ear_dir(), cfg.ear_pack, cfg.ear_lang) } else { own_transcribe }
+    (record, transcribe)
+}
+
+/// What the ear still lacks, one line each. Empty when it can be used.
+pub fn ear_missing(cfg: Config) -> Vec<str> needs { std.sys.Process } {
+    let out: Vec<str> = []
+    if cfg.ear_record.trim().is_empty() {
+        if !has_program("ffmpeg") { out.push("ffmpeg is not installed; it records the microphone (macOS: brew install ffmpeg)") }
+    } else if !has_program(first_word(cfg.ear_record)) {
+        out.push("the recorder named in [ear] record (${first_word(cfg.ear_record)}) is not installed")
+    }
+    if cfg.ear_transcribe.trim().is_empty() {
+        let dir = ear_dir()
+        let pack = octo.reflex.ear_word("$dir/${cfg.ear_pack}.tzf")
+        let vad = octo.reflex.ear_word("$dir/silero_vad.onnx")
+        if ear_program().is_empty() {
+            out.push("the transcriber (TinyASR) is not installed: run `octo ear install`")
+        } else if shell("[ -f $pack ] && [ -f $vad ]", "", 10).code != 0 {
+            out.push("the language pack ${cfg.ear_pack} is not in $dir: run `octo ear install ${cfg.ear_pack}`")
+        }
+    } else if !has_program(first_word(cfg.ear_transcribe)) {
+        out.push("the transcriber named in [ear] transcribe (${first_word(cfg.ear_transcribe)}) is not installed")
+    }
+    out
+}
+
+priv fn ear_clean(dir: str) needs { std.sys.Process } {
+    // Only ever the folder this file made.
+    if dir.contains("/octo-ear.") { let _ = shell("rm -rf ${octo.reflex.ear_word(dir)}", "", 10) }
+}
+
+/// The last thing a program wrote to the error file, as one line.
+priv fn ear_reason(err: str) -> str needs { std.sys.Process } {
+    octo.reflex.one_line(shell("tail -c 400 $err 2>/dev/null", "", 10).out, 300)
+}
+
+/// Open the ear once: record until the person says they have finished, then turn the recording
+/// into text. The person is asked through `Person`, so the screen and a plain terminal both work.
+pub fn ear_hear(cfg: Config) -> str needs { std.sys.Process, std.sys.Clock, octo.body.Person } fails { octo.body.Refused } {
+    let missing = ear_missing(cfg)
+    if missing.len() > 0 { fail octo.body.Refused { why: std.text.join(missing, "; ") } }
+    let lines = ear_lines(cfg)
+    let dir: str = shell("mktemp -d \"$${TMPDIR:-/tmp}/octo-ear.XXXXXX\"", "", 10).out.trim().clone()
+    if !dir.starts_with("/") || !dir.contains("/octo-ear.") { fail octo.body.Refused { why: "no temporary folder for the recording" } }
+    let wav = "$dir/heard.wav"
+    let err = octo.reflex.ear_word("$dir/err")
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    // `exec`, so the recorder itself reads the pipe: a `q` on it ends the recording cleanly.
+    cmd.args.push("exec ${octo.reflex.ear_fill(lines.0, wav)} 2> $err")
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = match try std.sys.spawn_io(cmd, opts) {
+        .Ok(c) => c,
+        .Err(_) => {
+            ear_clean(dir)
+            fail octo.body.Refused { why: "the recorder could not be started" }
+        },
+    }
+    // A recorder that leaves at once has no microphone to record from: say why, do not wait.
+    let early: Option<Option<std.sys.Exit>> = try child.wait_within(700_000_000)
+    if early is .Some(.Some(_)) {
+        let _ = try child.close()
+        let why = ear_reason(err)
+        ear_clean(dir)
+        fail octo.body.Refused { why: "the recorder stopped at once${if why.is_empty() { "" } else { ": $why" }}" }
+    }
+    octo.body.Person.tell("The ear is open: speak now. Enter ends the recording; n throws it away.")
+    let said = octo.body.Person.ask("Finished speaking? [Enter/n]")
+    wire_send(mut child, "q")
+    wire_shut(move child)
+    let keep = match said {
+        .Some(t) => {
+            let v = std.text.lower(t.trim())
+            !(v == "n" || v == "no")
+        },
+        .None => false,
+    }
+    if !keep {
+        ear_clean(dir)
+        fail octo.body.Refused { why: "thrown away: the recording is deleted and nothing was sent" }
+    }
+    let size = std.num.parse_u64(shell("wc -c < ${octo.reflex.ear_word(wav)} 2>/dev/null | tr -d ' \\n'", "", 10).out.trim()) ?? 0
+    // Under an eighth of a second of sound is no recording.
+    if size < 4000 {
+        let why = ear_reason(err)
+        ear_clean(dir)
+        fail octo.body.Refused { why: "nothing was recorded${if why.is_empty() { "" } else { " ($why)" }}. If the system asked to let your terminal use the microphone, allow it and try again" }
+    }
+    let r = shell("{ ${octo.reflex.ear_fill(lines.1, wav)}; } 2> $err", "", 120)
+    let why = if r.code == 0 { "" } else { ear_reason(err) }
+    ear_clean(dir)
+    if r.code != 0 { fail octo.body.Refused { why: "the transcriber failed: $why" } }
+    let words = octo.reflex.ear_words(r.out)
+    if words.is_empty() { fail octo.body.Refused { why: "no words were heard. If the system asked to let your terminal use the microphone, allow it and try again" } }
+    words
+}

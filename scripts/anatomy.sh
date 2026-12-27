@@ -8,6 +8,8 @@
 #   tentacles may speak and ask the desktop's gate (Voice, Desk, Ledger): no Eyes, no Grip,
 #           so they can do nothing to the project; and no other part may reach the desktop
 #   reflex  may do nothing but compute
+# And one sense belongs to the person alone: the ear (voice input). Only main.blood opens it,
+# when the person types /listen or passes --listen. No model has a tool for it.
 #
 # How the rule is held: in Blood every function lists the services it uses in a
 # `needs { ... }` row, and the compiler refuses a function that uses a service it does
@@ -79,6 +81,19 @@ if flat supply/supply.blood | grep -q -E 'needs[[:space:]]*\{'; then
 fi
 if grep -n 'octo\.supply\.' brain/*.blood legs/*.blood hands/*.blood reflex/*.blood body/*.blood > /dev/null 2>&1; then
     echo "anatomy: a part of the body calls the model manager (octo.supply)"
+    fail=1
+fi
+
+# Everything live (processes, the terminal, the desktop tool, the microphone) is in the spine.
+# A part of the body reaches it only through the services in its needs row, never by name.
+if grep -n 'octo\.spine\.' brain/*.blood legs/*.blood hands/*.blood tentacles/*.blood reflex/*.blood body/*.blood term/*.blood > /dev/null 2>&1; then
+    echo "anatomy: a part of the body calls the spine by name (octo.spine.)"
+    fail=1
+fi
+# The ear is opened in one place, by the person's own command.
+if grep -l 'ear_hear' *.blood */*.blood | grep -v -E '^(main\.blood|spine/ear\.blood)$' | grep -q .; then
+    echo "anatomy: something other than main.blood opens the ear:"
+    grep -l 'ear_hear' *.blood */*.blood | grep -v -E '^(main\.blood|spine/ear\.blood)$' | sed 's/^/    /'
     fail=1
 fi
 

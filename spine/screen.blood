@@ -29,6 +29,9 @@ pub shareable service Stage {
     fn end();
     /// The row under the input: mode and models.
     fn status(text: str);
+    /// Put words in the input line for the person to read, change and send. False when there is
+    /// no input line to put them in.
+    fn seed(text: str) -> bool;
 }
 
 pub layer Stage.None: Stage {
@@ -36,6 +39,10 @@ pub layer Stage.None: Stage {
     fn pulse() {}
     fn end() {}
     fn status(text: str) { let _ = text }
+    fn seed(text: str) -> bool {
+        let _ = text
+        false
+    }
 }
 
 pub struct ScreenState {
@@ -256,9 +263,10 @@ priv fn edit(st: std.sync.Mutex<ScreenState>, cmds: Vec<octo.term.Cmd>) -> Optio
 }
 
 /// A yes-or-no question as a menu. Answers "y", "a" (yes, and do not ask again) or "n".
-priv fn choose(st: std.sync.Mutex<ScreenState>, question: str, always: bool) -> str needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+/// `labels`, when given, are the words for yes and no.
+priv fn choose(st: std.sync.Mutex<ScreenState>, question: str, always: bool, labels: Vec<str>) -> str needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     enter(st)
-    let options: Vec<str> = if always { ["Yes", "Yes, and do not ask again in this session", "No"] } else { ["Yes", "No"] }
+    let options: Vec<str> = if labels.len() == 2 { labels.clone() } else if always { ["Yes", "Yes, and do not ask again in this session", "No"] } else { ["Yes", "No"] }
     let last = options.len() - 1
     std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {
         s.choosing = true
@@ -301,7 +309,7 @@ priv fn choose(st: std.sync.Mutex<ScreenState>, question: str, always: bool) -> 
     let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
         s.choosing = false
         let buf = wipe(mut s)
-        let said = if picked == last { octo.term.yellow(s.look, "no") } else { octo.term.green(s.look, std.text.lower(options[picked])) }
+        let said = if picked == last { octo.term.yellow(s.look, std.text.lower(options[last])) } else { octo.term.green(s.look, std.text.lower(options[picked])) }
         buf.push("  ${octo.term.dim(s.look, "⎿ $question")} $said\r\n")
         if s.working { buf.push(show(mut s, busy_rows(s, now), 0, 0)) }
         buf
@@ -316,8 +324,13 @@ priv fn screen_ask(st: std.sync.Mutex<ScreenState>, cmds: Vec<octo.term.Cmd>, pr
     for mark in ["[y/N/a]", "[y/N]", "[Y/n]"] {
         if p.ends_with(mark) {
             let question: str = p[0..p.len() - mark.len()].trim().clone()
-            return .Some(choose(st, question, mark == "[y/N/a]"))
+            return .Some(choose(st, question, mark == "[y/N/a]", []))
         }
+    }
+    // The ear: Enter ends the recording and keeps it.
+    if p.ends_with("[Enter/n]") {
+        let question: str = p[0..p.len() - 9].trim().clone()
+        return .Some(choose(st, question, false, ["Done: use what I said", "Throw it away"]))
     }
     edit(st, cmds)
 }
@@ -395,5 +408,9 @@ pub layer Person.Screen(cmds: Vec<octo.term.Cmd>, color: bool): octo.body.Person
     }
     fn status(text: str) {
         std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () { s.status = text.clone() })
+    }
+    fn seed(text: str) -> bool {
+        std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () { s.editor.set(text) })
+        true
     }
 }

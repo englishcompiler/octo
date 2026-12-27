@@ -32,6 +32,11 @@ url = "http://127.0.0.1:9/v1"
 model = "coder-model"
 [permissions]
 mode = "ask"
+# A stand-in ear: the "recorder" writes a file and waits to be told to stop, the "transcriber"
+# prints fixed words. So /listen is checked with no microphone and no speech model.
+[ear]
+record = "sh -c 'head -c 9000 /dev/zero > \"$0\"; cat > /dev/null' {wav}"
+transcribe = "sh -c 'echo list the   files; echo in this folder' {wav}"
 TOML
 mkdir "$work/proj"
 
@@ -76,6 +81,22 @@ t send-keys -t ui -l "first line"; t send-keys -t ui M-Enter; t send-keys -t ui 
 expect "Alt+Enter starts a new line"        "  second line"
 t send-keys -t ui C-u; t send-keys -t ui Up; t send-keys -t ui C-u; t send-keys -t ui Up; sleep 0.4
 expect "Up recalls the last submitted line" "❯ /model hands=none"
+
+t send-keys -t ui C-u; t send-keys -t ui -l "/listen"; t send-keys -t ui Enter; sleep 2
+expect "/listen opens the ear and waits for you" "Done: use what I said"
+t send-keys -t ui Enter; sleep 2
+expect "what was heard lands in the input line" "❯ list the files in this folder"
+absent "and is not sent until you press Enter"  "the brain is thinking"
+t send-keys -t ui C-u; t send-keys -t ui -l "/listen"; t send-keys -t ui Enter; sleep 2
+t send-keys -t ui Escape; sleep 2
+expect "Esc throws the recording away"          "thrown away: the recording is deleted"
+if ls "${TMPDIR:-/tmp}"/octo-ear.* >/dev/null 2>&1; then
+    echo "  FAIL  no recording is left behind"
+    fail=1
+else
+    echo "  ok    no recording is left behind"
+fi
+t send-keys -t ui -l "half a line"; sleep 0.3
 
 t send-keys -t ui C-c; sleep 0.3; t send-keys -t ui C-c; sleep 0.4
 expect "Ctrl+C on an empty line asks once more" "press Ctrl+C again to leave"

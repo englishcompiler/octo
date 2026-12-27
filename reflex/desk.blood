@@ -129,10 +129,121 @@ priv fn walk(c: std.json.Cursor, depth: u64, mut out: Vec<str>, cap: u64) fails 
     for x in inner { walk(x, if shown { depth + 1 } else { depth }, mut out, cap)? }
 }
 
-/// The screen as plain lines, from whatever JSON the desktop tool gave: one line per window or
-/// control that has a role or a name, indented by depth, at most `cap` lines.
-/// Text that is not JSON comes back as it is.
+priv fn str_field(n: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let f: Option<std.json.Cursor> = n.opt_field(key)?
+    match f {
+        .Some(v) => if v.kind()? is .Str { v.as_str()? } else { "" },
+        .None => "",
+    }
+}
+
+priv fn num_field(n: std.json.Cursor, key: str, fallback: u64) -> u64 fails { std.json.Bad } {
+    let f: Option<std.json.Cursor> = n.opt_field(key)?
+    match f {
+        .Some(v) => if v.kind()? is .Number { std.num.parse_u64(std.text.from_utf8_lossy(v.raw()?).trim()) ?? fallback } else { fallback },
+        .None => fallback,
+    }
+}
+
+/// A role as the system names it, in plain words: AXStaticText becomes "static text".
+pub fn role_words(role: str) -> str {
+    let r: str = if role.starts_with("AX") { role[2..].clone() } else { role.clone() }
+    let out = ""
+    for i in 0..r.len() {
+        let ch: str = r[i..i + 1].clone()
+        if i > 0 && std.text.lower(ch) != ch { out.push(" ") }
+        out.push(ch)
+    }
+    std.text.lower(out)
+}
+
+priv const NO_PARENT: u64 = 18_000_000_000_000_000_000
+
+priv fn place_of(ids: Vec<u64>, id: u64) -> Option<u64> {
+    for i in 0..ids.len() {
+        if ids[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+/// DeskDive's own shape: the front window as a flat list of controls, each naming its parent.
+/// One line per control that has a name, indented under its named ancestors. Controls without
+/// a name cannot be told apart or clicked by name, so they are only counted.
+priv fn tool_nodes(snapshot: str, cap: u64) -> Vec<str> fails { std.json.Bad } {
+    let sem = std.json.Cursor.new(snapshot).field("semantic")?
+    let ids: Vec<u64> = []
+    let parents: Vec<u64> = []
+    let roles: Vec<str> = []
+    let names: Vec<str> = []
+    let it = sem.field("nodes")?
+    loop {
+        let e: Option<std.json.Cursor> = it.next_elem()?
+        let n = e ?? break
+        ids.push(num_field(n, "id", 0)?)
+        parents.push(num_field(n, "parent", NO_PARENT)?)
+        roles.push(role_words(str_field(n, "role")?))
+        names.push(one_line(str_field(n, "name")?, 120))
+    }
+    let out: Vec<str> = []
+    let w: Option<std.json.Cursor> = sem.opt_field("window")?
+    if w is .Some(window) {
+        let app = one_line(str_field(window, "app")?, 80)
+        if !app.is_empty() { out.push("app \"$app\"") }
+    }
+    let nameless: u64 = 0
+    for i in 0..ids.len() {
+        if names[i].is_empty() {
+            nameless += 1
+            continue
+        }
+        if out.len() >= cap { break }
+        let depth: u64 = 0
+        let p = parents[i]
+        let hops: u64 = 0
+        while p != NO_PARENT && hops < 64 {
+            let at: Option<u64> = place_of(ids, p)
+            match at {
+                .Some(j) => {
+                    if !names[j].is_empty() { depth += 1 }
+                    p = parents[j]
+                },
+                .None => break,
+            }
+            hops += 1
+        }
+        out.push("${std.text.repeat("  ", std.num.min(depth, 6))}[${ids[i]}] ${if roles[i].is_empty() { "item" } else { roles[i].clone() }} \"${names[i]}\"")
+    }
+    if nameless > 0 { out.push("($nameless more control${if nameless == 1 { " has" } else { "s have" }} no name: they cannot be clicked by name)") }
+    if sem.bool_or("truncated", false)? { out.push("(the desktop tool listed only part of this window)") }
+    out
+}
+
+priv fn screen_app_of(snapshot: str) -> str fails { std.json.Bad } {
+    let sem = std.json.Cursor.new(snapshot).field("semantic")?
+    str_field(sem.field("window")?, "app")?
+}
+
+/// The app whose window the desktop tool described. Empty when it did not say.
+pub fn screen_app(snapshot: str) -> str {
+    let got: Option<str> = try screen_app_of(snapshot)
+    got ?? ""
+}
+
+/// Whether that app is the system's lock screen. A second check only: the spine asks the system
+/// itself whether the screen is locked, because a tool may go on naming the window beneath.
+pub fn screen_locked(app: str) -> bool {
+    let a = std.text.lower(app.trim())
+    a == "loginwindow" || a == "screensaverengine"
+}
+
+/// The screen as plain lines: one line per window or control that has a role or a name, indented
+/// by depth, at most `cap` lines. DeskDive's own shape is read as such; any other JSON is walked
+/// for the common field names; text that is not JSON comes back as it is.
 pub fn screen_lines(snapshot: str, cap: u64) -> Vec<str> {
+    let listed: Option<Vec<str>> = try tool_nodes(snapshot, cap)
+    if listed is .Some(rows) {
+        if rows.len() > 0 { return rows }
+    }
     let out: Vec<str> = []
     let walked: Option<()> = try walk(std.json.Cursor.new(snapshot), 0, mut out, cap)
     if walked is .None || out.len() == 0 {

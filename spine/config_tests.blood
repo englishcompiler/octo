@@ -135,3 +135,17 @@ test "the syntax check is picked by the file's ending unless the config names on
     c.check = "make lint"
     assert c.check_for("notes.md") == "make lint"
 }
+
+test "the ear's settings: a known pack, language codes, a capped length, the person's own lines" {
+    let base = "[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n"
+    let d = Config.parse(base)?
+    assert d.ear_pack == "en-ru-uk" && d.ear_lang == "en" && d.ear_seconds == 60 && d.ear_record == "" && d.ear_transcribe == ""
+    // A pack without English, and no language named: every language in the pack.
+    let hi = Config.parse("${base}[ear]\npack = \"hi-mr-ur\"\nseconds = 5000\n")?
+    assert hi.ear_pack == "hi-mr-ur" && hi.ear_lang == "" && hi.ear_seconds == 600
+    let own = Config.parse("${base}[ear]\npack = \"hi-mr-ur\"\nlanguage = \"hi\"\ntranscribe = \"whisper-cli -f {wav}\"\n")?
+    assert own.ear_lang == "hi" && own.ear_transcribe == "whisper-cli -f {wav}"
+    // What reaches a shell line is checked when the file is read.
+    assert (try Config.parse("${base}[ear]\npack = \"ko\"\n")).is_err()
+    assert (try Config.parse("${base}[ear]\nlanguage = \"en; rm -rf x\"\n")).is_err()
+}

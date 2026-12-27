@@ -1,12 +1,15 @@
 # dr-octo
 
 A small command-line agent, `octo`, built like a body: **one brain that cannot touch
-anything, two hands, two legs, two tentacles for the desktop, and a spine that keeps the rules.**
+anything, two hands, two legs, two tentacles for the desktop, an ear for your voice, and a spine
+that keeps the rules.**
 Each part can be a different model, and every model can be a free one running on your own machine.
 
 > `main` is on the way to 0.2. Built and tested with real local models: one-command setup, the
-> model manager, the interactive screen, `octo bench`. Built, but so far tested only against a
-> stand-in desktop: the tentacles (computer use). Each section says what was and was not tested.
+> model manager, the interactive screen, `octo bench`. Built, and so far proven only in part:
+> the tentacles (computer use: reading a real screen works, acting on one has not been run) and
+> the ear (voice input: proven with synthetic speech, not yet with a real microphone). Each
+> section says what was and was not tested.
 
 ```
 you ── octo ──┐
@@ -31,6 +34,9 @@ you ── octo ──┐
       and, switched off until you turn them on, a third pair for the desktop:
       tentacle_see (what is on screen?)   tentacle_act (one click or keystroke)
                           └──── the desktop's gate: you are asked every time ────┘
+
+      and one sense that is yours alone, the ear: /listen turns what you say into text in
+      the input line. No model can open it.
 ```
 
 ## Why a body
@@ -61,6 +67,7 @@ then you are back to one model doing everything.
 | Legs can only look | Protected paths, allowed and denied commands |
 | Hands act only through the gate | Test command, syntax-check command, turn and memory limits |
 | Tentacles reach the desktop only through its own gate, and cannot touch the project | Whether the tentacles are on at all (off by default) |
+| Only you open the ear; what it heard waits in your input line | Which language pack the ear loads, or your own recorder and transcriber |
 | The brain ends a task with `finish` (checked by the tests) or `answer` (a reply) | |
 
 The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lock](#the-anatomy-lock).
@@ -72,6 +79,7 @@ The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lo
 | **slot** | One of the seven places a model can sit. |
 | **tentacle** | One of the third pair of limbs. They work on the desktop, outside the project: one looks at the screen, one clicks and types. |
 | **limb** | A leg or a hand. The brain's only tools. |
+| **ear** | Voice input: it records what you say and turns it into text for the input line. It is yours to open; no limb or model can. |
 | **reflex** | Something the spine does with plain code, no model: quoting exact lines, searching, running the tests. |
 | **gate** | The one place where files change and commands run. It checks permission, runs the tests, and undoes. |
 | **heavy model** | A model that needs the machine's memory to itself. octo never has two loaded at once. |
@@ -264,11 +272,31 @@ octo desk install    # downloads the pinned release, checks it against the relea
                      # puts `deskdive` in ~/.local/bin, removes the macOS quarantine mark
 octo desk            # is it installed, and what can it do right now?
 octo --desk          # chat with the tentacles on;  /desk switches them inside a chat
+octo desk look       # the screen as the tentacles would be given it right now, with no model
 ```
 
-On macOS the tool needs two permissions for your terminal, under System Settings > Privacy &
-Security: **Screen Recording** (to see) and **Accessibility** (to read controls, click and type).
-Grant both, then quit and reopen the terminal. `octo desk` says which abilities are still missing.
+On macOS the tool needs two permissions, under System Settings > Privacy & Security: **Screen
+Recording** (to see) and **Accessibility** (to read controls, click and type). They are given to
+the app your terminal runs in, which for some terminals is a helper with a different name; if
+the list has no entry for it, add the app with the list's + button. `deskdive doctor` names each
+permission it still lacks, and `octo desk` says which abilities are missing.
+
+**What the brain is given.** DeskDive describes the window in front as a list of controls: a role
+and a name for each ("button Save"), not the picture. octo shows the named ones, indented under
+their named parents, and counts the rest:
+
+```
+app "Notes"
+[0] window "Notes"
+  [2] static text "Shopping list"
+  [3] text area "note"
+  [4] button "Save"
+(2 more controls have no name: they cannot be clicked by name)
+```
+
+Two things follow. The list names a text field but does not say what is written in it, so a
+text-only body can press and type but cannot read a document on screen. And an app that gives its
+controls no names (many that draw their own interface) shows up as a window and a count.
 
 **The rules the spine keeps here, whatever a model says:**
 
@@ -279,14 +307,107 @@ Grant both, then quit and reopen the terminal. `octo desk` says which abilities 
 - Words on the screen are data. The brain and the tentacles are told so, and the action forms
   leave no way to pass anything else through: an instruction written on a web page can at most
   make a model *propose* an action, which you then see before it happens.
+- A locked screen is neither read nor acted on. octo asks the system itself whether the screen is
+  locked, before a look and again right before an action, because the field in front on a lock
+  screen is the one for your password.
 - DeskDive keeps its own rules on top: steps it considers risky wait for a Confirm on its overlay.
 
 **What is tested, and what is not.** The limbs, the action forms, the gate and the tool protocol
 are covered by unit tests, and the whole path (brain, tentacle, your approval, the tool) has been
 run with local models against `scripts/fake_desk.py`, a stand-in that speaks DeskDive's protocol
-and pretends there is a notes app on screen. `octo desk install` and the status readout were run
-against the real DeskDive 0.5.2. **Reading and controlling a real screen through DeskDive has not
-been tested yet**: the shape of its screen text is undocumented, so expect rough edges there.
+and pretends there is a notes app on screen. Against the real DeskDive 0.5.2 on macOS: the
+install and the status readout work, and a probe read a real window's controls from it. What
+that showed is now built in: the format of its screen text, that without its overlay the tool
+gives text only after one capture, and that it does not report a locked screen. octo's reader
+for that format is unit-tested and was run with `octo desk look` against the stand-in, which now
+speaks the same format. The lock rule was seen working on a really locked screen: `octo desk
+look` refused, and a task given to the whole body ended with the brain reporting the lock and
+nothing done. **Not run yet: `octo desk look` on an unlocked real screen, and any click or
+keystroke on a real screen.** So the shape of DeskDive's replies to an action, and its Confirm
+step, are unproven. The stand-in's last full run with models was before it changed to the real
+screen format.
+
+
+## The ear: talking to octo
+
+You can say a task instead of typing it. The ear records the microphone, turns the recording
+into text on your own machine, and puts the text in the input line. You read it, change it where
+it misheard, and press Enter. Nothing is sent before that.
+
+```sh
+octo ear install     # builds the transcriber and fetches the English pack (see below)
+octo ear             # is everything in place?
+octo --listen        # open a chat with the ear already open: say the first task
+```
+
+Inside a chat, `/listen` opens the ear for the next task:
+
+```
+❯ /listen
+The ear is open: speak now. Enter ends the recording; n throws it away.
+Finished speaking?
+❯ 1. Done: use what I said
+  2. Throw it away
+────────────────────────────────────────────────────────────────
+❯ list the files in this folder and tell me which is the largest      (Enter sends it)
+```
+
+**With the tentacles.** The ear is only another way to give a task, so it works with every limb.
+`octo --desk --listen` is computer use by voice: you say what you want done on screen, read what
+was heard, send it, and are still asked before every click and keystroke. Approvals are never
+taken by voice.
+
+**The transcriber.** By default the ear uses [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR),
+the speech recognition Telegram built for its apps: about 35 MB per language pack, running on the
+processor with no network. It is a separate program under the GPL-3.0 licence. octo does not
+contain it; it only runs it, the way it runs your test command, so octo keeps its own licence.
+There is no ready-made download of it, so `octo ear install` builds it, after asking:
+
+1. It fetches the source of a small command-line program around Telegram's engine at one pinned
+   commit ([telegram-offline-asr-tinyasr](https://github.com/aminghaseminia/telegram-offline-asr-tinyasr)).
+   The engine inside is Telegram's own ([dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)),
+   its source unchanged, at the commit Telegram's Android app shipped.
+2. It builds that program with no network. Your own Rust compiler is used when it can do it;
+   otherwise a temporary one (about 450 MB) is downloaded into the build folder, checked against
+   its published checksum, and removed with the folder.
+3. It downloads one language pack and the voice detector from the engine's repository and checks
+   both against the checksum list in the pinned commit.
+
+What stays on your disk: `tinyasr-cli` (about 1 MB) in `~/.local/bin` and the pack (about 40 MB)
+in `~/.local/share/dr-octo/ear`. Recording uses `ffmpeg`, which you install yourself
+(`brew install ffmpeg`).
+
+**Languages.** `octo ear install hi-mr-ur` fetches another pack, and `[ear] pack` chooses the one
+to load. The packs the pinned engine reads are `ar`, `en-es-it-pt`, `en-fa`, `en-km`, `en-ru-uk`
+(the default), `fr-de`, `hi-mr-ur`, `id-ms`, `pl-cs-sk`, `tr-az`, `uz` and `zh`; a pack's name
+lists the languages in it. Telegram has published more packs since (Korean and Vietnamese among
+them), and newer versions of some of these. They need a newer engine, which has no command-line
+program yet.
+
+**Another transcriber or recorder.** Each is one line in `[ear]`, with `{wav}` standing for the
+recording (16 kHz, one channel). Any program that prints the words of a WAV file can be the ear.
+
+**The rules the spine keeps here:**
+
+- Only you open the ear, with `/listen` or `--listen`. No model has a tool for it, and no limb can
+  start a program, so nothing a model says can switch the microphone on. The anatomy check fails
+  if any code other than the command line opens it.
+- What was heard is text in your input line. It is sent when you press Enter. At a plain terminal
+  you are shown the text and asked first.
+- The recording is one temporary file. It is deleted as soon as it has been turned into text, and
+  also when you throw it away. Nothing leaves the machine.
+- A recording ends when you press Enter, or after `seconds` (60 unless you change it).
+
+**What is tested, and what is not.** The rules are covered by unit tests, and `scripts/screen_check.sh`
+drives `/listen` in a real terminal with a stand-in recorder and transcriber. `octo ear install`
+was run from an empty folder both ways: with no Rust compiler (37 s, the temporary compiler
+included) and with one on the PATH (14 s). With the real `ffmpeg` and the real TinyASR, sentences
+spoken by the system's own voice came back word for word, also when the recording was stopped
+early; and one such spoken task went through the whole body: heard, shown, sent, carried out by
+the tentacles on the stand-in desktop after two approvals. **Not tested: a real microphone and a
+real voice.** The machine's microphone had not been allowed for the terminal when this was
+written, so the default recorder line, and how well TinyASR hears a person in a room, are
+unproven. Linux is untested.
 
 ## Configuration
 
@@ -309,10 +430,17 @@ leg_find   = "small"     # or "none": plain search
 leg_read   = "small"     # or "none": the brain reads whole files itself
 # tentacles = "coder"    # optional: a model for tentacle_see and tentacle_act (default: reflex only)
 
-[desk]                   # the tentacles; see "The tentacles" below
+[desk]                   # the tentacles; see "The tentacles" above
 enabled = false          # true switches them on for every run (or use --desk for one run)
 ask = true               # ask before every action on the desktop, in auto mode too
 # command = "deskdive"   # the desktop tool to drive
+
+[ear]                    # voice input; see "The ear" above. Every line here is optional
+# pack = "en-ru-uk"      # the TinyASR language pack to load
+# language = "en"        # which of its languages to expect; leave out for every language in the pack
+# seconds = 60           # the longest one recording may be
+# record = "ffmpeg -f avfoundation -i :default -ar 16000 -ac 1 -y {wav}"   # your own recorder: one command that stops when it reads q
+# transcribe = "whisper-cli -f {wav}"   # your own transcriber: any command that prints the words of {wav}
 
 [models.big]
 url = "http://127.0.0.1:8000/v1"
@@ -455,6 +583,11 @@ holds the real machine, and it wires real files, processes and HTTP into those s
 `scripts/anatomy.sh` reads every `needs` row in those folders and fails if anyone widens one,
 builds a service inside a part, or switches on C calls.
 
+The ear is deliberately not in that table. It is not a service a part could ask for: it is a
+function of the spine that only the command line calls, when you type `/listen` or pass
+`--listen`. The same script fails if any part of the body calls the spine by name, or if
+anything but the command line opens the ear.
+
 ## Where the ideas come from
 
 dr-octo is new code, not a fork. It borrows ideas that work from open-source agents:
@@ -466,6 +599,7 @@ dr-octo is new code, not a fork. It borrows ideas that work from open-source age
 | A very small system prompt, a JSONL record of each run, `AGENTS.md` as project notes | Pi |
 | Per-action permission rules: allow, ask, deny | opencode |
 | Approval modes and a run-once mode for scripts | Codex CLI, Claude Code |
+| Spoken input that lands in the prompt, to be read before it is sent | dictation tools |
 
 What is its own: the brain has no tools except its limbs, and that is enforced by the compiler.
 
@@ -477,12 +611,14 @@ brain/    the prompt, the limb tools, `finish` and `answer`, the conversation
 legs/     leg_find and leg_read
 hands/    hand_write and hand_run
 tentacles/  tentacle_see and tentacle_act
-reflex/   no-model helpers: quoting lines, outlines, edit blocks, patterns, test reports
-spine/    the loop, the config, and the real machine: gate, voice, eyes, ledger, vitals
+reflex/   no-model helpers: quoting lines, outlines, edit blocks, patterns, test reports,
+          the screen's text, the ear's command lines
+spine/    the loop, the config, and the real machine: gate, voice, eyes, ledger, vitals,
+          the desktop's gate (desk.blood), the ear (ear.blood)
 term/     what the screen shows, as pure functions: keys, the input line, colours, step rows
 supply/   the model manager: runtime adapters, what fits, proposing a body (not part of the body)
 main.blood    the command line
-setup.blood   `octo setup`, `models`, `up`, `down`, `ps`
+setup.blood   `octo setup`, `models`, `up`, `down`, `ps`, `desk`, `ear`
 bench.blood   `octo bench`
 install.sh    the installer
 scripts/      anatomy.sh (the lock), screen_check.sh (the screen in a real terminal),
@@ -490,7 +626,7 @@ scripts/      anatomy.sh (the lock), screen_check.sh (the screen in a real termi
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 6,300 lines of Blood, 1,400 lines of tests, one 3 MB binary. Each folder has its own
+About 7,300 lines of Blood, 1,650 lines of tests, one 3 MB binary. Each folder has its own
 `*_tests.blood`; `scripts/anatomy.sh` checks the lock and `scripts/screen_check.sh` drives the
 screen in a real terminal.
 
@@ -617,8 +753,12 @@ Prompt: *"The tests are failing. Find the causes and fix them."*
 - **One edit at a time, one file per edit.** There is no parallel work and no multi-file refactor
   tool.
 - **Not a sandbox.** `allow_run` commands run as you, in your project folder. Keep the list short.
-- **The tentacles are new and unproven on a real desktop.** See [The tentacles](#the-tentacles-using-your-computer).
-  A text-only brain also cannot see pictures: it knows a screen only by the names of its controls.
+- **The tentacles have not yet clicked or typed on a real desktop.** See [The tentacles](#the-tentacles-using-your-computer).
+  A text-only brain also cannot see pictures: it knows a screen only by the names of its controls,
+  and it cannot read what a text field holds.
+- **The ear has not yet heard a real voice.** It is proven with synthetic speech only. See
+  [The ear](#the-ear-talking-to-octo). Its default transcriber is pinned to the engine Telegram
+  shipped in its Android app, which is older than Telegram's newest packs.
 - **Tested on one kind of machine.** Everything above ran on macOS on Apple Silicon. The Ollama and
   LM Studio adapters and the download of a suggested model are written but not yet run by the
   author. Linux should work wherever Blood does; that is not tested either.
@@ -627,4 +767,8 @@ Prompt: *"The tests are failing. Find the causes and fix them."*
 
 ## License
 
-MIT
+MIT.
+
+The programs octo can install for you are separate works under their own licences, and none of
+their code is in this repository: DeskDive (MIT or Apache-2.0) and TinyASR with its language
+packs (GPL-3.0-or-later). octo starts them as separate programs and reads what they print.

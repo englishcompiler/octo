@@ -1,0 +1,86 @@
+/// The ear's rules, as pure functions: the command lines that record and transcribe, and the
+/// tidying of what was heard. The ear is how the person speaks to octo. It is opened by the
+/// person only; no limb has a way to reach it.
+namespace octo.reflex
+
+/// The TinyASR language packs the pinned engine loads. A pack's name lists the languages in it.
+pub const EAR_PACKS: [str; 12] = ["ar", "en-es-it-pt", "en-fa", "en-km", "en-ru-uk", "fr-de", "hi-mr-ur", "id-ms", "pl-cs-sk", "tr-az", "uz", "zh"]
+
+pub fn ear_pack_known(name: str) -> bool {
+    for p in EAR_PACKS {
+        if p == name { return true }
+    }
+    false
+}
+
+pub fn ear_pack_list() -> str {
+    let out = ""
+    for p in EAR_PACKS {
+        if !out.is_empty() { out.push(", ") }
+        out.push(p)
+    }
+    out
+}
+
+/// Language codes as a transcriber takes them: "en", or several as "en,ru". Empty means every
+/// language the pack holds.
+pub fn ear_langs_ok(langs: str) -> bool {
+    for i in 0..langs.len() {
+        let b: u8 = langs.byte(i)
+        if !(is_ident_byte(b) || b == ',' || b == '-') { return false }
+    }
+    true
+}
+
+/// `text` as one word of a shell line.
+pub fn ear_word(text: str) -> str {
+    let t: str = text.clone()
+    let safe: str = std.text.replace(t, "'", "'\\''")
+    "'$safe'"
+}
+
+/// A command line with the recording's path put where `{wav}` stands.
+pub fn ear_fill(template: str, wav: str) -> str {
+    let t: str = template.clone()
+    std.text.replace(t, "{wav}", ear_word(wav))
+}
+
+/// The line that records the microphone into `{wav}`: 16 kHz, one channel, until it reads `q`
+/// or `seconds` have passed. `os` is what `uname -s` prints.
+pub fn ear_record_line(os: str, seconds: u64) -> str {
+    let source = if os == "Darwin" { "-f avfoundation -i :default" } else { "-f pulse -i default" }
+    "ffmpeg -hide_banner -loglevel error $source -t $seconds -ar 16000 -ac 1 -c:a pcm_s16le -y {wav}"
+}
+
+/// The line that prints the words of `{wav}` with TinyASR. `dir` holds the pack and the voice detector.
+pub fn ear_transcribe_line(program: str, dir: str, pack: str, langs: str) -> str {
+    let model = ear_word("$dir/${pack}.tzf")
+    let vad = ear_word("$dir/silero_vad.onnx")
+    let lang = if langs.is_empty() { "" } else { " -l $langs" }
+    "${ear_word(program)} -m $model -v $vad$lang {wav}"
+}
+
+/// The language to expect when the config names a pack and no language: English where the pack
+/// holds it, otherwise every language in the pack.
+pub fn ear_default_lang(pack: str) -> str {
+    if pack == "en" || pack.starts_with("en-") { "en" } else { "" }
+}
+
+/// The words in a transcriber's output: its lines joined, runs of blanks made one. Dots at the
+/// very end are dropped when there are three: a transcriber writes them when the recording
+/// stopped right after the last word, which says where Enter was pressed, not what was said.
+pub fn ear_words(out: str) -> str {
+    let parts: Vec<str> = []
+    for line in out.lines() {
+        let raw: str = line.clone()
+        let flat: str = std.text.replace(raw, "\t", " ")
+        for w in flat.split(" ") {
+            let t = w.trim()
+            if !t.is_empty() { parts.push(t.clone()) }
+        }
+    }
+    let all: str = std.text.join(parts, " ")
+    if all.ends_with("...") { return all[0..all.len() - 3].trim().clone() }
+    if all.ends_with("…") { return all[0..all.len() - "…".len()].trim().clone() }
+    all
+}

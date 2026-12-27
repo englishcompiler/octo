@@ -8,6 +8,7 @@
 ///   - every action is shown to the person and needs a yes (only `ask = false` together with
 ///     auto mode skips the question)
 ///   - only the few exact action forms exist: nothing else can be passed through
+///   - a locked screen is neither read nor acted on
 /// DeskDive keeps its own rules on top: risky steps wait for a Confirm on its overlay.
 namespace octo.spine
 
@@ -89,10 +90,25 @@ pub fn desk_path(cfg: Config) -> str needs { std.sys.Process } {
     shell("command -v '$name' 2>/dev/null || { [ -x \"$$HOME/.local/bin/$name\" ] && echo \"$$HOME/.local/bin/$name\"; }", "", 10).out.trim().clone()
 }
 
+/// Whether the screen is locked, asked of the system itself. DeskDive 0.5.2 does not say: under a
+/// lock it goes on naming the window beneath. Nothing may be typed or clicked on a lock screen,
+/// where the field in front is the one for the password.
+pub fn desk_locked() -> bool needs { std.sys.Process } {
+    shell("ioreg -n Root -d1 2>/dev/null | grep -q '\"CGSSessionScreenIsLocked\"=Yes' || { command -v loginctl > /dev/null 2>&1 && loginctl show-session \"$$XDG_SESSION_ID\" -p LockedHint 2>/dev/null | grep -q 'LockedHint=yes'; }", "", 10).code == 0
+}
+
+priv const LOCKED: str = "the screen is locked: the tentacles neither look nor act until the person unlocks it"
+
 priv fn desk_ready(cfg: Config) -> str needs { std.sys.Process } {
     if !cfg.desk_on { return "the tentacles are switched off. The person can switch them on with --desk, or with [desk] enabled = true in octo.toml" }
     if desk_path(cfg).is_empty() { return "the desktop tool (${cfg.desk_cmd}) is not installed. The person can install it with: octo desk install" }
+    if desk_locked() { return LOCKED }
     ""
+}
+
+/// What the tentacles would be given right now, for the person's own `octo desk look`.
+pub fn desk_see(cfg: Config) -> str needs { std.sys.Process, std.sys.Clock } fails { octo.body.Refused } {
+    desk_look(cfg)?
 }
 
 priv fn desk_look(cfg: Config) -> str needs { std.sys.Process, std.sys.Clock } fails { octo.body.Refused } {
@@ -103,12 +119,17 @@ priv fn desk_look(cfg: Config) -> str needs { std.sys.Process, std.sys.Clock } f
         .None => fail octo.body.Refused { why: "the desktop tool did not start" },
     }
     let pending = ""
-    let got = wire_call(mut child, mut pending, 2, "desktop_observe", "{\"include_image\":false}", 20000)
+    // Without its overlay the tool gives the screen as text only after it has captured the
+    // screen once in this session. The smallest picture it will make is enough; it is not kept.
+    let _ = wire_call(mut child, mut pending, 2, "desktop_observe", "{\"include_image\":true,\"max_size\":[64,64]}", 20000)
+    let got = wire_call(mut child, mut pending, 3, "desktop_observe", "{\"include_image\":false}", 20000)
     wire_shut(move child)
     if got.is_empty() { fail octo.body.Refused { why: "the desktop tool did not answer" } }
     let err = octo.reflex.tool_error(got)
     if !err.is_empty() { fail octo.body.Refused { why: "the desktop tool could not read the screen: ${octo.reflex.one_line(err, 300)}. `octo desk` shows what it still needs" } }
-    let lines = octo.reflex.screen_lines(octo.reflex.tool_text(got) ?? "", 1500)
+    let text: str = octo.reflex.tool_text(got) ?? ""
+    if octo.reflex.screen_locked(octo.reflex.screen_app(text)) { fail octo.body.Refused { why: LOCKED } }
+    let lines = octo.reflex.screen_lines(text, 1500)
     if lines.len() == 0 { fail octo.body.Refused { why: "the desktop tool returned no text for the screen" } }
     std.text.join(lines, "\n")
 }
@@ -137,7 +158,12 @@ priv fn desk_act(cfg: Config, words: str) -> str needs { std.sys.Process, std.sy
     }
     let pending = ""
     // The tool acts on the latest screen it delivered, so it is shown the screen first.
-    let _ = wire_call(mut child, mut pending, 2, "desktop_observe", "{\"include_image\":false}", 20000)
+    let seen = wire_call(mut child, mut pending, 2, "desktop_observe", "{\"include_image\":false}", 20000)
+    // A yes given a moment ago does not cover a screen that has locked since.
+    if desk_locked() || octo.reflex.screen_locked(octo.reflex.screen_app(octo.reflex.tool_text(seen) ?? "")) {
+        wire_shut(move child)
+        fail octo.body.Refused { why: LOCKED }
+    }
     let rid = std.sys.Clock.now() / 1_000_000
     let got = wire_call(mut child, mut pending, 3, "desktop_act", "{\"request_id\":\"$rid\",\"action\":$action}", 30000)
     let err: str = octo.reflex.tool_error(got)
@@ -166,6 +192,7 @@ pub fn desk_status(cfg: Config) -> Vec<str> needs { std.sys.Process, std.sys.Clo
         return out
     }
     out.push("installed at $path (${shell("'$path' --version 2>/dev/null | head -1", "", 10).out.trim()})")
+    if desk_locked() { out.push("the screen is locked right now: the tentacles neither look nor act until it is unlocked") }
     let child = match wire_open(path, false) {
         .Some(c) => c,
         .None => {
@@ -191,7 +218,12 @@ pub fn desk_status(cfg: Config) -> Vec<str> needs { std.sys.Process, std.sys.Clo
     if can.len() > 0 { out.push("it can: ${std.text.join(can, ", ")}") }
     if cannot.len() > 0 {
         out.push("it cannot yet: ${std.text.join(cannot, ", ")}")
-        out.push("on macOS, allow your terminal under System Settings > Privacy & Security > Screen Recording and > Accessibility, then quit and reopen the terminal")
+        // Reading the screen as text and acting both go through the system's accessibility interface.
+        if can.len() > 0 {
+            out.push("capturing works, so what is missing is Accessibility: on macOS, System Settings > Privacy & Security > Accessibility, for the app your terminal runs in. `deskdive doctor` names each permission it lacks")
+        } else {
+            out.push("on macOS, allow the app your terminal runs in under System Settings > Privacy & Security > Screen Recording and > Accessibility, then quit and reopen it")
+        }
     }
     out
 }

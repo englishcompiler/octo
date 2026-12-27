@@ -20,6 +20,9 @@ usage:
   octo bench DIR             run every scenario in DIR and let each scenario's own check judge the result
   octo desk                  the tentacles: whether the desktop tool is installed and what it can do
   octo desk install          download the desktop tool (DeskDive), check it, and put it in ~/.local/bin
+  octo desk look             show the screen as the tentacles would be given it right now
+  octo ear                   the ear (voice input): whether octo can record and transcribe
+  octo ear install [PACK]    build TinyASR, Telegram's speech recognition, and fetch a language pack
 
 config: two files, the second laid over the first
   ~/.config/dr-octo/octo.toml   the machine: models, body, your usual permissions
@@ -35,6 +38,7 @@ options:
                              MODEL is a name from [models.*], or none for a limb that works by reflex
   --desk                     switch the tentacles on for this run: the brain may look at the screen and,
                              after asking you each time, click and type on it
+  --listen                   chat: open the ear first, so you can say the first task instead of typing it
   --turns N                  brain turns per task
   --runs N  --only NAME  --out DIR   for bench: repeat each scenario, pick scenarios by name, where results go
   -c, --continue             chat: pick up the last conversation in this project
@@ -52,6 +56,7 @@ const CHAT_HELP: str = """
   /model SLOT=MODEL     put a model in a slot, or none: /model legs=none
   /status               the body, its models and the free memory
   /desk                 switch the tentacles on or off (starts a fresh conversation)
+  /listen               say the next task: what was heard lands in the input line, Enter sends it
   /undo                 put back every file the last run changed
   /runs                 earlier runs
   /resume               pick up the last conversation in this project
@@ -82,6 +87,9 @@ pub struct Args {
     /// Switch the tentacles on for this run; and the word after `desk` ("install" or nothing).
     desk: bool = false
     sub: str = ""
+    /// Open the ear at the start of a chat; and the language pack named after `ear install`.
+    listen: bool = false
+    pack: str = ""
     /// For `bench`: the folder of scenarios, how often to run each, a name filter, where results go.
     target: str = ""
     runs: u64 = 1
@@ -136,6 +144,8 @@ pub fn parse_args(argv: Vec<str>) -> Args {
                 a.plain = true
             } else if x == "--desk" {
                 a.desk = true
+            } else if x == "--listen" {
+                a.listen = true
             } else if x == "-c" || x == "--continue" {
                 a.resume = true
             } else if x == "-h" || x == "--help" {
@@ -166,14 +176,27 @@ pub fn parse_args(argv: Vec<str>) -> Args {
     }
     if words.len() >= 1 && words[0] == "desk" && a.command.is_empty() && a.task.is_empty() {
         a.command = "desk"
-        if words.len() == 2 && words[1] == "install" {
-            a.sub = "install"
+        if words.len() == 2 && (words[1] == "install" || words[1] == "look") {
+            a.sub = words[1].clone()
         } else if words.len() != 1 {
-            a.bad = "desk takes one word, install, or nothing to show its state"
+            a.bad = "desk takes one word, install or look, or nothing to show its state"
+            return a
+        }
+    }
+    if words.len() >= 1 && words[0] == "ear" && a.command.is_empty() && a.task.is_empty() {
+        a.command = "ear"
+        if words.len() >= 2 && words.len() <= 3 && words[1] == "install" {
+            a.sub = "install"
+            if words.len() == 3 { a.pack = words[2].clone() }
+        } else if words.len() != 1 {
+            a.bad = "ear takes nothing (to show its state), or install, or install PACK"
             return a
         }
     }
     if a.command.is_empty() && a.task.is_empty() { a.task = std.text.join(words, " ") }
+    if a.listen && (!a.task.is_empty() || !a.command.is_empty()) {
+        a.bad = "--listen opens a chat and takes the first task from your voice; give no task or command with it"
+    }
     a
 }
 
@@ -308,6 +331,7 @@ priv fn doctor(cfg: octo.spine.Config, path: str, root: str) -> u8 needs { http.
     } else {
         say("  tentacles   off (switch them on with --desk)")
     }
+    say("  ear         ${if octo.spine.ear_missing(cfg).len() == 0 { "ready: /listen in a chat, or octo --listen" } else { "not set up (`octo ear` shows what is missing)" }}")
     if free < cfg.min_free { problems.push("free memory is under ${cfg.min_free}%: a task would wait and then stop") }
     say("")
     if problems.len() == 0 {
@@ -514,6 +538,7 @@ pub fn chat_cmds() -> Vec<octo.term.Cmd> {
         octo.term.Cmd { name: "/model", hint: "put a model in a slot: legs=none", takes: true },
         octo.term.Cmd { name: "/status", hint: "the body, its models, the free memory" },
         octo.term.Cmd { name: "/desk", hint: "switch the tentacles (the desktop) on or off" },
+        octo.term.Cmd { name: "/listen", hint: "say the next task instead of typing it" },
         octo.term.Cmd { name: "/undo", hint: "put back what the last run changed" },
         octo.term.Cmd { name: "/runs", hint: "earlier runs" },
         octo.term.Cmd { name: "/resume", hint: "pick up the last conversation here" },
@@ -539,7 +564,7 @@ priv fn system_for(cfg: octo.spine.Config, root: str) -> str needs { std.sys.Fs 
     octo.brain.system_prompt(cap, cfg.exact_budget, !cfg.suite.is_empty(), cfg.desk_on, octo.reflex.clip(notes ?? "", 1500))
 }
 
-priv fn chat(root: str, start: octo.spine.Config, quiet: bool, resume: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person, octo.spine.Halt, octo.spine.Stage, std.tasks.Tasks } {
+priv fn chat(root: str, start: octo.spine.Config, quiet: bool, resume: bool, listen: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person, octo.spine.Halt, octo.spine.Stage, std.tasks.Tasks } {
     let cfg = start.clone()
     let screen = octo.spine.Halt.armed()
     cfg.show = screen
@@ -557,9 +582,17 @@ priv fn chat(root: str, start: octo.spine.Config, quiet: bool, resume: bool) -> 
             .None => say("there is no earlier conversation in this project; starting fresh."),
         }
     }
+    // Words to take as if typed: `--listen` opens the ear first; at a plain terminal, what it heard.
+    let queued = if listen { "/listen" } else { "" }
     loop {
         octo.spine.Stage.status(status_of(cfg))
-        let line = octo.body.Person.ask("\nocto> ") ?? break
+        let line: str = ""
+        if queued.is_empty() {
+            line = octo.body.Person.ask("\nocto> ") ?? break
+        } else {
+            line = queued.clone()
+            queued = ""
+        }
         let text = line.trim()
         if text.is_empty() {
             // nothing typed
@@ -608,6 +641,17 @@ priv fn chat(root: str, start: octo.spine.Config, quiet: bool, resume: bool) -> 
             cfg.desk_on = !cfg.desk_on
             minds = []
             say(if cfg.desk_on { "tentacles on: the brain may look at your screen and, after asking you each time, click and type. A fresh conversation starts." } else { "tentacles off. A fresh conversation starts." })
+        } else if text == "/listen" {
+            match try octo.spine.ear_hear(cfg) {
+                .Ok(words) => {
+                    // At the screen the words land in the input line: read them, change them, Enter sends.
+                    if !octo.spine.Stage.seed(words) {
+                        say("heard: $words")
+                        if confirm("Send it?", true) ?? false { queued = words.clone() }
+                    }
+                },
+                .Err(e) => say("the ear: ${e.why}"),
+            }
         } else if text == "/mode next" {
             // Shift+Tab: the status row shows the new mode, nothing is printed.
             let next = if cfg.mode == "ask" { "auto" } else if cfg.mode == "auto" { "read-only" } else { "ask" }
@@ -689,6 +733,14 @@ priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, s
             .None => desk(a, octo.spine.Config {}),
         }
     }
+    if a.command == "ear" {
+        // Like the desktop tool, the ear can be installed and looked at before any model is set up.
+        let known: Option<(octo.spine.Config, str)> = try load(a, root)
+        return match known {
+            .Some(pair) => ear(a, pair.0),
+            .None => ear(a, octo.spine.Config {}),
+        }
+    }
     if a.command == "runs" { return list_runs(root) }
     if a.command == "undo" { return undo(root) }
     let loaded = match try load(a, root) {
@@ -704,7 +756,7 @@ priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, s
     }
     if a.command == "up" { return up(cfg) }
     if a.command == "ps" { return ps(cfg) }
-    if a.task.is_empty() { return chat(root, cfg, a.quiet, a.resume) }
+    if a.task.is_empty() { return chat(root, cfg, a.quiet, a.resume, a.listen) }
     if !a.quiet { say("dr-octo $VERSION   ${slot_line(cfg)}") }
     cfg.show = octo.spine.Halt.armed()
     octo.spine.Stage.status(status_of(cfg))

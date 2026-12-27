@@ -36,6 +36,14 @@ pub struct Config {
     desk_cmd: str = "deskdive"
     /// Ask the person before every action on the desktop, in `auto` mode too.
     desk_ask: bool = true
+    /// The ear (voice input): which TinyASR language pack to load and which of its languages to
+    /// expect (empty: every language in the pack), and the longest one recording may be.
+    ear_pack: str = "en-ru-uk"
+    ear_lang: str = "en"
+    ear_seconds: u64 = 60
+    /// The person's own recorder and transcriber lines; `{wav}` stands for the recording. Empty: octo's.
+    ear_record: str = ""
+    ear_transcribe: str = ""
     /// `read-only`, `ask` or `auto`.
     mode: str = "ask"
     /// Paths no hand may change, in any mode. Tests are the judge, so they are protected by default.
@@ -214,6 +222,23 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
         if d.get_str("command") is .Some(cmd) {
             if !cmd.trim().is_empty() { c.desk_cmd = cmd.trim().clone() }
         }
+    }
+    if doc.get_table("ear") is .Some(e) {
+        if e.get_str("pack") is .Some(p) {
+            let name: str = p.trim().clone()
+            if !octo.reflex.ear_pack_known(name) { fail BadConfig { why: "$label: [ear] pack must be one of: ${octo.reflex.ear_pack_list()}" } }
+            c.ear_pack = name.clone()
+            // A pack named without a language: English where the pack holds it, else all of its languages.
+            c.ear_lang = octo.reflex.ear_default_lang(name)
+        }
+        if e.get_str("language") is .Some(l) {
+            let codes: str = l.trim().clone()
+            if !octo.reflex.ear_langs_ok(codes) { fail BadConfig { why: "$label: [ear] language is one or more language codes, such as \"en\" or \"en,ru\"" } }
+            c.ear_lang = codes
+        }
+        c.ear_seconds = std.num.min(std.num.max(number(e, "seconds", c.ear_seconds), 2), 600)
+        if e.get_str("record") is .Some(r) { c.ear_record = r.trim().clone() }
+        if e.get_str("transcribe") is .Some(t) { c.ear_transcribe = t.trim().clone() }
     }
     if doc.get_table("limits") is .Some(l) {
         c.turns = number(l, "turns", c.turns)

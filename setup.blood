@@ -270,6 +270,7 @@ priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     say("  octo up        start the brain's server now and keep it running (optional: octo starts what a task needs)")
     say("  octo           chat;  or  octo \"your task\"  in any project folder")
     say("  octo desk install   optional: the desktop tool, so the tentacles can use your screen (off until you pass --desk)")
+    say("  octo ear install    optional: voice input (/listen), with Telegram's TinyASR, built and run on this machine")
     0
 }
 
@@ -404,6 +405,21 @@ priv fn ps(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, st
 /// `octo desk`: the state of the tentacles and of the desktop tool they drive.
 priv fn desk(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
     if a.sub == "install" { return desk_install(a, cfg) }
+    if a.sub == "look" {
+        // The person's own look, so it works whether or not the tentacles are switched on for the brain.
+        let on = cfg.clone()
+        on.desk_on = true
+        return match try octo.spine.desk_see(on) {
+            .Ok(text) => {
+                say(octo.reflex.ends(text, 120, 0))
+                0
+            },
+            .Err(e) => {
+                say("the tentacles see nothing: ${e.why}")
+                1
+            },
+        }
+    }
     say("tentacles      ${if cfg.desk_on { "on" } else { "off (switch them on with --desk, or with [desk] enabled = true in octo.toml)" }}")
     say("desktop tool   DeskDive, a separate open-source program that reads the screen and moves the pointer")
     for l in octo.spine.desk_status(cfg) { say("               $l") }
@@ -456,5 +472,104 @@ priv fn desk_install(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Proc
     say("     Accessibility, for your terminal. Grant both, then quit and reopen the terminal.")
     say("  2. octo desk          shows what the tool can do now")
     say("  3. octo --desk        chat with the tentacles switched on")
+    0
+}
+
+/// `octo ear`: whether octo can hear you, and with what.
+priv fn ear(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, octo.body.Person } {
+    if a.sub == "install" { return ear_install(a, cfg) }
+    let lines = octo.spine.ear_lines(cfg)
+    say("ear            voice input: /listen in a chat, or octo --listen. Only you can open it; no model can.")
+    say("recorder       ${octo.reflex.one_line(lines.0, 150)}")
+    if cfg.ear_transcribe.trim().is_empty() {
+        let program = octo.spine.ear_program()
+        say("transcriber    TinyASR, Telegram's on-device speech recognition: a separate program under the GPL-3.0")
+        say("               ${if program.is_empty() { "not installed" } else { "installed at $program" }}")
+        say("language pack  ${cfg.ear_pack}, expecting ${if cfg.ear_lang.is_empty() { "any language in it" } else { cfg.ear_lang.clone() }}   (kept in ${octo.spine.ear_dir()})")
+    } else {
+        say("transcriber    ${octo.reflex.one_line(lines.1, 150)}")
+    }
+    let lacks = octo.spine.ear_missing(cfg)
+    if lacks.len() == 0 {
+        say("               ready")
+        return 0
+    }
+    for l in lacks { say("               missing: $l") }
+    1
+}
+
+/// Build TinyASR's command-line program from source at one pinned commit, and fetch one language
+/// pack, checked against the checksum list that commit carries. Nothing from a download is run
+/// before its check, and the build itself needs no network.
+priv fn ear_install(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, octo.body.Person } {
+    let pack: str = if a.pack.is_empty() { cfg.ear_pack.clone() } else { a.pack.clone() }
+    if !octo.reflex.ear_pack_known(pack) {
+        say("no language pack named $pack. octo can fetch: ${octo.reflex.ear_pack_list()}")
+        return 2
+    }
+    let dir = octo.spine.ear_dir()
+    let pack_file = octo.reflex.ear_word("$dir/${pack}.tzf")
+    let vad_file = octo.reflex.ear_word("$dir/silero_vad.onnx")
+    let have_program = !octo.spine.ear_program().is_empty()
+    let have_pack = octo.spine.shell("[ -f $pack_file ] && [ -f $vad_file ]", "", 10).code == 0
+    if have_program && have_pack {
+        say("the transcriber and the language pack $pack are already installed. `octo ear` shows them.")
+        return 0
+    }
+    let lacks: Vec<str> = []
+    for tool in ["git", "curl", "gunzip", "cc"] {
+        if octo.spine.shell("command -v $tool > /dev/null 2>&1", "", 10).code != 0 { lacks.push(tool.clone()) }
+    }
+    if lacks.len() > 0 {
+        say("the install needs these programs first: ${std.text.join(lacks, ", ")}   (on macOS, `xcode-select --install` brings git and cc)")
+        return 1
+    }
+    say("TinyASR is Telegram's on-device speech recognition: a separate program under the GPL-3.0")
+    say("licence. octo only runs it, as it runs your test command, and keeps its own licence.")
+    say("octo will:")
+    say("  - fetch the source of its command-line program at one pinned commit:")
+    say("      ${octo.spine.EAR_SOURCE}")
+    say("      commit ${octo.spine.EAR_COMMIT}")
+    say("    It carries Telegram's engine unchanged (${octo.spine.EAR_ENGINE}).")
+    if !have_program {
+        say("  - build it here, with no network. Your own Rust compiler is used when it can build it;")
+        say("    otherwise a temporary one (about 450 MB, from static.rust-lang.org, checked against its")
+        say("    published checksum) is put in the build folder and removed with it")
+        say("  - put the one program, tinyasr-cli (about 1 MB), in ~/.local/bin")
+    }
+    if !have_pack {
+        say("  - download the language pack $pack (about 33 MB) and the voice detector (2 MB) from the")
+        say("    engine's repository, check each against the checksum list in the pinned commit, and")
+        say("    unpack them into $dir")
+    }
+    if !a.yes {
+        let go = confirm("Install it?", false)
+        if !(go ?? false) {
+            say("nothing was installed.")
+            return 1
+        }
+    }
+    let pack_commit = if pack == octo.spine.EAR_LATE_PACK { octo.spine.EAR_LATE_COMMIT } else { octo.spine.EAR_ENGINE_COMMIT }
+    let head = "set -e; bin=\"$${OCTO_BIN_DIR:-$$HOME/.local/bin}\"; data=${octo.reflex.ear_word(dir)}; d=$$(mktemp -d); trap 'cd /; rm -rf \"$$d\"' EXIT; cd \"$$d\"; sum() { if command -v sha256sum > /dev/null 2>&1; then sha256sum \"$$@\"; else shasum -a 256 \"$$@\"; fi; }; "
+    let fetch = "git init -q src; cd src; git remote add origin ${octo.spine.EAR_SOURCE}.git; git fetch -q --depth 1 origin ${octo.spine.EAR_COMMIT}; git checkout -q FETCH_HEAD; [ \"$$(git rev-parse HEAD)\" = ${octo.spine.EAR_COMMIT} ]; cd \"$$d\"; "
+    let build = if have_program { "" } else { "build() { \"$$1\" build --release --offline --manifest-path \"$$d/src/cli/Cargo.toml\" --target-dir \"$$d/target\" > \"$$d/build.log\" 2>&1; }; if command -v cargo > /dev/null 2>&1 && build cargo; then :; else export RUSTUP_HOME=\"$$d/rustup\" CARGO_HOME=\"$$d/cargo\"; case \"$$(uname -s)-$$(uname -m)\" in Darwin-arm64) t=aarch64-apple-darwin ;; Darwin-x86_64) t=x86_64-apple-darwin ;; Linux-x86_64) t=x86_64-unknown-linux-gnu ;; Linux-aarch64) t=aarch64-unknown-linux-gnu ;; *) echo 'there is no Rust compiler download for this system'; exit 1 ;; esac; curl -fsSL --retry 3 -o rustup-init \"https://static.rust-lang.org/rustup/dist/$$t/rustup-init\"; curl -fsSL --retry 3 -o rustup-init.sha256 \"https://static.rust-lang.org/rustup/dist/$$t/rustup-init.sha256\"; [ \"$$(cut -c1-64 rustup-init.sha256)\" = \"$$(sum rustup-init | cut -c1-64)\" ]; chmod +x rustup-init; ./rustup-init -y -q --profile minimal --default-toolchain stable --no-modify-path > \"$$d/rustup.log\" 2>&1; build \"$$CARGO_HOME/bin/cargo\" || { tail -5 \"$$d/build.log\"; exit 1; }; fi; mkdir -p \"$$bin\"; cp \"$$d/target/release/tinyasr-cli\" \"$$bin/tinyasr-cli\"; chmod +x \"$$bin/tinyasr-cli\"; " }
+    let packs = "mkdir -p \"$$data\"; for f in ${pack}.tzf silero_vad.onnx; do [ -f \"$$data/$$f\" ] && continue; c=${octo.spine.EAR_ENGINE_COMMIT}; [ \"$$f\" = ${pack}.tzf ] && c=$pack_commit; curl -fsSL --retry 3 -o \"$$f.gz\" \"https://raw.githubusercontent.com/dkaraush/tinyasr/$$c/models/$$f.gz\"; grep -F \" $$f.gz\" src/models/SHA256SUMS-models.txt > want.txt; [ -s want.txt ]; sum -c want.txt > /dev/null; gunzip -f \"$$f.gz\"; mv \"$$f\" \"$$data/$$f\"; done; echo \"installed $$bin/tinyasr-cli and $$data/${pack}.tzf\""
+    let r = octo.spine.shell("$head$fetch$build$packs", "", 1500)
+    let last: str = octo.reflex.tail(r.out, 1).clone()
+    if r.code != 0 || !last.starts_with("installed ") {
+        say("the install did not finish (nothing was put in place unless a line above says so): ${octo.reflex.one_line(octo.reflex.tail(r.out, 4), 400)}")
+        return 1
+    }
+    say(last)
+    say("")
+    say("next")
+    say("  1. octo ear          shows whether everything is in place")
+    say("  2. octo --listen     say your first task; or type /listen in a chat")
+    say("     The first time, the system asks to let your terminal use the microphone.")
+    if pack != cfg.ear_pack {
+        say("  3. to use this pack, add to ~/.config/dr-octo/octo.toml:")
+        say("       [ear]")
+        say("       pack = \"$pack\"")
+    }
     0
 }

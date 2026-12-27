@@ -1,0 +1,41 @@
+namespace octo.reflex
+
+test "the recording's path is put into a command line as one shell word" {
+    assert ear_fill("rec -o {wav}", "/tmp/octo-ear.ab12/heard.wav") == "rec -o '/tmp/octo-ear.ab12/heard.wav'"
+    assert ear_fill("a {wav} b {wav}", "/t/x y.wav") == "a '/t/x y.wav' b '/t/x y.wav'"
+    // A quote in a path cannot end the word early and start a second command.
+    assert ear_word("/t/it's; rm -rf x") == "'/t/it'\\''s; rm -rf x'"
+    assert ear_fill("no placeholder", "/t/x.wav") == "no placeholder"
+}
+
+test "the recorder line is for this system, capped, and in the format a transcriber reads" {
+    let mac = ear_record_line("Darwin", 60)
+    assert mac.starts_with("ffmpeg ") && mac.contains("-f avfoundation -i :default") && mac.contains(" -t 60 ")
+    assert mac.contains("-ar 16000 -ac 1 -c:a pcm_s16le") && mac.ends_with(" -y {wav}")
+    let linux = ear_record_line("Linux", 15)
+    assert linux.contains("-f pulse -i default") && linux.contains(" -t 15 ") && !linux.contains("avfoundation")
+}
+
+test "the transcriber line names the pack, the voice detector and the language" {
+    let line = ear_transcribe_line("/home/u/.local/bin/tinyasr-cli", "/home/u/.local/share/dr-octo/ear", "en-ru-uk", "en")
+    assert line == "'/home/u/.local/bin/tinyasr-cli' -m '/home/u/.local/share/dr-octo/ear/en-ru-uk.tzf' -v '/home/u/.local/share/dr-octo/ear/silero_vad.onnx' -l en {wav}"
+    // No language named: the transcriber tries every language in the pack.
+    assert !ear_transcribe_line("t", "/d", "hi-mr-ur", "").contains(" -l ")
+    assert ear_default_lang("en-ru-uk") == "en" && ear_default_lang("en-fa") == "en" && ear_default_lang("hi-mr-ur") == "" && ear_default_lang("zh") == ""
+}
+
+test "packs and language codes are checked before they reach a shell" {
+    assert ear_pack_known("en-ru-uk") && ear_pack_known("hi-mr-ur") && !ear_pack_known("ko") && !ear_pack_known("en; rm -rf x")
+    assert ear_pack_list().starts_with("ar, en-es-it-pt") && ear_pack_list().ends_with("uz, zh")
+    assert ear_langs_ok("en") && ear_langs_ok("en,ru") && ear_langs_ok("")
+    assert !ear_langs_ok("en ru") && !ear_langs_ok("en;ls") && !ear_langs_ok("$$(x)") && !ear_langs_ok("en'")
+}
+
+test "what the transcriber printed becomes one line of words" {
+    assert ear_words("List the files in this folder.\n") == "List the files in this folder."
+    assert ear_words("  fix the   failing\ttests \n\n and run them again.\n") == "fix the failing tests and run them again."
+    assert ear_words("") == "" && ear_words(" \n\t\n") == ""
+    // Stopped right after the last word: the transcriber's "cut off here" dots are not the person's.
+    assert ear_words("type milk and then save it...\n") == "type milk and then save it"
+    assert ear_words("type milk…") == "type milk" && ear_words("Save it.") == "Save it." && ear_words("...") == ""
+}

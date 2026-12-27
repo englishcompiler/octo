@@ -28,6 +28,20 @@ test "the screen becomes one line per named thing" {
     assert screen_lines("window Notes\n\n  button Save\n", 50) == ["window Notes", "  button Save"]
 }
 
+test "the desktop tool's own list of controls: named ones, under their named parents" {
+    let snap = "{\"semantic\":{\"binding\":{\"binding_generation\":\"1\",\"surface_id\":\"1\"},\"nodes\":[{\"bounds\":{\"height\":900,\"width\":1400,\"x\":0,\"y\":30},\"id\":0,\"name\":\"Notes\",\"parent\":null,\"protected\":false,\"role\":\"AXWindow\"},{\"bounds\":null,\"id\":1,\"name\":null,\"parent\":0,\"protected\":false,\"role\":\"AXGroup\"},{\"bounds\":null,\"id\":2,\"name\":\"Save\",\"parent\":1,\"protected\":false,\"role\":\"AXButton\"},{\"bounds\":null,\"id\":3,\"name\":\"Shopping list\",\"parent\":0,\"protected\":false,\"role\":\"AXStaticText\"},{\"bounds\":null,\"id\":4,\"name\":\"\",\"parent\":0,\"protected\":false,\"role\":\"AXImage\"}],\"sampled_mono_us\":\"7\",\"topology_revision\":\"1\",\"truncated\":true,\"window\":{\"app\":\"Notes\",\"id\":\"812\",\"lifetime\":null,\"process_id\":4242}},\"view_correlation\":\"abc\"}"
+    assert screen_lines(snap, 50) == [
+        "app \"Notes\"",
+        "[0] window \"Notes\"",
+        // Its parent, a group, has no name: the button hangs under the window.
+        "  [2] button \"Save\"",
+        "  [3] static text \"Shopping list\"",
+        "(2 more controls have no name: they cannot be clicked by name)",
+        "(the desktop tool listed only part of this window)",
+    ]
+    assert role_words("AXRadioButton") == "radio button" && role_words("AXWindow") == "window" && role_words("button") == "button" && role_words("") == ""
+}
+
 test "lines of the screen are found by the words of a question" {
     let screen: Vec<str> = ["[1] window \"Notes\"", "  [7] button \"Save\"", "  [8] button \"Cancel\"", "[2] window \"Mail\""]
     assert screen_matches(screen, "is there a Save button?", 10) == [2, 3]
@@ -45,4 +59,11 @@ test "a tool reply is read as its text, or as its error" {
     let refused = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"policy_denied\"}]}}"
     assert tool_error(refused) == "policy_denied"
     assert tool_text("") is .None && tool_error("") == ""
+}
+
+test "a lock screen is recognised by the app in front" {
+    let locked = "{\"semantic\":{\"nodes\":[{\"id\":0,\"name\":\"Login\",\"parent\":null,\"role\":\"AXWindow\"}],\"window\":{\"app\":\"loginwindow\",\"id\":\"3\"}}}"
+    assert screen_app(locked) == "loginwindow" && screen_locked(screen_app(locked))
+    assert screen_locked("LoginWindow") && screen_locked(" ScreenSaverEngine ")
+    assert !screen_locked("Notes") && !screen_locked("") && screen_app("not json") == "" && screen_app("{\"windows\":[]}") == ""
 }

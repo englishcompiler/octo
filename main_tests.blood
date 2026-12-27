@@ -49,3 +49,21 @@ test "the options of the interactive screen" {
     for c in chat_cmds() { names.push(c.name.clone()) }
     assert names.contains("/mode") && names.contains("/resume") && names.contains("/quit")
 }
+
+test "the ear: its command, its install word, and --listen" {
+    assert parse_args(["ear"]).command == "ear" && parse_args(["ear"]).sub == ""
+    let i = parse_args(["ear", "install", "hi-mr-ur", "--yes"])
+    assert i.command == "ear" && i.sub == "install" && i.pack == "hi-mr-ur" && i.yes && i.bad == ""
+    assert parse_args(["ear", "install"]).sub == "install" && parse_args(["ear", "install"]).pack == ""
+    assert parse_args(["ear", "remove"]).bad.starts_with("ear takes")
+    let l = parse_args(["--desk", "--listen"])
+    assert l.listen && l.desk && l.task == "" && l.command == "" && l.bad == ""
+    // The first task comes from the voice, so a typed one beside it is a mistake.
+    assert parse_args(["--listen", "fix the tests"]).bad.starts_with("--listen opens a chat")
+    assert parse_args(["--listen", "doctor"]).bad.starts_with("--listen opens a chat")
+}
+
+test "desk takes install or look" {
+    assert parse_args(["desk"]).sub == "" && parse_args(["desk", "install"]).sub == "install" && parse_args(["desk", "look"]).sub == "look"
+    assert parse_args(["desk", "look"]).command == "desk" && parse_args(["desk", "erase"]).bad.starts_with("desk takes one word")
+}
