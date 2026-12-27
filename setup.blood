@@ -59,13 +59,14 @@ priv fn models(a: Args) -> u8 needs { std.sys.Process, http.Client, octo.body.Pe
     0
 }
 
-/// What to do on a machine with no model that can be the brain.
-priv fn suggest(m: octo.supply.Machine, rts: Vec<octo.supply.Runtime>, yes: bool) -> u8 needs { std.sys.Process, octo.body.Person } {
+/// What to do on a machine with no model that can be the brain: suggest one that fits, and ask
+/// once whether to get it. The answer is the id of the model to get, or "" when nothing is to be got.
+priv fn suggest(m: octo.supply.Machine, rts: Vec<octo.supply.Runtime>, yes: bool) -> str needs { std.sys.Process, octo.body.Person } {
     say("\nNo model that can be the brain was found on this machine.")
     let offer = octo.supply.best_offer(m) ?? {
         say("octo knows no model that fits ${m.ram_mb / 1024} GB of memory with a one-line install on ${m.os}.")
         say("Start any server that speaks the OpenAI chat API, then run `octo setup` again: it will find it.")
-        return 1
+        return ""
     }
     let have = rts.any({ r => r.kind == offer.kind && r.installed })
     let install = octo.supply.install_line(offer.kind, m.os)
@@ -74,30 +75,42 @@ priv fn suggest(m: octo.supply.Machine, rts: Vec<octo.supply.Runtime>, yes: bool
     say("  ${if have { "1" } else { "2" }}. the model ${offer.id} (${octo.supply.size_text(offer.size_mb)} to download, ${m.disk_free_mb / 1024} GB free)")
     if offer.size_mb + 2048 > m.disk_free_mb {
         say("There is not enough free disk for that model. Free some space, then run `octo setup` again.")
-        return 1
+        return ""
     }
     if !have {
         let tool = install.split(" ")[0]
         if octo.spine.shell("command -v '$tool'", "", 10).code != 0 {
             say("That install needs `$tool`, which is not on this machine. Install it, or the runtime by hand, then run `octo setup` again.")
-            return 1
+            return ""
         }
         let go: Option<bool> = if yes { Option.Some(true) } else { confirm("Install ${offer.kind} now by running: $install ?", false) }
         if !(go ?? false) {
             say("Nothing was installed. Run that command yourself, then `octo setup` again.")
-            return 1
+            return ""
         }
         say("installing ${offer.kind} ...")
         let ran = octo.spine.shell(install, "", 1800)
         if ran.code != 0 {
             say("The install failed (exit code ${ran.code}):\n${octo.reflex.tail(ran.out, 12)}")
-            return 1
+            return ""
         }
         say("installed ${offer.kind}.")
     }
-    say("The model is downloaded the first time its server starts. Run `octo setup --get ${offer.id}` to choose it,")
-    say("then `octo up`: the first start downloads ${octo.supply.size_text(offer.size_mb)}.")
-    1
+    // `--yes` means "do not ask", not "download gigabytes": only a person's own yes, or --get, fetches a model.
+    let go: Option<bool> = if yes { Option.None } else { confirm("\nGet it now? octo downloads ${octo.supply.size_text(offer.size_mb)} once, tests the model, and writes the config.", true) }
+    if go ?? false { return offer.id.clone() }
+    say("Nothing was downloaded. `octo setup --get ${offer.id}` gets it: the download is ${octo.supply.size_text(offer.size_mb)}.")
+    ""
+}
+
+/// The newest thing a server's log says. A progress bar rewrites one line with carriage returns,
+/// so only its last state counts.
+priv fn newest(log_text: str) -> str {
+    let out = ""
+    for part in octo.reflex.tail(log_text, 1).split("\r") {
+        if !part.trim().is_empty() { out = part.trim() }
+    }
+    octo.reflex.one_line(out, 90)
 }
 
 /// What one real start of the brain's model showed.
@@ -115,7 +128,10 @@ const PING: str = r#"{"model":MODEL,"max_tokens":300,"messages":[{"role":"user",
 
 /// Start the model's server if it is not running, read its context window, send one tool call, and
 /// stop the server again if this function started it.
-priv fn probe(f: octo.supply.Found, port: u64, dir: str) -> Probe needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, octo.body.Person } {
+///
+/// `fetch` says the weights are not on this machine yet: the first start downloads them, so the
+/// wait is hours instead of minutes and each minute reports what the server's log says.
+priv fn probe(f: octo.supply.Found, port: u64, dir: str, fetch: bool) -> Probe needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, octo.body.Person } {
     let url = if f.url.is_empty() { "http://127.0.0.1:$port/v1" } else { f.url.clone() }
     let id = octo.supply.request_id(f.kind, f.id)
     let m = octo.spine.Model { name: "probe", url: url.clone(), id: id.clone() }
@@ -126,16 +142,21 @@ priv fn probe(f: octo.supply.Found, port: u64, dir: str) -> Probe needs { std.sy
         let _ = try std.sys.Fs.make_dir_all(dir)
         let log = std.path.join(dir, "server-probe.log")
         pid = octo.spine.spawn(start, log) ?? return Probe { why: "its server could not be started" }
+        // Counted in half seconds: four hours for a download, five minutes for a model already here.
+        let limit: u64 = if fetch { 28800 } else { 600 }
         let up = loop (i: u64 = 0) {
             if octo.spine.alive(m) { break true }
-            if !octo.spine.running(pid) || i >= 600 { break false }
-            if i > 0 && i % 40 == 0 { say("  still starting (${i / 2} s) ...") }
+            if !octo.spine.running(pid) || i >= limit { break false }
+            if fetch && i > 0 && i % 120 == 0 { say("  still getting it (${i / 120} min) ... ${newest(std.sys.Fs.read_text(log) ?? "")}") }
+            if !fetch && i > 0 && i % 40 == 0 { say("  still starting (${i / 2} s) ...") }
             std.sys.Clock.sleep(std.time.millis(500))
             continue(i + 1)
         }
         if !up {
+            let died = !octo.spine.running(pid)
             octo.spine.stop_pid(pid)
-            return Probe { why: "its server did not answer within 5 minutes; see $log" }
+            let last = newest(std.sys.Fs.read_text(log) ?? "")
+            return Probe { why: if died { "its server stopped before it answered${if last.is_empty() { "" } else { " ($last)" }}; see $log" } else { "its server did not answer within ${limit / 120} minutes; see $log" } }
         }
     }
     let out = Probe { ok: true }
@@ -213,48 +234,62 @@ priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         }
     }
     let body = octo.supply.propose(m, found, keep)
-    if body.brain is .None { return suggest(m, rts, a.yes) }
+    // The weights of a model asked for by id may not be here yet: its first start downloads them.
+    let fetch = !a.get.is_empty()
+    // The person's yes to "get it now" is also their yes to building the body with it.
+    let sure = a.yes
+    if body.brain is .None {
+        let pick = suggest(m, rts, a.yes)
+        if pick.is_empty() { return 1 }
+        for o in octo.supply.offers() {
+            if o.id == pick { found.push(octo.supply.Found { kind: o.kind.clone(), id: o.id.clone(), size_mb: o.size_mb, context: o.context }) }
+        }
+        body = octo.supply.propose(m, found, keep)
+        if body.brain is .None {
+            say("octo: that model could not be made the brain of a body on this machine.")
+            return 1
+        }
+        fetch = true
+        sure = true
+    }
     say("\nproposed body")
     for w in body.why { say("  $w") }
     // One real start of the brain tells what no file listing can: that it answers, that it can call
     // tools, and how wide its window really is on this machine.
     let b = body.brain ?? return 1
     let port = if b.url.is_empty() { octo.supply.default_port(b.kind) } else { octo.supply.port_of(b.url) }
-    let try_it: Option<bool> = if a.yes { Option.Some(true) } else { confirm("\nTest the brain now? Its server is started once (unless it is running) and sent one request.", true) }
-    if try_it ?? false {
-        say("testing the brain: ${b.id} ...")
-        let p = probe(b, port, state_dir())
-        if !p.ok {
-            say("  the brain could not be tested: ${p.why}")
-        } else {
-            if p.context > 0 { b.context = p.context }
-            say("  it answers${if p.context > 0 { ", context window ${p.context} tokens" } else { "" }}")
-            if p.tools {
-                say("  it calls tools: it can be a brain")
-            } else {
-                say("  WARNING: ${p.why}. A brain must call tools, so this model cannot drive the limbs.")
-                say("  Choose another model for the brain in the config, or name one with `octo setup --get MODEL`.")
-            }
-        }
-        body.brain = .Some(b.clone())
-    }
-    let text = octo.supply.render(m, body, "ask")
     let path = machine_config(a)
     if path.is_empty() {
         say("octo: there is no home folder to write the config to; give one with --config PATH")
         return 2
     }
     let old = there(path)
-    say("\nconfig    $path${if old { "   (the existing file is kept as a .bak copy)" } else { "" }}")
-    let go: Option<bool> = if a.yes { Option.Some(true) } else { confirm("Write this body to the config?", true) }
+    // One question covers both steps: the test of the brain and the writing of the config.
+    let go: Option<bool> = if sure { Option.Some(true) } else { confirm("\nBuild this body? octo starts the brain once to test it, then writes $path${if old { " (the file there now is kept as a .bak copy)" } else { "" }}.", true) }
     if go is .None {
-        say("\nNobody is at the terminal to confirm. This is what would be written; run `octo setup --yes` to write it:\n\n$text")
+        say("\nNobody is at the terminal to confirm. This is what would be written; run `octo setup --yes` to write it:\n\n${octo.supply.render(m, body, "ask")}")
         return 1
     }
     if !(go ?? false) {
         say("Nothing was written.")
         return 1
     }
+    say("${if fetch { "getting and testing" } else { "testing" }} the brain: ${b.id} ...")
+    let p = probe(b, port, state_dir(), fetch)
+    if !p.ok {
+        say("  the brain could not be tested: ${p.why}")
+    } else {
+        if p.context > 0 { b.context = p.context }
+        say("  it answers${if p.context > 0 { ", context window ${p.context} tokens" } else { "" }}")
+        if p.tools {
+            say("  it calls tools: it can be a brain")
+        } else {
+            say("  WARNING: ${p.why}. A brain must call tools, so this model cannot drive the limbs.")
+            say("  Choose another model for the brain in the config, or name one with `octo setup --get MODEL`.")
+        }
+    }
+    body.brain = .Some(b.clone())
+    let text = octo.supply.render(m, body, "ask")
     if old && (try std.sys.Fs.rename(path, "$path.bak-${stamp()}")).is_err() {
         say("octo: could not keep a copy of the existing $path; nothing was written.")
         return 1
@@ -265,12 +300,12 @@ priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         return 1
     }
     say("wrote $path")
-    say("\nnext")
-    say("  octo doctor    check the body (starts nothing)")
-    say("  octo up        start the brain's server now and keep it running (optional: octo starts what a task needs)")
-    say("  octo           chat;  or  octo \"your task\"  in any project folder")
-    say("  octo desk install   optional: the desktop tool, so the tentacles can use your screen (off until you pass --desk)")
-    say("  octo ear install    optional: voice input (/listen), with Telegram's TinyASR, built and run on this machine")
+    if !(p.ok && p.tools) {
+        say("\nThe config is written, but the brain is not ready (see above). Once that is put right, `octo doctor` checks the body again.")
+        return 1
+    }
+    say("\nThe body is ready. Type  octo  in any project folder and say what you want done.")
+    say("  optional, inside octo:   /desk install  computer use      /ear install  voice input")
     0
 }
 
@@ -342,7 +377,7 @@ priv fn up(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, st
                         if octo.spine.alive(m) { break true }
                         if !octo.spine.running(pid) || i >= m.ready_seconds * 2 { break false }
                         // A first start may be downloading the weights: say that it is still going.
-                        if i > 0 && i % 60 == 0 { say("  $label still starting (${i / 2} s) ... ${octo.reflex.one_line(octo.reflex.tail(std.sys.Fs.read_text(log) ?? "", 1), 90)}") }
+                        if i > 0 && i % 60 == 0 { say("  $label still starting (${i / 2} s) ... ${newest(std.sys.Fs.read_text(log) ?? "")}") }
                         std.sys.Clock.sleep(std.time.millis(500))
                         continue(i + 1)
                     }

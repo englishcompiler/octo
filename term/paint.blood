@@ -12,13 +12,17 @@ priv fn sgr(look: Look, code: str, s: str) -> str {
     if look.color && !s.is_empty() { "\x1b[${code}m$s\x1b[0m" } else { s.clone() }
 }
 
+// The palette is two colours, blood red and white, named here by what they mean on the screen.
 pub fn dim(look: Look, s: str) -> str { sgr(look, "2", s) }
 pub fn bold(look: Look, s: str) -> str { sgr(look, "1", s) }
-pub fn red(look: Look, s: str) -> str { sgr(look, "31", s) }
-pub fn green(look: Look, s: str) -> str { sgr(look, "32", s) }
-pub fn yellow(look: Look, s: str) -> str { sgr(look, "33", s) }
-pub fn cyan(look: Look, s: str) -> str { sgr(look, "36", s) }
-pub fn accent(look: Look, s: str) -> str { sgr(look, "38;5;173", s) }
+/// Blood red: the prompt, the web, the mark of a step, a line that was taken out.
+pub fn accent(look: Look, s: str) -> str { sgr(look, "38;5;160", s) }
+/// White: a yes, a line that was put in, the names that matter.
+pub fn white(look: Look, s: str) -> str { sgr(look, "97", s) }
+/// What was refused or went wrong: red, and bold.
+pub fn bad(look: Look, s: str) -> str { sgr(look, "1;38;5;160", s) }
+/// What was taken back (an undo, a no): a paler red.
+pub fn warn(look: Look, s: str) -> str { sgr(look, "38;5;210", s) }
 
 /// How many terminal cells a text takes.
 pub fn cells(s: str) -> u64 {
@@ -100,6 +104,9 @@ pub struct Frame {
     col: u64 = 0
 }
 
+/// How many commands the slash menu shows at once.
+pub const MENU_ROWS: u64 = 8
+
 /// The input block: a rule, the text being typed, a rule, then the slash menu or the status row.
 pub fn input_frame(e: Editor, look: Look, status: str, hint: str, cmds: Vec<Cmd>) -> Frame {
     let f = Frame {}
@@ -139,11 +146,17 @@ pub fn input_frame(e: Editor, look: Look, status: str, hint: str, cmds: Vec<Cmd>
         let at = std.num.min(e.pick, open.len() - 1)
         let longest: u64 = 0
         for c in open { longest = std.num.max(longest, c.name.len()) }
-        for i in 0..open.len() {
+        // A long list shows a window of it that follows the chosen row.
+        let from = if at >= MENU_ROWS { at + 1 - MENU_ROWS } else { 0 }
+        let to = std.num.min(open.len(), from + MENU_ROWS)
+        for i in from..to {
             let c = open[i].clone()
             let name = "${c.name}${std.text.repeat(" ", longest - c.name.len())}"
             let row = fit("$name   ${c.hint}", wide - 2)
             f.rows.push(if i == at { "${accent(look, "❯")} ${bold(look, row)}" } else { "  ${dim(look, row)}" })
+        }
+        if open.len() > MENU_ROWS {
+            f.rows.push("  ${dim(look, "${at + 1} of ${open.len()} · ↑↓ to move · keep typing to narrow")}")
         }
     } else {
         f.rows.push("  ${dim(look, fit(status, wide - 2))}")
@@ -162,7 +175,13 @@ pub fn choice_rows(look: Look, question: str, options: Vec<str>, at: u64) -> Vec
     rows
 }
 
-const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+/// A web being spun and taken in again: the mark that turns while the body works.
+pub const WEB_FRAMES: [str; 8] = ["·", "✢", "✳", "❋", "❂", "❋", "✳", "✢"]
+
+/// The frame of the web at this tick. The screen ticks ten times a second; the web moves at half that.
+pub fn web_frame(tick: u64) -> str {
+    WEB_FRAMES[(tick / 2) % 8].clone()
+}
 
 /// The row shown while the body works.
 pub fn busy_row(look: Look, tick: u64, what: str, seconds: u64) -> str {
@@ -170,7 +189,7 @@ pub fn busy_row(look: Look, tick: u64, what: str, seconds: u64) -> str {
     let tail = " ($took · Esc to interrupt)"
     let room = std.num.max(look.width, 30) - 2
     let body = fit(what, if room > cells(tail) { room - cells(tail) } else { 4 })
-    "${accent(look, FRAMES[tick % 10])} $body${dim(look, tail)}"
+    "${accent(look, web_frame(tick))} $body${dim(look, tail)}"
 }
 
 /// A diff with its added and removed lines coloured.
@@ -180,11 +199,11 @@ pub fn diff(look: Look, text: str) -> str {
         rows.push(if l.starts_with("+++") || l.starts_with("---") {
             bold(look, l)
         } else if l.starts_with("+") {
-            green(look, l)
+            white(look, l)
         } else if l.starts_with("-") {
-            red(look, l)
+            accent(look, l)
         } else if l.starts_with("@@") {
-            cyan(look, l)
+            dim(look, l)
         } else {
             l.clone()
         })
@@ -255,7 +274,7 @@ priv fn call_row(look: Look, call: str) -> str {
         ""
     }
     let room = std.num.max(look.width, 30) - 4 - name.len()
-    "${accent(look, "●")} ${bold(look, name)}  ${dim(look, fit(octo.reflex.one_line(about, 400), room))}"
+    "${accent(look, "●")} ${white(look, bold(look, name))}  ${dim(look, fit(octo.reflex.one_line(about, 400), room))}"
 }
 
 /// Turn one note from the ledger into rows and a busy text.
@@ -276,7 +295,7 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
         }
         // The brain's own model call: how long it thought is not a step.
         if text.ends_with(")") && text.contains(" in=") && text.contains(" out=") && !text.starts_with("turn ") { return Shown {} }
-        return Shown { rows: ["${yellow(look, "●")} ${fit(text, room)}"], busy: "the brain is thinking" }
+        return Shown { rows: ["${warn(look, "●")} ${fit(text, room)}"], busy: "the brain is thinking" }
     }
     if who == "spine" {
         if text.starts_with("tests before:") { return Shown { rows: [dim(look, "  ${fit(text, room)}")] } }
@@ -286,16 +305,16 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
     if who == "gate" {
         let low = std.text.lower(text)
         let shade = if low.contains("refused") || low.contains("not allowed") {
-            red(look, row)
+            bad(look, row)
         } else if low.contains("undone") || low.contains("put back") {
-            yellow(look, row)
+            warn(look, row)
         } else {
             dim(look, row)
         }
         return Shown { rows: ["  ${dim(look, "⎿")} $shade"], busy: "the brain is thinking" }
     }
-    if text.starts_with("ERROR") { return Shown { rows: ["  ${dim(look, "⎿")} ${red(look, row)}"] } }
-    if text.starts_with("REFUSED") { return Shown { rows: ["  ${dim(look, "⎿")} ${yellow(look, row)}"] } }
+    if text.starts_with("ERROR") { return Shown { rows: ["  ${dim(look, "⎿")} ${bad(look, row)}"] } }
+    if text.starts_with("REFUSED") { return Shown { rows: ["  ${dim(look, "⎿")} ${warn(look, row)}"] } }
     if text.starts_with("REFLEX ") {
         let what: str = text[7..].clone()
         return Shown { rows: ["  ${dim(look, "⎿ by reflex: ${fit(what, room - 11)}")}"], busy: "the brain is thinking" }
@@ -356,5 +375,56 @@ pub fn said_rows(look: Look, text: str) -> Vec<str> {
             first = false
         }
     }
+    rows
+}
+
+/// One line of the opening panel: what it is about, what is there, and a remark.
+pub struct Fact {
+    label: str
+    value: str
+    note: str = ""
+}
+
+/// The web drawn beside the opening panel: eight threads through one ring.
+pub const WEB: [str; 5] = [
+    "   ╲   │   ╱   ",
+    "    ╲╭─┼─╮╱    ",
+    "  ───┼─❂─┼───  ",
+    "    ╱╰─┼─╯╲    ",
+    "   ╱   │   ╲   ",
+]
+
+priv fn padded(s: str, width: u64) -> str {
+    let have = cells(s)
+    if have >= width { s.clone() } else { "$s${std.text.repeat(" ", width - have)}" }
+}
+
+/// The opening panel: the name, the web, what this body is made of, and one line of help.
+/// On a screen too narrow for the web the facts stand alone.
+pub fn banner(look: Look, version: str, facts: Vec<Fact>, foot: str) -> Vec<str> {
+    let wide = std.num.max(look.width, 30)
+    let art = wide >= 64
+    let rows: Vec<str> = ["", " ${white(look, bold(look, "dr-"))}${accent(look, bold(look, "octo"))} ${dim(look, version)}"]
+    let label_w: u64 = 0
+    let value_w: u64 = 0
+    for f in facts {
+        label_w = std.num.max(label_w, cells(f.label))
+        value_w = std.num.max(value_w, cells(f.value))
+    }
+    value_w = std.num.min(value_w, 30)
+    let left = if art { 15 } else { 1 }
+    let n = if art { std.num.max(facts.len(), 5) } else { facts.len() }
+    for i in 0..n {
+        let web = if !art { " " } else if i < 5 { accent(look, WEB[i]) } else { std.text.repeat(" ", 15) }
+        if i >= facts.len() {
+            rows.push(web)
+            continue
+        }
+        let f = facts[i].clone()
+        let room = wide - std.num.min(wide, left + 2 + label_w + 2 + value_w + 2)
+        let note = if f.note.is_empty() || room < 6 { "" } else { "  ${dim(look, fit(f.note, room))}" }
+        rows.push("$web  ${dim(look, padded(f.label, label_w))}  ${white(look, padded(fit(f.value, value_w), value_w))}$note")
+    }
+    if !foot.is_empty() { rows.push(" ${dim(look, fit(foot, wide - 1))}") }
     rows
 }

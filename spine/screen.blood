@@ -32,6 +32,9 @@ pub shareable service Stage {
     /// Put words in the input line for the person to read, change and send. False when there is
     /// no input line to put them in.
     fn seed(text: str) -> bool;
+    /// Draw the opening panel: the web, the name, and what this body is made of. False when
+    /// there is no screen to draw it on.
+    fn panel(version: str, facts: Vec<octo.term.Fact>, foot: str) -> bool;
 }
 
 pub layer Stage.None: Stage {
@@ -41,6 +44,12 @@ pub layer Stage.None: Stage {
     fn status(text: str) { let _ = text }
     fn seed(text: str) -> bool {
         let _ = text
+        false
+    }
+    fn panel(version: str, facts: Vec<octo.term.Fact>, foot: str) -> bool {
+        let _ = version
+        let _ = facts
+        let _ = foot
         false
     }
 }
@@ -309,7 +318,7 @@ priv fn choose(st: std.sync.Mutex<ScreenState>, question: str, always: bool, lab
     let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
         s.choosing = false
         let buf = wipe(mut s)
-        let said = if picked == last { octo.term.yellow(s.look, std.text.lower(options[last])) } else { octo.term.green(s.look, std.text.lower(options[picked])) }
+        let said = if picked == last { octo.term.warn(s.look, std.text.lower(options[last])) } else { octo.term.white(s.look, std.text.lower(options[picked])) }
         buf.push("  ${octo.term.dim(s.look, "⎿ $question")} $said\r\n")
         if s.working { buf.push(show(mut s, busy_rows(s, now), 0, 0)) }
         buf
@@ -373,6 +382,20 @@ priv fn screen_pulse(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio, std
     put(out)
 }
 
+priv fn screen_panel(st: std.sync.Mutex<ScreenState>, version: str, facts: Vec<octo.term.Fact>, foot: str) needs { std.sys.Stdio, std.sys.Process } {
+    // The width is read here, so the panel fits the terminal it is drawn on.
+    enter(st)
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        let buf = wipe(mut s)
+        for r in octo.term.banner(s.look, version, facts, foot) {
+            buf.push(r)
+            buf.push("\r\n")
+        }
+        buf
+    })
+    put(out)
+}
+
 priv fn screen_end(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio } {
     let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
         s.working = false
@@ -411,6 +434,10 @@ pub layer Person.Screen(cmds: Vec<octo.term.Cmd>, color: bool): octo.body.Person
     }
     fn seed(text: str) -> bool {
         std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () { s.editor.set(text) })
+        true
+    }
+    fn panel(version: str, facts: Vec<octo.term.Fact>, foot: str) -> bool {
+        screen_panel(st, version, facts, foot)
         true
     }
 }

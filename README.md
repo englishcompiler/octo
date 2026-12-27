@@ -1,44 +1,136 @@
 # dr-octo
 
-A small command-line agent, `octo`, built like a body: **one brain that cannot touch
-anything, two hands, two legs, two tentacles for the desktop, an ear for your voice, and a spine
-that keeps the rules.**
-Each part can be a different model, and every model can be a free one running on your own machine.
+<p align="center">
+  <img src="docs/media/demo.gif" width="820" alt="octo opens from a shell prompt, lists its slash commands, then finds and fixes two bugs with three local models while asking before each change">
+</p>
 
-> `main` is on the way to 0.2. Built and tested with real local models: one-command setup, the
-> model manager, the interactive screen, `octo bench`. Built, and so far proven only in part:
-> the tentacles (computer use: opening an app, looking, typing, key presses and clicks were each
-> carried out on a real screen with a person approving every step, in two apps) and the ear
-> (voice input: proven with synthetic speech, not yet with a real microphone). Each section says
-> what was and was not tested.
+**A local AI agent built like a body.** One brain that cannot touch anything, two hands, two
+legs, two tentacles for the desktop, an ear for your voice, and a spine of plain code that keeps
+the rules. Each part can be a different model, and every model can be a free one running on your
+own machine.
 
+```sh
+curl -fsSL https://raw.githubusercontent.com/englishcompiler/dr-octo/main/install.sh | sh
+octo
 ```
-you ── octo ──┐
-              │
-        ┌─────▼──────┐   decides. Has no file or shell access at all:
-        │   BRAIN    │   the only thing it can do is call a limb.
-        └─────┬──────┘
-              │ limb calls
-        ┌─────▼──────────────────────────────────────────────┐
-        │                      SPINE                         │  code, no model
-        │  reflexes · turn-taking · memory guard · the gate  │
-        └──┬───────────┬───────────────┬───────────────┬─────┘
-           │           │               │               │
-      ┌────▼───┐  ┌────▼───┐      ┌────▼────┐     ┌────▼────┐
-      │leg_find│  │leg_read│      │hand_run │     │hand_write│
-      │ where? │  │ which  │      │ which   │     │ edit one │
-      │        │  │ lines? │      │ command?│     │ file     │
-      └────────┘  └────────┘      └────┬────┘     └────┬────┘
-        look only   look only          └── the gate ───┘
-                                     permission · tests · undo
 
-      and, switched off until you turn them on, a third pair for the desktop:
-      tentacle_see (what is on screen?)   tentacle_act (one click or keystroke)
-                          └──── the desktop's gate: you are asked every time ────┘
+That is all of it. The first line puts one 3 MB program, `octo`, on your machine. The second
+opens it: it looks at the models you already have, asks one question, builds the body, and waits
+for you to say what you want done.
 
-      and one sense that is yours alone, the ear: /listen turns what you say into text in
-      the input line. No model can open it.
+*The recording above is the real screen, not a mock-up: two planted bugs in
+[`examples/storehouse`](examples/storehouse) found and fixed by three local models on a 16 GB
+laptop in 109 seconds, played back four times faster while the models work.
+[The same recording as a video](docs/media/demo.mp4).*
+
+> **Version 0.2.0.** Tested with real local models: setup, the model manager, the interactive
+> screen, the coding work shown above, `octo bench`. Proven only in part, and each section says
+> exactly how far: the tentacles (computer use was carried out on a real screen in two apps, with
+> a person approving every step), the ear (voice input was tested with synthetic speech, not yet
+> with a real microphone), and a first-time model download inside setup (tested with a stand-in
+> runtime, not with a real multi-gigabyte download). The ready-made program is for macOS 15 or
+> newer on Apple Silicon; elsewhere octo builds from source.
+
+## The first minute
+
+| You type | What happens |
+|---|---|
+| `octo` | The chat opens. The panel at the top shows which model is the brain, the hands and the legs, whether computer use is on, and whether octo can hear you. |
+| a sentence | That is a task: *"The tests are failing. Find the causes and fix them."*, *"Which port does staging use?"*, *"Read access.log, find the attacks, and write report.md"*. |
+| `/` | Every command, in a menu that narrows as you type. Everything octo can do is here; there is nothing else to learn. |
+| `/desk` | Switches computer use on: octo can open one app, look at it, click and type, and asks you before every action. |
+| `/listen` | Say the next task instead of typing it. |
+| `Esc` · `/undo` | Stop the work in progress · put back every file the last task changed. |
+
+<p align="center">
+  <img src="docs/media/menu.png" width="820" alt="The opening panel with the web, the model in each slot, the state of computer use and voice, and the slash menu open below it">
+</p>
+
+## The body
+
+```mermaid
+flowchart TD
+    you(["you"]) -->|"a task, typed or spoken"| brain
+    brain["<b>BRAIN</b><br/>plans and decides<br/>no files, no shell: it can only call a limb"]
+    brain -->|"limb calls"| spine
+    subgraph spine["SPINE · plain code, no model"]
+        direction LR
+        reflex["reflexes<br/>exact requests need no model"]
+        turns["turn-taking<br/>one large model in memory"]
+        gate["the gate<br/>permission · tests · undo"]
+    end
+    spine --> legfind["<b>leg_find</b><br/>where is it?"]
+    spine --> legread["<b>leg_read</b><br/>which lines?"]
+    spine --> handrun["<b>hand_run</b><br/>which command?"]
+    spine --> handwrite["<b>hand_write</b><br/>edit one file"]
+    spine --> see["<b>tentacle_see</b><br/>what is on screen?"]
+    spine --> act["<b>tentacle_act</b><br/>one click or keystroke"]
+    legfind -->|"look only"| project[("your project")]
+    legread -->|"look only"| project
+    handrun -->|"through the gate"| project
+    handwrite -->|"through the gate"| project
+    see -->|"one app, looking only"| desktop[("your desktop")]
+    act -->|"you approve every action"| desktop
+    classDef red fill:#d70000,stroke:#d70000,color:#ffffff
+    class brain red
 ```
+
+The ear is not in the picture because no model can reach it: only you open it, with `/listen`,
+and what it heard lands in your input line for you to read before it is sent.
+
+### One task, start to finish
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor You
+    participant Brain
+    participant Spine as Spine (plain code)
+    participant Leg as A leg
+    participant Hand as A hand
+    You->>Brain: The tests are failing. Fix them.
+    Spine-->>Brain: tests before: 8 of 28 fail
+    Brain->>Spine: leg_read pricing.py: where is the tier chosen?
+    Spine->>Leg: which lines answer this?
+    Leg-->>Spine: lines 50 to 58
+    Spine-->>Brain: those lines, quoted from the file itself
+    Brain->>Spine: hand_write pricing.py: a line at the minimum earns the tier
+    Spine->>Hand: write one small replacement
+    Hand-->>Spine: the replacement
+    Spine->>You: the change as a diff. Apply it?
+    You-->>Spine: yes
+    Note over Spine: apply, run the tests,<br/>undo if more of them fail
+    Spine-->>Brain: kept: all 28 tests pass
+    Brain->>Spine: finish: fixed two bugs
+    Note over Spine: run the tests once more:<br/>finished is believed only if they pass
+    Spine-->>You: result, tests, time, the trace file
+```
+
+<p align="center">
+  <img src="docs/media/approval.png" width="410" alt="A hand's change shown as a red and white diff with the question Apply this change?">
+  <img src="docs/media/result.png" width="410" alt="The result of the task: both bugs fixed, all 28 tests pass, nine turns, 109 seconds">
+</p>
+
+### What runs where
+
+```mermaid
+flowchart LR
+    subgraph machine["your machine"]
+        octo["<b>octo</b><br/>one small program"]
+        octo -->|"starts, asks, stops"| big["a large model's server<br/>the brain"]
+        octo -->|"starts, asks, stops"| second["a second model's server<br/>the hands"]
+        octo -->|"asks"| small["a small model's server<br/>the legs"]
+        octo -->|"one short run per look or action"| desk["the desktop tool<br/>the tentacles"]
+        octo -->|"one short run per recording"| asr["the transcriber<br/>the ear"]
+    end
+    classDef red fill:#d70000,stroke:#d70000,color:#ffffff
+    class octo red
+```
+
+octo talks to each model over the OpenAI-style chat API on `127.0.0.1`, so a model is just a URL:
+any local runtime works, and a slot can also point at a server elsewhere if you choose that. octo
+starts a model's server when a task needs it and stops it when the task ends, and it never has two
+large models loaded at once: while a hand works, the brain's model gives its memory back.
 
 ## Why a body
 
@@ -93,11 +185,22 @@ The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lo
 curl -fsSL https://raw.githubusercontent.com/englishcompiler/dr-octo/main/install.sh | sh
 ```
 
-The installer puts one program, `octo`, in `~/.local/bin` and then runs `octo setup`. It installs
-nothing else. Where there is no ready-made binary for your system it builds octo from source,
-which needs the [Blood](https://github.com/anomalyco/blood) toolchain, version **0.0.25** (Blood
-is a young, pre-alpha language; the version is pinned because a newer one may not compile this
-code).
+The installer does three things and nothing else:
+
+1. downloads the ready-made `octo` for your system from the latest release and checks it against
+   its published checksum (it refuses to install a file that does not match);
+2. puts it in `~/.local/bin` (set `OCTO_BIN_DIR` for another folder);
+3. runs `octo setup`, described below. `OCTO_NO_SETUP=1` skips that.
+
+| System | What you get |
+|---|---|
+| macOS 15 or newer on Apple Silicon | The ready-made program. Nothing else is needed. |
+| Anything else | The installer builds octo from source, which needs the [Blood](https://github.com/anomalyco/blood) toolchain, version **0.0.25**. Blood is a young, pre-alpha language; the version is pinned because a newer one may not compile this code. Only macOS on Apple Silicon has been tested. |
+
+To remove octo: delete `~/.local/bin/octo`, `~/.config/dr-octo` (the config),
+`~/.local/state/dr-octo` (server logs) and `~/.local/share/dr-octo` (the transcriber's files),
+plus `~/.local/bin/deskdive` and `~/.local/bin/tinyasr-cli` if you installed computer use or
+voice. Models belong to their runtimes and stay where those keep them.
 
 From a checkout:
 
@@ -108,24 +211,29 @@ blood build octo.main.main -o octo  # one small binary
 sh scripts/anatomy.sh               # checks that no part reaches past its limits
 ```
 
-## Setup: one command
+## Setup: one question
 
-```sh
-octo setup
-```
+You do not have to run anything: the first `octo` on a machine notices there is no body yet and
+offers to build one.
 
-`octo setup` looks at the machine and writes `~/.config/dr-octo/octo.toml`. It:
+<p align="center">
+  <img src="docs/media/first-run.png" width="820" alt="The first screen on a new machine: no brain yet, and the question whether to build a body now">
+</p>
+
+Saying yes runs `octo setup` (which is also a command of its own, and `/setup` inside the chat).
+It looks at the machine and writes `~/.config/dr-octo/octo.toml`. It:
 
 1. reads the memory and free disk;
 2. finds the model runtimes that are installed (Splash, Fermion, apfel, Ollama, LM Studio);
 3. finds the models already on disk, with their real sizes, and the servers already answering;
 4. proposes a body from the models that fit the memory, and says why it chose each;
-5. starts the brain's model once to check that it answers, that it can call tools (a brain must),
+5. asks **one question**: build this body?
+6. starts the brain's model once to check that it answers, that it can call tools (a brain must),
    and how wide its context window really is on this machine;
-6. writes the config, keeping any earlier one as a `.bak` copy.
+7. writes the config, keeping any earlier one as a `.bak` copy.
 
-It asks before the test and before writing; `octo setup --yes` does not ask. Run it again whenever
-you add or remove a model: choices you already made are kept while those models are still there.
+Run it again whenever you add or remove a model: choices you already made are kept while those
+models are still there. `octo setup --yes` does not ask.
 
 ```
 proposed body
@@ -134,14 +242,20 @@ proposed body
   legs:  <a small model that can stay loaded next to a large one, or none: reflex only>
 ```
 
-**On a machine with no model**, setup says which runtime and model it suggests for that much
-memory, with the download size and the install command, and asks before running anything.
-`octo setup --get MODEL` chooses a suggested model that is not downloaded yet; its runtime
-downloads it the first time its server starts.
+**On a machine with no model that can be a brain**, setup names the model it suggests for that
+much memory, with its download size, and asks one question: get it now? A yes downloads it
+(a line each minute says how far it is), tests it, and writes the config, so the machine goes
+from nothing to a working body in that one run. A no changes nothing. If the runtime itself is
+missing, setup shows the one-line command that installs it and asks before running it.
+`--yes` never downloads a model: only your own yes does, or naming the model with
+`octo setup --get MODEL`. Run that same command again to carry on a download that was cut short.
+
+*Tested so far with a stand-in runtime that imitates a slow download; a real first-time download
+through this path has not been run yet.*
 
 **How "fits" is decided.** A model fits when its weights × 1.15 + 1 GB is at most 70% of the
 machine's memory, and it is *heavy* when that is more than a quarter of the memory. octo never
-has two heavy models loaded at once. `octo models` shows the table for your machine.
+has two heavy models loaded at once. `/models` shows the table for your machine.
 
 | Runtime | Models it serves | octo starts it | Tested here |
 |---|---|---|---|
@@ -155,66 +269,70 @@ has two heavy models loaded at once. `octo models` shows the table for your mach
 **You do not have to start anything.** When a task needs a model whose server is not running,
 octo starts it, and stops it again when the task ends. To keep the brain loaded between tasks:
 
-```sh
-octo up      # start the body's servers now (large models one at a time: the hands' model waits)
-octo ps      # which models answer, who started them, how much memory their processes hold
-octo down    # stop the servers octo up started, and only those
-```
+| In the chat | From the shell | What it does |
+|---|---|---|
+| `/up` | `octo up` | Start the body's servers now (large models one at a time: the hands' model waits). |
+| `/ps` | `octo ps` | Which models answer, who started them, how much memory their processes hold. |
+| `/down` | `octo down` | Stop the servers that `up` started, and only those. |
 
-## First run
+## Everything is a slash command
 
-```sh
-cd your-project
-octo doctor    # is every slot's model reachable? which test command was found? enough memory?
-octo "The tests are failing. Find the causes and fix them."
-octo "Read access.log, find the attacks, and write report.md"
-octo "Which port does staging use?"
-```
+`octo` with no task opens the chat, and the chat is the whole program: every feature is a command
+there, so there is nothing to memorise beyond typing `/`.
 
-A project needs no file of its own. `octo init` writes an optional `octo.toml` for settings that
-differ in that project.
+| Command | What it does |
+|---|---|
+| **The body** | |
+| `/status` | The panel again: the model in each slot, computer use, voice, free memory. |
+| `/setup` | Find the runtimes and models here, propose a body, write the config. |
+| `/models` | The models on this machine and which fit its memory. |
+| `/model SLOT=MODEL` | Put a model in a slot, or none: `/model legs=none`. |
+| `/up` · `/down` · `/ps` | Start the body's model servers · stop the ones octo started · show them. |
+| `/doctor` | Check the models, the config and the memory. |
+| **Computer use and voice** | |
+| `/desk` | Switch the tentacles on or off. `/desk install` gets the desktop tool; `/desk look APP` shows what the tentacles would see. |
+| `/listen` | Say the next task. What was heard lands in the input line; Enter sends it. |
+| `/ear` | Whether octo can hear. `/ear install` builds the transcriber. |
+| **The work** | |
+| `/mode MODE` | `read-only`, `ask` or `auto`. Shift+Tab steps through them. |
+| `/undo` | Put back every file the last task changed, and remove the files it created. |
+| `/runs` | Earlier runs and how they ended. |
+| `/resume` · `/new` | Pick up the last conversation in this project · start a fresh one. |
+| `/init` | Write this project's own `octo.toml`, for settings that differ here. |
+| `/bench DIR` | Run a folder of scenarios and let each one's check judge the result. |
+| `/help` · `/quit` | Every command and key · leave. |
 
-`octo` with no task opens a chat, where each line is a task and the brain remembers the earlier
-ones. `octo --continue` (or `/resume` inside the chat) picks up the last conversation in that
-project.
+A project needs no file of its own. `octo --continue` picks up the last conversation in that
+project straight from the shell.
+
+For scripts, every command also works without the chat:
+
+| Shell command | What it does |
+|---|---|
+| `octo "task"` or `octo -p "task"` | Run one task and exit. Exit code 0 when the brain finished **and** the tests pass, or when it answered a question. |
+| `octo setup`, `models`, `up`, `ps`, `down`, `doctor`, `init`, `undo`, `runs`, `bench DIR` | The same as the slash command of that name. `setup` takes `--yes` (do not ask) and `--get MODEL` (use a suggested model, downloading it if needed). `doctor` exits with 1 if something is missing. |
+| `octo desk`, `octo desk install`, `octo desk look APP` | The desktop tool's state, its install, and what the tentacles would see. |
+| `octo ear`, `octo ear install` | Whether octo can hear, and the transcriber's install. |
+
+Flags: `--dir PATH`, `--config PATH`, `--mode MODE`, `--set SLOT=MODEL` (repeatable), `--turns N`,
+`--desk` (tentacles on), `--listen` (say the first task), `-q` (result only), `--plain`. For
+`bench`: `--runs N`, `--only NAME`, `--out DIR`.
 
 ## The screen
 
-At a terminal, `octo` and `octo "task"` open an interactive screen. Piped output, scripts and
-every other command get plain lines instead (`--plain` or `OCTO_PLAIN=1` forces them).
-
-```
-dr-octo 0.2.0
-project /home/you/shop
-
-❯ The tests are failing. Find the causes and fix them.
-
-  tests before: 8 of 28 tests fail
-● hand_run  cat storehouse/pricing.py
-  ⎿ by reflex: exact command: cat storehouse/pricing.py
-● hand_write  storehouse/pricing.py · In bulk_discount_rate, change `if qty > minimum:` to…
-  ⎿ 9.8s in=1497 out=226 (coder)
-The hand changes storehouse/pricing.py:
---- a/storehouse/pricing.py
-+++ b/storehouse/pricing.py
-@@ line 54 @@
-     for minimum, tier_rate in BULK_TIERS:
--        if qty > minimum:
-+        if qty >= minimum:
-             rate = tier_rate
-  ⎿ kept: changed storehouse/pricing.py · all 28 tests pass
-⠸ the brain is thinking (6s · Esc to interrupt)
-  auto · brain big · hands coder · legs reflex · 34% memory free
-```
+At a terminal, `octo` and `octo "task"` open an interactive screen in two colours, blood red and
+white. Piped output, scripts and every other command get plain lines instead (`--plain` or
+`OCTO_PLAIN=1` forces them).
 
 | Part | What it does |
 |---|---|
+| Panel | Shown when the chat opens and by `/status`. One row per pair of limbs with the model that fills it and what kind it is (local or hosted, large, able to read pictures), then computer use and voice with the command that switches each on. |
 | Input line | Edit with the arrow keys, Home/End, Ctrl+A/E/K/U/W and word moves (Alt+arrows). Up and Down recall earlier lines. A backslash before Enter, or Alt+Enter, starts a new line. Pasted text never submits by itself. |
-| `/` menu | Typing `/` lists the commands and filters as you type. Up/Down choose, Tab completes, Enter runs. |
+| `/` menu | Typing `/` lists the commands and narrows as you type. Up/Down choose, Tab completes, Enter runs. A long list shows eight rows at a time and follows your choice. |
 | Steps | Each limb call is one headline (`●`) with what came back under it (`⎿`). Housekeeping, such as models handing over memory, only changes the busy row. |
-| Changes | Every edit is shown as a coloured diff with the gate's verdict: kept, or undone and why. |
+| Changes | Every edit is shown as a diff, the removed line in red and the added line in white, with the gate's verdict: kept, or undone and why. |
 | Approvals | In `ask` mode an edit or a command waits on a menu: **Yes**, **Yes, and do not ask again in this session** (edits only), **No**. `y`, `a`, `n` and the number keys work too; Esc is No. |
-| Busy row | What is working, for how long, and the hint that Esc stops it. |
+| Busy row | A small web that turns while something works, with what is working, for how long, and the hint that Esc stops it. |
 | Status row | The mode, the model in each slot, and the free memory. Shift+Tab steps the mode: ask → auto → read-only. |
 | Esc | Stops the work in progress. A model call is cancelled at once; a test run already started is allowed to finish. What was changed so far stays, and `/undo` puts it back. |
 | Leaving | Ctrl+D, or Ctrl+C twice, or `/quit`. |
@@ -225,21 +343,8 @@ ordinary output, so your terminal's own scrollback, search and copy keep working
 If octo is ever killed from outside while the screen is open, the terminal can be left without
 echo. `stty sane` (typed blind, then Enter) puts it right.
 
-| Command | What it does |
-|---|---|
-| `octo "task"` or `octo -p "task"` | Run one task and exit. Exit code 0 when the brain finished **and** the tests pass, or when it answered a question. |
-| `octo` | Chat. `/status`, `/model SLOT=MODEL`, `/mode MODE`, `/undo`, `/runs`, `/new`, `/quit`. |
-| `octo setup` | Find runtimes and models, propose a body, test the brain, write the machine's config. `--yes` does not ask; `--get MODEL` picks a suggested model. |
-| `octo models` | List the models on this machine, their sizes, and which fit its memory. |
-| `octo up`, `octo ps`, `octo down` | Start the body's model servers, show their state, stop the ones `octo up` started. |
-| `octo doctor` | Check models, config and memory. Exit code 1 if something is missing. |
-| `octo init` | Write an optional `octo.toml` for this project. |
-| `octo undo` | Put back every file the last run changed, and remove the files it created. |
-| `octo runs` | List earlier runs and how they ended. |
-| `octo bench DIR` | Run every scenario in `DIR` and let each scenario's own check judge the result. See [Measuring your own models](#measuring-your-own-models). |
-
-Flags: `--dir PATH`, `--config PATH`, `--mode MODE`, `--set SLOT=MODEL` (repeatable), `--turns N`,
-`-q` (result only). For `bench`: `--runs N`, `--only NAME`, `--out DIR`.
+The pictures in this file are the program's real output: the screen is captured as text with its
+colours and drawn by [`scripts/term_shot.py`](scripts/term_shot.py).
 
 ## The tentacles: using your computer
 
@@ -709,11 +814,13 @@ setup.blood   `octo setup`, `models`, `up`, `down`, `ps`, `desk`, `ear`
 bench.blood   `octo bench`
 install.sh    the installer
 scripts/      anatomy.sh (the lock), screen_check.sh (the screen in a real terminal),
-              fake_desk.py (a stand-in desktop tool for trying the tentacles)
+              fake_desk.py (a stand-in desktop tool for trying the tentacles),
+              term_shot.py (draws a captured screen as a picture, for this file)
+docs/media/   the recording and screenshots shown in this file
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 8,300 lines of Blood, 1,800 lines of tests, one 3 MB binary. Each folder has its own
+About 8,600 lines of Blood, 1,800 lines of tests, one 3 MB binary. Each folder has its own
 `*_tests.blood`; `scripts/anatomy.sh` checks the lock and `scripts/screen_check.sh` drives the
 screen in a real terminal.
 

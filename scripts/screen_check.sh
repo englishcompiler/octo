@@ -61,12 +61,15 @@ absent() {
 
 t new-session -d -s ui -x 100 -y 30 "cd '$work/proj' && '$octo' --config '$work/octo.toml'; echo LEFT-WITH=\$?; stty -a | grep -o -E '(^| )-?icanon|(^| )-?echo ' | tr -d '\n'; echo; sleep 30"
 sleep 2
+expect "the opening panel names the body"   "brain    big"
+expect "the web is drawn beside it"         "───┼─❂─┼───"
+expect "it says how to reach computer use and voice" "/listen to say a task"
 expect "the input line is drawn"            "❯ ask for anything"
 expect "the status row shows mode and body" "ask · brain big · hands coder · legs reflex"
 
 t send-keys -t ui -l "/mo"; sleep 0.5
-expect "typing / opens the menu"            "/mode    read-only | ask | auto"
-expect "the menu filters as you type"       "/model   put a model in a slot"
+expect "typing / opens the menu"            "/mode     read-only | ask | auto"
+expect "the menu filters as you type"       "/model    put a model in a slot"
 absent "commands that do not match are hidden" "/undo"
 
 t send-keys -t ui Down; t send-keys -t ui Tab; sleep 0.4
@@ -81,6 +84,13 @@ t send-keys -t ui -l "first line"; t send-keys -t ui M-Enter; t send-keys -t ui 
 expect "Alt+Enter starts a new line"        "  second line"
 t send-keys -t ui C-u; t send-keys -t ui Up; t send-keys -t ui C-u; t send-keys -t ui Up; sleep 0.4
 expect "Up recalls the last submitted line" "❯ /model hands=none"
+
+t send-keys -t ui C-u; t send-keys -t ui -l "/"; sleep 0.5
+expect "a bare / lists the commands in a window" "1 of 20"
+t send-keys -t ui C-u; t send-keys -t ui -l "/ps"; t send-keys -t ui Enter; sleep 1.5
+expect "the model manager answers from inside the chat" "big"
+t send-keys -t ui C-u; t send-keys -t ui -l "/desk status"; t send-keys -t ui Enter; sleep 1.5
+expect "so does the desktop's state"            "desktop tool"
 
 t send-keys -t ui C-u; t send-keys -t ui -l "/listen"; t send-keys -t ui Enter; sleep 2
 expect "/listen opens the ear and waits for you" "Done: use what I said"
