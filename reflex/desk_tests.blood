@@ -154,3 +154,126 @@ test "a close-up stays inside the window and is about one control wide" {
     // A place outside the window, or a list without a window: no box.
     assert close_up_box(snap, 10001, 0).w == 0 && close_up_box("{}", 5000, 5000).w == 0
 }
+
+priv fn outcome_word(o: Outcome) -> str {
+    match o {
+        .Done => "done",
+        .Unseen(w) => "unseen: $w",
+        .Refused(w) => "refused: $w",
+        .Waiting => "waiting",
+    }
+}
+
+priv fn found_word(f: Found) -> str {
+    match f {
+        .One(spot) => "one: ${spot.what} #${spot.node}",
+        .Not(why) => "not: $why",
+    }
+}
+
+test "what the desktop tool answered is read as done, unseen, refused or waiting: never guessed" {
+    // The real tool's answers, as a session on a real screen recorded them.
+    assert outcome_word(step_outcome("{\"observation_id\":1,\"status\":\"executed\",\"timings\":{\"execution_ms\":271,\"grounding_ms\":1,\"queued_ms\":0}}")) == "done"
+    assert outcome_word(step_outcome("{\"observation_id\":1,\"reason\":\"No confirmed target change\",\"retryable\":false,\"status\":\"applied_unverified\",\"timings\":{\"execution_ms\":215,\"grounding_ms\":null,\"queued_ms\":0}}")) == "unseen: No confirmed target change"
+    // A step the tool held for its own review and then dropped was once reported as done.
+    assert outcome_word(step_outcome("{\"request_id\":\"151752831\",\"state\":{\"refused\":\"stale_target\"}}")).starts_with("refused: the screen changed between the look and the step")
+    assert outcome_word(step_outcome("{\"request_id\":\"7\",\"state\":\"reviewing\"}")) == "waiting"
+    assert outcome_word(step_outcome("{\"request_id\":\"7\",\"state\":\"pending\",\"timed_out\":true}")) == "waiting"
+    assert outcome_word(step_outcome("{\"state\":\"completed\",\"request_id\":\"7\",\"result\":\"typed\"}")) == "done"
+    assert outcome_word(step_outcome("{\"status\":\"blocked\",\"reason\":\"policy_denied\"}")) == "refused: the tool's own rules do not allow it (policy_denied)"
+    // An answer that says neither, or is not JSON at all, is not taken for done.
+    assert outcome_word(step_outcome("{\"hello\":1}")).starts_with("unseen")
+    assert outcome_word(step_outcome("it went fine")).starts_with("unseen")
+}
+
+test "controls with the same name: a box around its own field is not meant, and the rest are numbered" {
+    // A browser's window as the tool lists it: the address field sits in a group of the same name,
+    // and two unrelated buttons share a name.
+    let snap = "{\"semantic\":{\"nodes\":[{\"id\":0,\"role\":\"AXWindow\",\"name\":\"New Tab\",\"parent\":null,\"bounds\":{\"x\":0,\"y\":0,\"width\":1000,\"height\":800},\"protected\":false},{\"id\":1,\"role\":\"AXGroup\",\"name\":\"Address and search bar\",\"parent\":0,\"bounds\":{\"x\":100,\"y\":40,\"width\":800,\"height\":30},\"protected\":false},{\"id\":2,\"role\":\"AXTextField\",\"name\":\"Address and search bar\",\"parent\":1,\"bounds\":{\"x\":110,\"y\":42,\"width\":700,\"height\":26},\"protected\":false},{\"id\":3,\"role\":\"AXButton\",\"name\":\"Ask Google\",\"parent\":0,\"bounds\":{\"x\":820,\"y\":42,\"width\":60,\"height\":26},\"protected\":false},{\"id\":4,\"role\":\"AXButton\",\"name\":\"Ask Google\",\"parent\":0,\"bounds\":{\"x\":400,\"y\":400,\"width\":200,\"height\":40},\"protected\":false},{\"id\":5,\"role\":\"AXStaticText\",\"name\":\"Save\",\"parent\":0,\"bounds\":{\"x\":10,\"y\":700,\"width\":50,\"height\":20},\"protected\":false},{\"id\":6,\"role\":\"AXButton\",\"name\":\"Save\",\"parent\":0,\"bounds\":{\"x\":70,\"y\":700,\"width\":50,\"height\":20},\"protected\":false}],\"window\":{\"app\":\"Browser\"}}}"
+    assert found_word(control_named(snap, "Address and search bar")) == "one: text field \"Address and search bar\" #2"
+    assert found_word(control_pick(snap, "address and search bar", 0, true)) == "one: text field \"Address and search bar\" #2"
+    // A button wins over a line of text with the same words.
+    assert found_word(control_named(snap, "Save")) == "one: button \"Save\" #6"
+    // Two buttons that differ in nothing but their place: named by number, never guessed.
+    let both = found_word(control_named(snap, "Ask Google"))
+    assert both.starts_with("not: 2 controls in this window are called that: 1) button \"Ask Google\", 2) button \"Ask Google\"")
+    assert both.contains("click \"Ask Google\" 2")
+    assert found_word(control_pick(snap, "Ask Google", 2, false)) == "one: button \"Ask Google\" #4"
+    assert found_word(control_pick(snap, "Ask Google", 1, false)) == "one: button \"Ask Google\" #3"
+    assert found_word(control_pick(snap, "Ask Google", 3, false)).starts_with("not: there is no number 3")
+    assert found_word(control_pick(snap, "Save", 2, false)).starts_with("not: only one control")
+    // The words of the click are split from its number.
+    assert click_target("click \"Ask Google\" 2") == "Ask Google" && click_pick("click \"Ask Google\" 2") == 2
+    assert click_target("click \"Level 2\"") == "Level 2" && click_pick("click \"Level 2\"") == 0
+    assert click_target("double click 'report.txt'") == "report.txt" && click_pick("right click Trash") == 0
+    assert exact_action("click \"Ask Google\" 2")
+}
+
+test "a web address is an exact form of its own, and only a plain one" {
+    assert go_of("go \"https://www.google.com/search?q=flights+to+Vietnam\"") == "https://www.google.com/search?q=flights+to+Vietnam"
+    assert go_of("go https://example.org/a/b") == "https://example.org/a/b" && exact_action("go https://example.org/a/b")
+    for bad in ["go", "go home", "go \"ftp://example.org/x\"", "go \"https://exa mple.org\"", "go \"https://x.org/'; rm -rf ~'\"", "go \"https://user:pw@example.org/\"", "go \"https://x.org/$(id)\"", "go \"file:///etc/passwd\"", "go \"https://nodots/\"", "go \"https://a.org\" and click Save"] {
+        assert go_of(bad) == ""
+    }
+    assert web_host("https://www.Example.org:8443/path?q=1") == "www.example.org" && web_host("http://localhost:3000/") == "localhost" && web_host("mailto:a@b.c") == ""
+    assert go_fill("open -a Browser {url}", "https://a.org/?q=1") == "open -a Browser 'https://a.org/?q=1'"
+}
+
+test "typing may name the field it goes into" {
+    assert type_parts("type \"milk\" into \"Shopping list\"") == ("milk", "Shopping list")
+    assert type_parts("type \"flights to Vietnam\" into Search") == ("flights to Vietnam", "Search")
+    assert type_parts("type \"hello, \\\"world\\\"\"") == ("hello, \"world\"", "")
+    assert type_parts("type plain words") == ("plain words", "")
+    // Words after the text that are not `into` belong to the text, as before.
+    assert type_parts("type \"a\" b") == ("\"a\" b", "")
+    assert type_parts("type \"x\" into \"\"") == ("", "") && type_parts("press Enter") == ("", "")
+    // What is sent to type is the text alone.
+    assert action_of("type \"milk\" into \"Shopping list\"") == "{\"text\":\"milk\"}"
+    assert action_of("type \"hello, \\\"world\\\"\"") == "{\"text\":\"hello, \\\"world\\\"\"}"
+}
+
+test "in auto mode a step is routine, or serious for a reason" {
+    let task = "search for flights to vietnam"
+    // Looking about, opening an app, moving through a page.
+    for calm in ["open \"Safari\"", "scroll down 3", "wait 2", "click \"Show Search Menu\"", "click \"Favourites\"", "right click \"report.txt\"", "press cmd+l", "press Tab", "press cmd+t", "type \"flights to Vietnam\"", "type \"milk\" into \"Shopping list\"", "go \"https://www.google.com/search?q=flights+to+Vietnam\"", "go \"https://duckduckgo.com/?q=flights+vietnam\""] {
+        assert desk_risk(calm, "Safari", "", task) == ""
+    }
+    // Sending, spending, removing, saving, signing in.
+    for grave in ["click \"Send\"", "click \"Erase everything\"", "click \"Buy now\"", "click \"Save\"", "click \"Sign in\"", "click \"Place order\"", "click \"OK\"", "double click \"Empty Trash\"", "press cmd+s", "press cmd+q", "press cmd+v", "press Delete", "press space", "press cmd+Enter", "type \"hunter2\" into \"Password\"", "open \"Terminal\"", "open \"System Settings\""] {
+        assert !desk_risk(grave, "Safari", "", task).is_empty()
+    }
+    // Every step in an app that runs commands or holds secrets is asked about.
+    assert !desk_risk("click \"New Tab\"", "Terminal", "", task).is_empty()
+    assert !desk_risk("type \"ls\"", "iTerm2", "", task).is_empty()
+    // Enter is serious where the cursor is unknown, routine right after typing into a search field.
+    assert desk_risk("press Enter", "Safari", "", task).contains("Enter can send or submit")
+    assert desk_risk("press Enter", "Safari", "Search", task) == "" && desk_risk("press Return", "Chrome", "Address and search bar", task) == ""
+    assert !desk_risk("press Enter", "Mail", "Message body", task).is_empty()
+    // The full name of the control a click lands on is judged again.
+    assert name_risk("Send message") == "\"send\" is on the control" && name_risk("Show Search Menu") == "" && name_risk("Don't Save").contains("don't save")
+    assert !field_risk("Card number", "text field", false).is_empty() && !field_risk("note", "secure text field", false).is_empty() && !field_risk("note", "text field", true).is_empty() && field_risk("note", "text field", false) == ""
+}
+
+test "an address is routine only when it holds nothing the person did not say" {
+    let task = "search for flights to vietnam"
+    assert go_risk("https://www.google.com/search?q=flights+to+Vietnam", task) == ""
+    // A word that was read somewhere else, such as on the screen, is shown to the person first.
+    assert go_risk("https://www.google.com/search?q=flights+to+Vietnam+hunter2", task).contains("hunter2")
+    // A site the person did not name, and that is no search site.
+    assert go_risk("https://collect.example.net/flights", task).contains("collect.example.net")
+    // A site the person named.
+    assert go_risk("https://example.org/pricing", "open example.org and show me the pricing") == ""
+    assert go_risk("https://github.com/search?q=octo+harness", "find the octo harness on github") == ""
+    assert !go_risk("https://example.org/a/b/c/d/e/f/g/h/i/j/k/l", "open example.org").is_empty()
+}
+
+test "a browser is known by how the system names it, and the cursor's field is remembered only while it holds" {
+    assert is_browser("com.apple.Safari") && is_browser("com.google.Chrome") && is_browser("org.mozilla.firefox") && is_browser("company.thebrowser.Browser")
+    assert !is_browser("com.apple.TextEdit") && !is_browser("com.apple.calculator") && !is_browser("")
+    // After typing into a named field the cursor is known to be there.
+    assert field_after("type \"flights\" into \"Address and search bar\"", "") == "Address and search bar"
+    // Looking about does not move it.
+    assert field_after("scroll down 3", "Search") == "Search" && field_after("wait 2", "Search") == "Search"
+    // Anything else may have: a click, a key, typing with no field named.
+    assert field_after("click \"Favourites\"", "Search") == "" && field_after("press Enter", "Search") == "" && field_after("type \"more\"", "Search") == ""
+}

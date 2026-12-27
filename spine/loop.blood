@@ -139,10 +139,14 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                     fresh
                 }
                 // What the gate stopped is worth a line of its own in the record.
-                if result.starts_with("refused by") || result.starts_with("UNDONE") {
+                if result.starts_with("refused by") || result.starts_with("UNDONE") || result.starts_with("not done") || result.starts_with("nothing was clicked") {
                     octo.body.Ledger.note("gate", octo.reflex.one_line(result, 150))
                 } else if c.name == "hand_write" && (result.starts_with("changed ") || result.starts_with("created ")) {
                     octo.body.Ledger.note("gate", "kept: ${octo.reflex.one_line(octo.reflex.kept_line(result), 140)}")
+                } else if c.name == "tentacle_act" {
+                    // What came of a step on the desktop is shown too: done, or only sent.
+                    let rows = result.lines()
+                    if rows.len() >= 2 { octo.body.Ledger.note("gate", octo.reflex.one_line(rows[1], 150)) }
                 }
                 mind.feel(c.id, octo.reflex.clip(result, 7000))
             }

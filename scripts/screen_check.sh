@@ -33,7 +33,8 @@ model = "coder-model"
 [permissions]
 mode = "ask"
 # A stand-in ear: the "recorder" writes a file and waits to be told to stop, the "transcriber"
-# prints fixed words. So /listen is checked with no microphone and no speech model.
+# prints fixed words. So /listen once is checked with no microphone and no speech model.
+# (The ear kept open has a check of its own: scripts/ear_check.sh.)
 [ear]
 record = "sh -c 'head -c 9000 /dev/zero > \"$0\"; cat > /dev/null' {wav}"
 transcribe = "sh -c 'echo list the   files; echo in this folder' {wav}"
@@ -93,12 +94,12 @@ expect "the model manager answers from inside the chat" "big"
 t send-keys -t ui C-u; t send-keys -t ui -l "/desk status"; t send-keys -t ui Enter; sleep 1.5
 expect "so does the desktop's state"            "desktop tool"
 
-t send-keys -t ui C-u; t send-keys -t ui -l "/listen"; t send-keys -t ui Enter; sleep 2
-expect "/listen opens the ear and waits for you" "Done: use what I said"
+t send-keys -t ui C-u; t send-keys -t ui -l "/listen once"; t send-keys -t ui Enter; sleep 2
+expect "/listen once opens the ear and waits for you" "Done: use what I said"
 t send-keys -t ui Enter; sleep 2
 expect "what was heard lands in the input line" "❯ list the files in this folder"
 absent "and is not sent until you press Enter"  "the brain is thinking"
-t send-keys -t ui C-u; t send-keys -t ui -l "/listen"; t send-keys -t ui Enter; sleep 2
+t send-keys -t ui C-u; t send-keys -t ui -l "/listen once"; t send-keys -t ui Enter; sleep 2
 t send-keys -t ui Escape; sleep 2
 expect "Esc throws the recording away"          "thrown away: the recording is deleted"
 if ls "${TMPDIR:-/tmp}"/octo-ear.* >/dev/null 2>&1; then

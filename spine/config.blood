@@ -36,10 +36,17 @@ pub struct Config {
     desk_on: bool = false
     /// The desktop tool octo drives. It is a separate program, installed on request.
     desk_cmd: str = "deskdive"
-    /// Ask the person before every action on the desktop, in `auto` mode too.
-    desk_ask: bool = true
+    /// Which actions on the desktop wait for the person's yes in `auto` mode: "serious" (the ones
+    /// that send, spend, remove, save or sign in), "always", or "never". In `ask` mode every
+    /// action waits, whatever this says.
+    desk_ask: str = "serious"
+    /// Who asks when the desktop tool wants a step confirmed: "octo" (octo asks in its own menu
+    /// and then tells the tool the person agreed) or "tool" (the tool's own overlay asks as well).
+    desk_review: str = "octo"
     /// The person's own command for bringing `{app}` to the front. Empty: the built-in way (macOS).
     desk_open: str = ""
+    /// The person's own command for opening the web address `{url}`. Empty: the built-in way (macOS).
+    desk_go: str = ""
     /// The ear (voice input): which TinyASR language pack to load and which of its languages to
     /// expect (empty: every language in the pack), and the longest one recording may be.
     ear_pack: str = "en-ru-uk"
@@ -48,6 +55,21 @@ pub struct Config {
     /// The person's own recorder and transcriber lines; `{wav}` stands for the recording. Empty: octo's.
     ear_record: str = ""
     ear_transcribe: str = ""
+    /// Listening on: the person's own line that records one spoken instruction into `{wav}` and
+    /// stops by itself, or reports pauses the way ffmpeg's silencedetect does. Empty: octo's.
+    ear_listen: str = ""
+    /// Which microphone the recorder takes, as ffmpeg options. Empty: the system's default one.
+    ear_source: str = ""
+    /// Switching the tentacles on in a chat opens the ear too.
+    ear_with_desk: bool = true
+    /// The ear is open in this chat. Not a setting: it is switched by /listen.
+    ear_on: bool = false
+    /// Listening on: sound quieter than this many decibels below full scale counts as a pause,
+    /// and a pause this long (in milliseconds) ends an instruction.
+    ear_quiet: u64 = 35
+    ear_pause: u64 = 1000
+    /// Listening on: a word an instruction must begin with to count. Empty: every instruction counts.
+    ear_wake: str = ""
     /// `read-only`, `ask` or `auto`.
     mode: str = "ask"
     /// Paths no hand may change, in any mode. Tests are the judge, so they are protected by default.
@@ -223,7 +245,19 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
     }
     if doc.get_table("desk") is .Some(d) {
         if d.get_bool("enabled") is .Some(on) { c.desk_on = on }
-        if d.get_bool("ask") is .Some(ask) { c.desk_ask = ask }
+        // `ask` was once true or false: true meant every action, false none (in auto mode).
+        if d.get_bool("ask") is .Some(ask) { c.desk_ask = if ask { "always" } else { "never" } }
+        if d.get_str("ask") is .Some(which) {
+            let w = std.text.lower(which.trim())
+            if !(w == "always" || w == "serious" || w == "never") { fail BadConfig { why: "$label: [desk] ask must be \"serious\", \"always\" or \"never\"" } }
+            c.desk_ask = w
+        }
+        if d.get_str("review") is .Some(who) {
+            let w = std.text.lower(who.trim())
+            if !(w == "octo" || w == "tool") { fail BadConfig { why: "$label: [desk] review must be \"octo\" or \"tool\"" } }
+            c.desk_review = w
+        }
+        if d.get_str("go") is .Some(line) { c.desk_go = line.trim().clone() }
         if d.get_str("command") is .Some(cmd) {
             if !cmd.trim().is_empty() { c.desk_cmd = cmd.trim().clone() }
         }
@@ -245,6 +279,19 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
         c.ear_seconds = std.num.min(std.num.max(number(e, "seconds", c.ear_seconds), 2), 600)
         if e.get_str("record") is .Some(r) { c.ear_record = r.trim().clone() }
         if e.get_str("transcribe") is .Some(t) { c.ear_transcribe = t.trim().clone() }
+        if e.get_str("listen") is .Some(l) { c.ear_listen = l.trim().clone() }
+        if e.get_str("source") is .Some(src) { c.ear_source = src.trim().clone() }
+        if e.get_bool("with_desk") is .Some(b) { c.ear_with_desk = b }
+        c.ear_quiet = std.num.min(std.num.max(number(e, "quiet", c.ear_quiet), 10), 80)
+        c.ear_pause = std.num.min(std.num.max(number(e, "pause", c.ear_pause), 300), 5000)
+        if e.get_str("wake") is .Some(w) {
+            let word = std.text.lower(w.trim())
+            for i in 0..word.len() {
+                let b: u8 = word.byte(i)
+                if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == ' ') { fail BadConfig { why: "$label: [ear] wake is a word or two in plain letters, such as \"octo\"" } }
+            }
+            c.ear_wake = word
+        }
     }
     if doc.get_table("limits") is .Some(l) {
         c.turns = number(l, "turns", c.turns)

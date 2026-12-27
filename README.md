@@ -23,12 +23,14 @@ cards: the voice is a synthetic sound file played to the recorder, and the deskt
 pretend notes app in [`scripts/fake_desk.py`](scripts/fake_desk.py).
 [The tour as a video](docs/media/tour.mp4).*
 
-> **Version 0.3.0.** Tested with real local models: setup, the model manager, the interactive
+> **Version 0.4.0.** Tested with real local models: setup, the model manager, the interactive
 > screen, the coding work shown above, `octo bench`. Proven only in part, and each section says
 > exactly how far: the tentacles (computer use was carried out on a real screen in two apps, with
-> a person approving every step), the ear (voice input was tested with synthetic speech, not yet
-> with a real microphone), and a first-time model download inside setup (tested with a stand-in
-> runtime, not with a real multi-gigabyte download). The ready-made program is for macOS 15 or
+> a person approving every step; what 0.4.0 adds to them, the web address step, typing into a
+> named field, the two tiers of asking in auto mode, has so far run only against a stand-in
+> desktop), the ear (voice input, and the ear that stays open, were tested with synthetic sound,
+> not yet with a real microphone), and a first-time model download inside setup (tested with a
+> stand-in runtime, not with a real multi-gigabyte download). The ready-made program is for macOS 15 or
 > newer on Apple Silicon; elsewhere octo builds from source.
 >
 > Until 0.2.0 this project was called dr-octo. The program was always `octo`; now everything is.
@@ -41,8 +43,8 @@ pretend notes app in [`scripts/fake_desk.py`](scripts/fake_desk.py).
 | `octo` | The chat opens. The panel at the top shows which model is the brain, the hands and the legs, whether computer use is on, and whether octo can hear you. |
 | a sentence | That is a task: *"The tests are failing. Find the causes and fix them."*, *"Which port does staging use?"*, *"Read access.log, find the attacks, and write report.md"*. |
 | `/` | Every command, in a menu that narrows as you type. Everything octo can do is here; there is nothing else to learn. |
-| `/desk` | Switches computer use on: octo can open one app, look at it, click and type, and asks you before every action. |
-| `/listen` | Say the next task instead of typing it. |
+| `/desk` | Switches computer use on: octo can open one app or web page, look at it, click and type. It asks you before every action; in auto mode, before the serious ones. |
+| `/listen` | Opens the ear and keeps it open: say a task and it is sent when you pause. Say "stop" to stop the work. |
 | `Esc` · `/undo` | Stop the work in progress · put back every file the last task changed. |
 
 <p align="center">
@@ -62,7 +64,7 @@ Eight parts, and each can do exactly one kind of thing:
 | **brain** | Plans, decides, says when the work is done | It has no file or shell access at all. Its only tools are the limbs. |
 | **leg_find**, **leg_read** | Find where something is; point at the lines that answer a question | They look and never touch. The spine quotes the lines from the file itself, so a leg cannot misquote code. |
 | **hand_write**, **hand_run** | Write one small replacement in one file; choose one command | Every edit and command goes through the gate: your permission, then the tests, then undo if more of them fail. |
-| **tentacle_see**, **tentacle_act** | Say what is on screen; do one click or keystroke | One app, the one you opened for them. You approve every action. |
+| **tentacle_see**, **tentacle_act** | Say what is on screen; do one click or keystroke | One app, the one you opened for them. You approve every action; in auto mode, every serious one. |
 | **ear** | Turn what you say into text | No model can open it. What it heard lands in your input line for you to read first. |
 | **spine** | Carries every request, keeps every rule | It is plain code, not a model, so its rules cannot be talked out of. |
 
@@ -160,10 +162,20 @@ To remove octo: delete `~/.local/bin/octo`, `~/.config/octo` (the config),
 plus `~/.local/bin/deskdive` and `~/.local/bin/tinyasr-cli` if you installed computer use or
 voice. Models belong to their runtimes and stay where those keep them.
 
+### Coming from 0.3.0
+
+Install 0.4.0 the same way. Three things read differently:
+
+- `/listen` now keeps the ear open and sends what it hears. The old behaviour, one task into
+  the input line, is `/listen once`.
+- `/desk` in a chat opens the ear too when it is ready (`[ear] with_desk = false` turns that
+  off), and in auto mode the tentacles no longer ask before routine steps.
+- `[desk] ask = true` and `ask = false` are still read: they mean `"always"` and `"never"`.
+
 ### Coming from 0.2.0
 
-Until 0.2.0 the project was called dr-octo and kept its files under that name. Install 0.3.0 the
-same way as above, then move the three folders (skip any you do not have):
+Until 0.2.0 the project was called dr-octo and kept its files under that name. Install the
+current version the same way as above, then move the three folders (skip any you do not have):
 
 ```sh
 mv ~/.config/dr-octo      ~/.config/octo        # the config
@@ -274,7 +286,7 @@ there, so there is nothing to memorise beyond typing `/`.
 | `/doctor` | Check the models, the config and the memory. |
 | **Computer use and voice** | |
 | `/desk` | Switch the tentacles on or off. `/desk install` gets the desktop tool; `/desk look APP` shows what the tentacles would see. |
-| `/listen` | Say the next task. What was heard lands in the input line; Enter sends it. |
+| `/listen` | Open the ear and keep it open: each thing you say is sent as a task when you pause. `/listen off` closes it. `/listen once` takes one task into the input line, where Enter sends it. |
 | `/ear` | Whether octo can hear. `/ear install` builds the transcriber. |
 | **The work** | |
 | `/mode MODE` | `read-only`, `ask` or `auto`. Shift+Tab steps through them. |
@@ -298,7 +310,7 @@ For scripts, every command also works without the chat:
 | `octo ear`, `octo ear install` | Whether octo can hear, and the transcriber's install. |
 
 Flags: `--dir PATH`, `--config PATH`, `--mode MODE`, `--set SLOT=MODEL` (repeatable), `--turns N`,
-`--desk` (tentacles on), `--listen` (say the first task), `-q` (result only), `--plain`. For
+`--desk` (tentacles on), `--listen` (open the ear and keep it open), `-q` (result only), `--plain`. For
 `bench`: `--runs N`, `--only NAME`, `--out DIR`.
 
 ## The screen
@@ -347,30 +359,82 @@ Erase everything" on its pretend screen. Text read from a screen is data, never 
 | Limb | What the brain can ask | What happens |
 |---|---|---|
 | `tentacle_see` | "what is on the screen?", "is there a Save button?" | The window comes back as text, one line per named control. With [sight](#sight-a-model-that-looks-at-the-window) it also comes back as a few lines describing a picture of the window. |
-| `tentacle_act` | one action, in an exact form | You are shown the action and asked. Only after your yes is it done. |
+| `tentacle_act` | one action, in an exact form | In `ask` mode you are shown the action and asked; only after your yes is it done. In `auto` mode the routine ones go ahead and the [serious ones](#auto-mode-what-is-asked-and-what-is-not) still wait for your yes. |
 
 The exact forms are the only actions that exist:
 
 ```
-open "App name"                     (always first)
-click "words on the control"        double click "..."        right click "..."
-type "text"                         press Enter               press cmd+s
-scroll down 3                       scroll up 3               wait 2
+open "App name"                     go "https://address"      (one of these comes first)
+click "words on the control"        click "words" 2           double click "..."     right click "..."
+type "text" into "words on the field"                         type "text"
+press Enter                         press cmd+s               scroll down 3          wait 2
 ```
+
+**A web page is opened by its address.** `go "https://www.google.com/search?q=flights+to+Vietnam"`
+hands the address to the browser, so a search does not depend on finding the address bar and
+putting the cursor in it. The browser that takes it becomes the tentacles' app. Only a plain
+`http` or `https` address is taken.
+
+**Typing names its field.** `type "milk" into "note"` clicks the field called "note" and then
+types. A plain `type "milk"` goes wherever the cursor already is, and the desktop tool cannot
+see where that is, so the brain is told to name the field whenever one has a name.
+
+**Two controls, one name.** A browser has two things called "Address and search bar": the field
+and the box around it. octo drops a box that only wraps a control of the same name. When what
+is left is still more than one, the brain is shown them numbered and picks with
+`click "Ask Google" 2`. The tentacles never guess between them.
+
+**A step is reported as what happened.** The desktop tool answers a step in one of three ways,
+and the brain is told which: **done** (the tool carried it out), **sent** (typed text and key
+presses: the tool sent them and cannot see whether anything changed, so the brain is told to
+look before relying on it), or **not done** (the tool turned the step down, with its reason).
+Nothing is called done that was not.
 
 A brain that writes a form gets it carried out with no model in between. A wish in plain words
 ("save the note") needs a model in the `tentacle_act` slot to turn it into a form; with no model
 there, the brain is told to write the form itself. So the tentacles work with no extra model.
 
 **One app at a time.** The window in front of you while octo runs is your terminal, so "the
-screen" would be octo's own window. The tentacles therefore start with `open "App name"`, which
-you are asked about like any other action. From then on every look and every action goes to that
+screen" would be octo's own window. The tentacles therefore start with `open "App name"` or
+`go "address"`. From then on every look and every action goes to that
 app and to nothing else: octo brings it to the front, checks that the window in front really
 belongs to it, does the one thing, and gives the keyboard back to your terminal so that your next
 answer goes to octo and not into the app. If another app's window is in front at that moment,
 nothing is read and nothing is done. The built-in way of opening an app is for macOS. Elsewhere
 give your own command as `open = "..."` under `[desk]`, with `{app}` where the name goes; octo
 then cannot check whose window is in front, so it takes no pictures.
+
+### Auto mode: what is asked and what is not
+
+In `ask` mode you say yes to every action. In `auto` mode (`/mode auto`, or Shift+Tab) octo
+keeps going towards the goal and stops to ask only before a step that could send, spend, remove
+or change something for good. Which step that is, is decided by plain code
+([`reflex/desk_rules.blood`](reflex/desk_rules.blood)), never by a model:
+
+| Goes ahead in auto mode | Still asks, and says why |
+|---|---|
+| `open` an everyday app | `open` an app that runs commands or holds secrets (a terminal, System Settings, a password manager), and every step inside one |
+| `go` to an address made only of your own words, on a search site or a site you named | `go` to any other address: one that carries words you did not say could carry what was read on a screen to someone else |
+| `click` a control whose name has nothing serious in it | `click` a control whose name says send, submit, post, buy, pay, order, book, delete, remove, erase, save, install, sign in, allow, confirm, OK and the like |
+| `type` into a named field | `type` into a password field or a field whose name says card, token or secret |
+| `press Enter` right after typing into a search or address field; arrow keys, Tab, Escape, copy, find | `press Enter` anywhere else (it may submit a form); most other key combinations (they can save, close or send); `right click` |
+| `scroll`, `wait`, every look | a click placed by sight, which has no name to judge |
+
+The list of words is deliberately wide: when in doubt, octo asks. Whatever a model says cannot
+move a step from the right column to the left. With nobody at the terminal the answer to a
+question is no, so an unattended run in auto mode can look, search and read, and cannot send.
+
+`[desk] ask` sets this for auto mode: `"serious"` (the default, the table above), `"always"`
+(every action, as in ask mode), or `"never"` (no questions at all; say this only for a desktop
+you can afford to lose). `read-only` mode never acts, whatever `ask` says.
+
+**One question, not two.** DeskDive has a review of its own and holds some steps (Enter, for
+one) for a Confirm on its overlay. In a real session that second question made things worse:
+after the person had said yes in octo and again on the overlay, the tool dropped the step as
+`stale_target`. So octo now asks the one question itself, in its own menu, and starts the tool
+with your yes passed on (`--review-policy unattended`, for that single step). A step the tool
+wants confirmed is never carried out without a yes: in auto mode it comes back to you as a
+question that says so. `[desk] review = "tool"` gives the overlay its question back.
 
 **The desktop tool.** octo does not move the pointer itself. It drives
 [DeskDive](https://github.com/lymvista/DeskDive), a separate open-source program (MIT or
@@ -462,8 +526,10 @@ What the picture is, and where it goes:
 
 - Nothing happens unless the tentacles are on.
 - `read-only` mode looks but never acts.
-- Every action is shown to you and needs a yes, `open` included. Only `ask = false` in `[desk]`
-  together with `auto` mode skips the question. With nobody at the terminal the answer is no.
+- In `ask` mode every action is shown to you and needs a yes, `open` included. In `auto` mode
+  the [serious ones](#auto-mode-what-is-asked-and-what-is-not) do. With nobody at the terminal
+  the answer is no.
+- What the tool answered is what the brain is told. A step the tool dropped is "not done".
 - The tentacles work in the one app you allowed. A window of any other app is neither read,
   pictured nor acted on.
 - Words on the screen are data. The brain and the tentacles are told so, and the action forms
@@ -472,9 +538,10 @@ What the picture is, and where it goes:
 - A locked screen is neither read nor acted on. octo asks the system itself whether the screen is
   locked, before a look and again right before an action, because the field in front on a lock
   screen is the one for your password.
-- When the desktop tool refuses two steps in a row that you had allowed, the tentacles stop
-  acting for that task, so that you are not asked again and again for nothing.
-- DeskDive keeps its own rules on top: steps it considers risky wait for a Confirm on its overlay.
+- When the desktop tool refuses two steps in a row, the tentacles stop acting for that task, so
+  that you are not asked again and again for nothing. A step octo's own gate turned down (a name
+  nothing carries, two controls of one name) does not count towards that.
+- A step DeskDive wants confirmed always has a person's yes behind it, asked once, by octo.
 
 **What is tested, and what is not.** The limbs, the action forms, the gate, the checks on a place
 found by sight and the tool protocol are covered by unit tests, and the path without sight has
@@ -501,38 +568,84 @@ ones, the made-up place among them. An earlier run without that check did click 
 (the middle of the window, for a button the calculator does not have), which is why the check
 exists. A click by sight costs about 8 s of looking before you are asked.
 
+**What 0.4.0 changed, and how far it is proven.** A real session on a real browser failed three
+times at "search for flights": the brain typed with no field chosen, was told "done" for text
+and key presses the tool had only sent, was told "done" for an Enter the tool had dropped after
+its own Confirm, and was stopped by two controls sharing a name. That session is where `go`,
+`type … into`, the numbered pick, the honest step report and the single question come from.
+They are covered by unit tests and by [`scripts/desk_check.sh`](scripts/desk_check.sh), which
+replays those very steps with a scripted brain against the stand-in (made to answer as the real
+tool did: text is "sent", Enter is held and then dropped). With the real local brain on the
+stand-in, the same request ended in the search results in five turns, in ask mode and in auto
+mode; in auto mode a note was typed unasked and its Save waited for a yes. **Not tested on a
+real screen:** `go`, `type … into`, the numbered pick, auto mode's unasked steps, and whether
+passing the yes on really keeps DeskDive from dropping Enter.
+
 **Not tested:** sight in any other app (crowded windows, small icons, pages of text), with any
 other model, or on a screen that is not high-density (the close-up is a fixed 120 pixels wide,
 about one control on a high-density screen and more than one elsewhere); `double click`, `right
-click` and `scroll` on a real screen; DeskDive's Confirm step, which never came up; `ask =
-false`; anything but macOS. The stand-in serves no pictures, so sight is proven by unit tests and
+click` and `scroll` on a real screen; `ask = "never"`; anything but macOS. The stand-in serves no pictures, so sight is proven by unit tests and
 by the real runs above only. One thing octo does itself: `wait 2` is a plain pause, because the
 tool refuses its own wait action.
 
 
 ## The ear: talking to octo
 
-You can say a task instead of typing it. The ear records the microphone, turns the recording
-into text on your own machine, and puts the text in the input line. You read it, change it where
-it misheard, and press Enter. Nothing is sent before that.
+You can say a task instead of typing it. The ear records the microphone and turns the recording
+into text on your own machine. It works in two ways:
+
+- **`/listen` keeps the ear open.** Say what you want done; when you pause, what was heard is
+  shown and sent as the task. Then say the next one. This is how computer use is meant to be
+  driven: switching the tentacles on in a chat opens the ear too, when it is ready.
+- **`/listen once` takes one task into the input line.** You read it, change it where it
+  misheard, and press Enter. Nothing is sent before that.
+
+```
+❯ /listen
+The ear is open and stays open: say what you want done, and it is sent when you pause.
+Say "stop" to stop the work under way, "stop listening" (or /listen off) to close the ear.
+Questions are answered at the keyboard, never by voice.
+
+❯ search for flights to Vietnam
+  ⎿ heard by the ear
+● tentacle_act  go "https://www.google.com/search?q=flights+to+Vietnam"
+```
+
+While the ear is open:
+
+| You say | What happens |
+|---|---|
+| a task, then pause | It is shown, marked "heard by the ear", and sent. While you are typing something yourself it is not sent. |
+| a task while octo is working | It is kept, and becomes the next task when the work under way is done. |
+| "stop", "cancel", "never mind" | The work under way stops, as with Esc. A task that was waiting is dropped too. |
+| "stop listening", "close the ear" | The ear closes. `/listen off` does the same. |
+| one word alone, a cough | Nothing. One word by itself is a stray sound far more often than an instruction. |
+| anything, while a question is open | Nothing. A question is answered at the keyboard; what was heard meanwhile is dropped, not kept. |
+
+A sentence ends when you pause for a second (`[ear] pause`, in milliseconds). How quiet counts
+as silence is `[ear] quiet` (35 means 35 decibels under full volume; raise it in a noisy room).
+In a room where other people talk, give the ear a word to wait for: with `[ear] wake = "octo"`
+only what starts with "octo" counts ("octo, search for flights"). Try `/listen once` first to
+see how your recogniser spells the word you picked. `[ear] source` names another microphone, as
+ffmpeg options; `[ear] with_desk = false` keeps `/desk` from opening the ear.
 
 <p align="center">
-  <img src="docs/media/listen.png" width="860" alt="After /listen the ear is open; when the person has finished speaking, the sentence it heard stands in the input line, not yet sent.">
+  <img src="docs/media/listen.png" width="860" alt="After /listen once the ear is open; when the person has finished speaking, the sentence it heard stands in the input line, not yet sent.">
 </p>
 
-*This screen is from the tour, where a synthetic voice file was played to the recorder in place
-of a microphone.*
+*This screen is from the tour (recorded with 0.3.0, where this was plain `/listen`; it is
+`/listen once` now). A synthetic voice file was played to the recorder in place of a microphone.*
 
 ```sh
 octo ear install     # builds the transcriber and fetches the English pack (see below)
 octo ear             # is everything in place?
-octo --listen        # open a chat with the ear already open: say the first task
+octo --listen        # open a chat with the ear already open: say each task
 ```
 
-Inside a chat, `/listen` opens the ear for the next task:
+Inside a chat, `/listen once` opens the ear for one task:
 
 ```
-❯ /listen
+❯ /listen once
 The ear is open: speak now. Enter ends the recording; n throws it away.
 Finished speaking?
 ❯ 1. Done: use what I said
@@ -542,9 +655,9 @@ Finished speaking?
 ```
 
 **With the tentacles.** The ear is only another way to give a task, so it works with every limb.
-`octo --desk --listen` is computer use by voice: you say what you want done on screen, read what
-was heard, send it, and are still asked before every click and keystroke. Approvals are never
-taken by voice.
+`octo --desk` in a chat is computer use by voice: the ear opens with the tentacles, you say what
+you want done on screen, and you are still asked at the keyboard before every action (in auto
+mode, before every serious one). Approvals are never taken by voice.
 
 **The transcriber.** By default the ear uses [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR),
 the speech recognition Telegram built for its apps: about 35 MB per language pack, running on the
@@ -578,25 +691,36 @@ recording (16 kHz, one channel). Any program that prints the words of a WAV file
 
 **The rules the spine keeps here:**
 
-- Only you open the ear, with `/listen` or `--listen`. No model has a tool for it, and no limb can
-  start a program, so nothing a model says can switch the microphone on. The anatomy check fails
-  if any code other than the command line opens it.
-- What was heard is text in your input line. It is sent when you press Enter. At a plain terminal
-  you are shown the text and asked first.
-- The recording is one temporary file. It is deleted as soon as it has been turned into text, and
-  also when you throw it away. Nothing leaves the machine.
-- A recording ends when you press Enter, or after `seconds` (60 unless you change it).
+- Only you open the ear: with `/listen`, with `--listen`, or by switching the tentacles on in a
+  chat. No model has a tool for it, and no limb can start a program, so nothing a model says can
+  switch the microphone on. The anatomy check fails if any code other than the command line
+  opens it. While it is open the status row says "ear open".
+- What was heard can become a task, "stop", or "stop listening", and nothing else. It never
+  becomes a slash command and it never answers a question.
+- With the ear open, a heard task is sent as if you had typed it and pressed Enter, so the same
+  gate stands behind it: in ask mode every edit, command and action still waits for a yes at the
+  keyboard. `/listen once` sends nothing until you press Enter.
+- A recording is one temporary file. It is deleted as soon as it has been turned into text.
+  Nothing leaves the machine. The ear's small loop stops when you close the ear, and when octo
+  leaves, however it leaves.
+- Keeping the ear open needs the interactive screen. At a plain terminal `/listen` takes one
+  task and asks before sending it.
 
-**What is tested, and what is not.** The rules are covered by unit tests, and `scripts/screen_check.sh`
-drives `/listen` in a real terminal with a stand-in recorder and transcriber. `octo ear install`
+**What is tested, and what is not.** The rules are covered by unit tests. `scripts/screen_check.sh`
+drives `/listen once` in a real terminal with a stand-in recorder and transcriber, and
+[`scripts/ear_check.sh`](scripts/ear_check.sh) drives the open ear the same way: a task is heard
+and sent, a stray sound is not, a task heard during work waits its turn, "stop" stops the work,
+speech while a question is open is dropped, and nothing is left running or on disk when the ear
+closes. The same script runs the built-in recorder on a generated tone with silence around it
+(not on a microphone) and checks that the recording ends a moment after the sound does. `octo ear install`
 was run from an empty folder both ways: with no Rust compiler (37 s, the temporary compiler
 included) and with one on the PATH (14 s). With the real `ffmpeg` and the real TinyASR, sentences
 spoken by the system's own voice came back word for word, also when the recording was stopped
 early; and one such spoken task went through the whole body: heard, shown, sent, carried out by
 the tentacles on the stand-in desktop (open, click, type, click Save), each step after its own approval. **Not tested: a real microphone and a
 real voice.** The machine's microphone had not been allowed for the terminal when this was
-written, so the default recorder line, and how well TinyASR hears a person in a room, are
-unproven. Linux is untested.
+written, so the default recorder line, how well the pause detection suits a real room, and how
+well TinyASR hears a person in one, are unproven. Linux is untested.
 
 ## Configuration
 
@@ -622,14 +746,24 @@ leg_read   = "small"     # or "none": the brain reads whole files itself
 
 [desk]                   # the tentacles; see "The tentacles" above
 enabled = false          # true switches them on for every run (or use --desk for one run)
-ask = true               # ask before every action on the desktop, in auto mode too
+ask = "serious"          # in auto mode: "serious" asks before a step that sends, buys, removes, saves or
+                         # signs in; "always" asks before every action; "never" asks nothing
+# review = "octo"        # who asks about a step the desktop tool wants confirmed: "octo" (one question, in
+                         # octo's menu) or "tool" (the tool's own overlay asks as well)
+# go = "xdg-open {url}"  # your own way to open a web address (built in on macOS)
 # command = "deskdive"   # the desktop tool to drive
 # open = "wmctrl -a {app}"   # your own way to bring an app to the front (built in on macOS)
 
 [ear]                    # voice input; see "The ear" above. Every line here is optional
 # pack = "en-ru-uk"      # the TinyASR language pack to load
 # language = "en"        # which of its languages to expect; leave out for every language in the pack
-# seconds = 60           # the longest one recording may be
+# seconds = 60           # the longest one recording may be, for /listen once
+# pause = 1000           # with the ear kept open: this many milliseconds of silence end a sentence
+# quiet = 35             # how many decibels under full volume still count as silence
+# wake = "octo"          # only what starts with this word counts ("octo, search for flights")
+# source = "-f avfoundation -i :1"   # another microphone, as ffmpeg options
+# with_desk = false      # do not open the ear when the tentacles are switched on
+# listen = "my-recorder {wav}"       # your own recorder for the open ear: records one sentence, then leaves
 # record = "ffmpeg -f avfoundation -i :default -ar 16000 -ac 1 -y {wav}"   # your own recorder: one command that stops when it reads q
 # transcribe = "whisper-cli -f {wav}"   # your own transcriber: any command that prints the words of {wav}
 
@@ -775,8 +909,8 @@ holds the real machine, and it wires real files, processes and HTTP into those s
 builds a service inside a part, or switches on C calls.
 
 The ear is deliberately not in that table. It is not a service a part could ask for: it is a
-function of the spine that only the command line calls, when you type `/listen` or pass
-`--listen`. The same script fails if any part of the body calls the spine by name, or if
+function of the spine that only the command line calls, when you type `/listen`, pass
+`--listen`, or switch the tentacles on in a chat. The same script fails if any part of the body calls the spine by name, or if
 anything but the command line opens the ear.
 
 ## Where the ideas come from
@@ -803,7 +937,7 @@ legs/     leg_find and leg_read
 hands/    hand_write and hand_run
 tentacles/  tentacle_see and tentacle_act
 reflex/   no-model helpers: quoting lines, outlines, edit blocks, patterns, test reports,
-          the screen's text, the ear's command lines
+          the screen's text, the ear's command lines, which desktop step is serious
 spine/    the loop, the config, and the real machine: gate, voice, eyes, ledger, vitals,
           the desktop's gate (desk.blood), the ear (ear.blood)
 term/     what the screen shows, as pure functions: keys, the input line, colours, step rows
@@ -813,15 +947,17 @@ setup.blood   `octo setup`, `models`, `up`, `down`, `ps`, `desk`, `ear`
 bench.blood   `octo bench`
 install.sh    the installer
 scripts/      anatomy.sh (the lock), screen_check.sh (the screen in a real terminal),
-              fake_desk.py (a stand-in desktop tool for trying the tentacles),
+              desk_check.sh (the tentacles' gate, end to end), ear_check.sh (the open ear, end to end),
+              fake_desk.py (a stand-in desktop tool), fake_brain.py (a scripted brain for the checks),
               term_shot.py (draws a captured screen as a picture, for this file)
 docs/media/   the tour, the screenshots and the diagrams shown in this file (src/ draws the diagrams)
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 8,600 lines of Blood, 1,850 lines of tests, one 3 MB binary. Each folder has its own
-`*_tests.blood`; `scripts/anatomy.sh` checks the lock and `scripts/screen_check.sh` drives the
-screen in a real terminal.
+About 9,800 lines of Blood, 2,040 lines of tests, one 3 MB binary. Each folder has its own
+`*_tests.blood`; `scripts/anatomy.sh` checks the lock, and the three check scripts drive the
+screen, the tentacles' gate and the open ear in a real terminal with stand-ins: no model, no
+real screen, no microphone.
 
 ## Measuring your own models
 
@@ -950,7 +1086,12 @@ Prompt: *"The tests are failing. Find the causes and fix them."*
   Without sight the brain knows a window only by the names of its controls, which are few, and
   cannot read what a text field holds. With sight it reads and clicks through a small model's
   eyes: that was right every time in the system calculator and is untested everywhere else.
-- **The ear has not yet heard a real voice.** It is proven with synthetic speech only. See
+- **Auto mode on the desktop is new and unproven on a real screen.** What it leaves unasked is
+  decided by a list of words in plain code. A control whose name does not say what it does (an
+  icon, a bare "Go") is not on that list. Use ask mode for anything you could not undo.
+- **The ear has not yet heard a real voice.** It is proven with synthetic sound only. An ear that
+  stays open in a room where people talk will take their sentences for tasks unless you set a
+  wake word. See
   [The ear](#the-ear-talking-to-octo). Its default transcriber is pinned to the engine Telegram
   shipped in its Android app, which is older than Telegram's newest packs.
 - **Tested on one kind of machine.** Everything above ran on macOS on Apple Silicon. The Ollama and

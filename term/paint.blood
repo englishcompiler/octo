@@ -304,9 +304,9 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
     let row = fit(text, room)
     if who == "gate" {
         let low = std.text.lower(text)
-        let shade = if low.contains("refused") || low.contains("not allowed") {
+        let shade = if low.contains("refused") || low.contains("not allowed") || low.starts_with("not done") || low.starts_with("nothing was") {
             bad(look, row)
-        } else if low.contains("undone") || low.contains("put back") {
+        } else if low.contains("undone") || low.contains("put back") || low.contains("could not see") {
             warn(look, row)
         } else {
             dim(look, row)

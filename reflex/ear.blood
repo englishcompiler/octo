@@ -48,7 +48,16 @@ pub fn ear_fill(template: str, wav: str) -> str {
 /// The line that records the microphone into `{wav}`: 16 kHz, one channel, until it reads `q`
 /// or `seconds` have passed. `os` is what `uname -s` prints.
 pub fn ear_record_line(os: str, seconds: u64) -> str {
-    let source = if os == "Darwin" { "-f avfoundation -i :default" } else { "-f pulse -i default" }
+    ear_record_from(ear_source(os), seconds)
+}
+
+/// The system's default microphone, as ffmpeg takes it.
+pub fn ear_source(os: str) -> str {
+    if os == "Darwin" { "-f avfoundation -i :default" } else { "-f pulse -i default" }
+}
+
+/// The same line for a microphone the person named (`[ear] source`).
+pub fn ear_record_from(source: str, seconds: u64) -> str {
     "ffmpeg -hide_banner -loglevel error $source -t $seconds -ar 16000 -ac 1 -c:a pcm_s16le -y {wav}"
 }
 
@@ -83,4 +92,158 @@ pub fn ear_words(out: str) -> str {
     if all.ends_with("...") { return all[0..all.len() - 3].trim().clone() }
     if all.ends_with("…") { return all[0..all.len() - "…".len()].trim().clone() }
     all
+}
+
+// ---------- the ear kept open ----------
+
+/// The shell loop that keeps the ear open. It records one utterance at a time, turns it into
+/// text, adds the text as a line to "heard" in its folder and deletes the recording. It leaves
+/// when octo does, or when octo removes the folder or puts a file called "stop" in it.
+/// A recorder that fails three times in a row is reported as a line that starts with "!closed".
+const EAR_LOOP: str = r#"dir=@DIR@
+wav="$dir/heard.wav"; ev="$dir/events"; err="$dir/err"; fails=0
+gone() { [ ! -d "$dir" ] || [ -e "$dir/stop" ] || ! kill -0 "$OCTO_PID" 2>/dev/null; }
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 0' INT TERM HUP
+while ! gone; do
+  rm -f "$wav" "$ev"; spoke=0
+@RECORD@
+  gone && break
+  if [ "$spoke" = 1 ] && [ -s "$wav" ] && [ "$(wc -c < "$wav" | tr -d ' ')" -ge 16000 ]; then
+    fails=0
+    words="$( { @TRANSCRIBE@ ; } 2>> "$err" < /dev/null | tr '\n\t' '  ')"
+    rm -f "$wav"
+    [ -n "$(printf '%s' "$words" | tr -d ' ')" ] && printf '%s\n' "$words" >> "$dir/heard"
+  elif [ "$spoke" = 2 ]; then
+    fails=$((fails + 1))
+    if [ "$fails" -ge 3 ]; then
+      printf '!closed %s\n' "$(tail -c 300 "$err" 2>/dev/null | tr '\n' ' ')" >> "$dir/heard"
+      while ! gone; do sleep 1; done
+      break
+    fi
+    sleep 1
+  fi
+done
+"#
+
+/// One utterance from a microphone: ffmpeg records and reports where the silences are; the
+/// recording is ended a moment after the person stops speaking. A stretch of nothing but silence
+/// is thrown away after twenty seconds, so no recording grows long; a minute of sound with no
+/// pause in it is taken as it is.
+const EAR_UTTERANCE: str = r#"  ffmpeg -hide_banner -nostdin -nostats -loglevel info @SOURCE@ -af silencedetect=noise=-@QUIET@dB:d=@PAUSE@ -ar 16000 -ac 1 -c:a pcm_s16le -y "$wav" 2> "$ev" < /dev/null &
+  rec=$!; i=0
+  while kill -0 "$rec" 2>/dev/null; do
+    sleep 0.2; i=$((i + 1))
+    if gone; then break; fi
+    if awk -v lim="$i" '/silence_end:/ { ended = 1 } /silence_start:/ { for (n = 1; n < NF; n++) if ($n == "silence_start:") { t = $(n + 1) + 0; if (ended || (t >= 0.3 && t <= lim * 0.2 + 1)) hit = 1 } } END { exit hit ? 0 : 1 }' "$ev" 2>/dev/null; then spoke=1; break; fi
+    if [ "$i" -ge 100 ] && grep -q 'silence_start:' "$ev" 2>/dev/null && ! grep -q 'silence_end:' "$ev" 2>/dev/null; then break; fi
+    if [ "$i" -ge 300 ]; then spoke=1; break; fi
+  done
+  if kill -0 "$rec" 2>/dev/null; then
+    kill -INT "$rec" 2>/dev/null; wait "$rec" 2>/dev/null
+  else
+    wait "$rec" 2>/dev/null; rc=$?
+    if [ "$spoke" = 0 ]; then
+      if grep -q 'silence_end:' "$ev" 2>/dev/null; then spoke=1
+      elif [ "$rc" -ne 0 ]; then spoke=2; tail -c 300 "$ev" > "$err" 2>/dev/null; fi
+    fi
+  fi"#
+
+/// The person's own way of recording one utterance (`[ear] listen`): a line that writes the
+/// recording and leaves by itself when the person has stopped speaking.
+const EAR_OWN: str = r#"  { @LISTEN@ ; } 2> "$err" < /dev/null
+  if [ $? -ne 0 ]; then spoke=2; elif [ -s "$wav" ]; then spoke=1; fi"#
+
+priv fn swap(text: str, mark: str, with: str) -> str {
+    let t: str = text.clone()
+    std.text.replace(t, mark, with)
+}
+
+/// The recording part of the loop for a microphone. `quiet` is how many decibels under full
+/// volume still counts as silence; `pause` is how many milliseconds of silence end an utterance.
+pub fn ear_utterance(source: str, quiet: u64, pause: u64) -> str {
+    let secs = "${pause / 1000}.${(pause % 1000) / 100}"
+    swap(swap(swap(EAR_UTTERANCE, "@SOURCE@", source), "@QUIET@", "$quiet"), "@PAUSE@", secs)
+}
+
+/// The recording part of the loop for the person's own line, with the recording's path filled in.
+pub fn ear_own(listen: str) -> str {
+    swap(EAR_OWN, "@LISTEN@", listen)
+}
+
+/// The whole loop. `record` is one of the two parts above; `transcribe` is the transcriber's line
+/// with the recording's path filled in. The recording is always `dir`/heard.wav.
+pub fn ear_loop(dir: str, record: str, transcribe: str) -> str {
+    swap(swap(swap(EAR_LOOP, "@DIR@", ear_word(dir)), "@RECORD@", record), "@TRANSCRIBE@", transcribe)
+}
+
+/// What one heard utterance asks for.
+pub enum Heard {
+    /// A cough, a single word, a recogniser's note about silence: not an instruction.
+    Nothing,
+    /// Stop the work under way, as Esc does.
+    Stop,
+    /// Close the ear.
+    Off,
+    /// The ear closed by itself. The words say why.
+    Closed(str),
+    /// An instruction, in the words that were heard.
+    Task(str),
+}
+
+priv const STOP_SAID: [str; 12] = ["stop", "cancel", "halt", "abort", "stop it", "stop that", "stop now", "cancel it", "cancel that", "never mind", "nevermind", "stop working"]
+priv const OFF_SAID: [str; 10] = ["stop listening", "stop the ear", "close the ear", "ear off", "stop hearing", "listen off", "close your ear", "stop listening now", "stop listening to me", "you can stop listening"]
+
+/// Read one line of what the ear heard. With a wake word set, only an utterance that starts with
+/// it counts, and the word itself is taken off. What was heard is data from a microphone: it can
+/// become a task or one of the few fixed commands here, never a slash command and never an
+/// answer to a question.
+pub fn heard_as(line: str, wake: str) -> Heard {
+    let raw = line.trim()
+    if raw.starts_with("!closed") { return Heard.Closed(raw[7..].trim().clone()) }
+    let said: str = ear_words(raw)
+    // A recogniser's own note, such as [BLANK_AUDIO] or (silence).
+    if said.is_empty() || (said.starts_with("[") && said.ends_with("]")) || (said.starts_with("(") && said.ends_with(")")) { return Heard.Nothing }
+    let words = word_list(said)
+    let skip: u64 = 0
+    if !wake.trim().is_empty() {
+        let call = word_list(wake)
+        if words.len() < call.len() { return Heard.Nothing }
+        for i in 0..call.len() {
+            if words[i] != call[i] { return Heard.Nothing }
+        }
+        skip = call.len()
+    }
+    let rest: Vec<str> = []
+    for i in skip..words.len() { rest.push(words[i].clone()) }
+    let plain = std.text.join(rest, " ")
+    for w in OFF_SAID {
+        if plain == w { return Heard.Off }
+    }
+    for w in STOP_SAID {
+        if plain == w { return Heard.Stop }
+    }
+    // One word alone is a stray sound far more often than an instruction.
+    if rest.len() < 2 { return Heard.Nothing }
+    // The words as they were heard, without the wake word and without what may stand before a
+    // task only when it is typed.
+    let shown: str = said.clone()
+    let dropped: u64 = 0
+    let at: u64 = 0
+    let inside = false
+    while at < shown.len() && dropped < skip {
+        let b: u8 = shown.byte(at)
+        let letter = is_ident_byte(b) || b >= 128
+        if inside && !letter { dropped += 1 }
+        inside = letter
+        at += 1
+    }
+    if dropped < skip { at = shown.len() }
+    while at < shown.len() {
+        let b: u8 = shown.byte(at)
+        if is_ident_byte(b) || b >= 128 { break }
+        at += 1
+    }
+    let task: str = shown[at..].trim().clone()
+    if task.is_empty() { Heard.Nothing } else { Heard.Task(task) }
 }

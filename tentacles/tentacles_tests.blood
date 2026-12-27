@@ -40,7 +40,7 @@ test "see: with no model, a crowded screen is searched by the words of the quest
 
 test "act: an exact action goes straight to the gate, with no model" {
     provide { octo.body.Voice.Script([]), octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
-        assert act("click \"Save\"").starts_with("did: click \"Save\"\ndone\n")
+        assert act("click \"Save\"").starts_with("click \"Save\"\ndone\n")
         assert octo.body.FakeDeskCtrl.acts() == ["click \"Save\""]
         assert octo.body.ScriptCtrl.asked().len() == 0
     }
@@ -48,7 +48,7 @@ test "act: an exact action goes straight to the gate, with no model" {
 
 test "act: a wish in plain words is turned into one exact action by the model" {
     provide { octo.body.Voice.Script([chat("Sure!\n- type \"milk\"\nclick \"Save\""), chat("I would press the big button")]), octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
-        assert act("add milk to the list").starts_with("did: type \"milk\"")
+        assert act("add milk to the list").starts_with("type \"milk\"")
         assert octo.body.FakeDeskCtrl.acts() == ["type \"milk\""]
         // A reply with no exact form does nothing.
         assert act("press the big button").starts_with("the tentacle gave no valid action")
@@ -98,7 +98,7 @@ test "see: without sight, or without a question, no picture is taken" {
 
 test "act: a click on a control the tool names goes by name, with no picture" {
     provide { octo.body.Voice.Script([]), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
-        assert act("click \"Save\"").starts_with("did: click \"Save\"")
+        assert act("click \"Save\"").starts_with("click \"Save\"")
         assert octo.body.FakeDeskCtrl.acts() == ["click \"Save\""] && octo.body.ScriptCtrl.asked().len() == 0
     }
 }
@@ -106,7 +106,7 @@ test "act: a click on a control the tool names goes by name, with no picture" {
 test "act: a click on a control without a name is placed by sight, through the gate" {
     provide { octo.body.Voice.Script([chat("0.15 0.51"), chat("Yes.")]), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
         let got = act("click \"7\"")
-        assert got.starts_with("did: click \"7\"") && got.contains("done by sight")
+        assert got.starts_with("click \"7\"") && got.contains("done by sight")
         assert octo.body.FakeDeskCtrl.acts() == ["click \"7\" @ 1500,5100"]
         let asked = octo.body.ScriptCtrl.asked()
         // First the whole window, to find the place; then a close-up of that place, to check it.

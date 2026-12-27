@@ -5,8 +5,12 @@
 /// This file is the tentacles' gate. The rules it keeps, whatever a model says:
 ///   - nothing happens unless the person switched the tentacles on
 ///   - read-only mode never acts
-///   - every action is shown to the person and needs a yes (only `ask = false` together with
-///     auto mode skips the question)
+///   - in ask mode every action is shown to the person and needs a yes. In auto mode the
+///     routine ones go ahead (looking about, opening an app, typing into a field) and the
+///     serious ones still wait for a yes: whatever sends, spends, removes, saves or signs in,
+///     every step in an app that runs commands or holds secrets, and an address that holds
+///     anything the person did not say (`octo.reflex.desk_risk`)
+///   - what the tool answers is read, never assumed: a step it dropped is reported as not done
 ///   - only the few exact action forms exist: nothing else can be passed through
 ///   - the tentacles work in one app, opened by name with the person's yes: never in "whatever is
 ///     in front", which on a person's screen is the terminal octo runs in
@@ -14,7 +18,10 @@
 ///   - a picture is of that app's window alone, and is given only to a model on this machine
 ///   - a place found in a picture is checked against the tool's own list before it is clicked
 ///   - a locked screen is neither read nor acted on
-/// DeskDive keeps its own rules on top: risky steps wait for a Confirm on its overlay.
+/// DeskDive has rules of its own: it holds some steps (Enter, for one) for a Confirm. By default
+/// octo asks that question itself, in its own menu, and starts the tool with the person's yes
+/// passed on; a step the tool holds is never carried out without one. `[desk] review = "tool"`
+/// leaves the tool's own overlay asking as well.
 namespace octo.spine
 
 /// The DeskDive release `octo desk install` fetches. Pinned: a newer one may speak differently.
@@ -64,10 +71,16 @@ priv fn wire_shut(move c: std.sys.IoChild) needs { std.sys.Process } {
 }
 
 /// Start the tool's server and shake hands. `hud` shows its overlay, which a Confirm needs.
-priv fn wire_open(program: str, hud: bool) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Clock } {
+/// `agreed` says the person has already said yes, in octo, to the one step this session is for.
+priv fn wire_open(program: str, hud: bool, agreed: bool) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Clock } {
     let cmd = std.sys.command(program)
     cmd.args.push("mcp")
     if !hud { cmd.args.push("--headless") }
+    // The person said yes to this step in octo: the tool is told, and does not ask again.
+    if agreed {
+        cmd.args.push("--review-policy")
+        cmd.args.push("unattended")
+    }
     let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = match try std.sys.spawn_io(cmd, opts) {
         .Ok(c) => c,
@@ -119,6 +132,8 @@ pub struct DeskAim {
     id: str = ""
     /// How often in a row the desktop tool has refused a step the person had allowed.
     refused: u64 = 0
+    /// The field the cursor is known to be in: the one the last `type … into` named.
+    field: str = ""
 }
 
 /// What the last look kept for the seeing tentacle: a picture of the app's window (a JPEG in
@@ -163,11 +178,17 @@ priv fn aim_set(st: std.sync.Mutex<DeskAim>, name: str, id: str) {
     std.sync.Mutex.with<DeskAim, ()>(st, |mut a: DeskAim| -> () {
         a.name = name.clone()
         a.id = id.clone()
+        a.field = ""
+        a.refused = 0
     })
 }
 
-priv fn aim_refused(st: std.sync.Mutex<DeskAim>, again: bool) {
-    std.sync.Mutex.with<DeskAim, ()>(st, |mut a: DeskAim| -> () { a.refused = if again { a.refused + 1 } else { 0 } })
+/// After a step: the tool refused it (`again`), or it was carried out and the cursor is in `field`.
+priv fn aim_after(st: std.sync.Mutex<DeskAim>, again: bool, field: str) {
+    std.sync.Mutex.with<DeskAim, ()>(st, |mut a: DeskAim| -> () {
+        a.refused = if again { a.refused + 1 } else { 0 }
+        if !again { a.field = field.clone() }
+    })
 }
 
 priv const NO_APP: str = "no app is open for the tentacles yet. They work in one app at a time: first act with  open \"App name\"  (the person is asked), then look"
@@ -234,7 +255,7 @@ priv fn desk_in_aim(cfg: Config, aim: DeskAim, seen: str) -> bool {
 /// `picture` is wanted, a picture cropped to that window. With an `aim`, only if the window is
 /// that app's. One session of the tool gives both, so they show the same moment.
 priv fn desk_read(cfg: Config, aim: DeskAim, picture: bool, near: Option<(u64, u64)>) -> DeskView needs { std.sys.Process, std.sys.Clock } fails { octo.body.Refused } {
-    let child = match wire_open(desk_path(cfg), false) {
+    let child = match wire_open(desk_path(cfg), false, false) {
         .Some(c) => c,
         .None => fail octo.body.Refused { why: "the desktop tool did not start" },
     }
@@ -346,12 +367,51 @@ priv fn desk_look(cfg: Config, st: std.sync.Mutex<DeskAim>, kept: std.sync.Mutex
     }
 }
 
+/// What one step on the desktop came to.
+priv enum Step {
+    /// Carried out. The words say what the tool reported.
+    Did(str),
+    /// Nothing was done: the step waits for the person's yes. The words say why it is asked about.
+    Hold(str),
+    /// The desktop tool refused or dropped it.
+    Tool(str),
+    /// octo's own gate turned it down before the tool was asked to act.
+    Gate(str),
+}
+
+/// One `desktop_act` call, and the tool's answer read. The second part is the tool's protocol
+/// error, when it gave one. A step the tool holds for a Confirm on its overlay is waited for
+/// only when `wait` says so.
+priv fn desk_send(mut child: std.sys.IoChild, mut pending: str, id: u64, rid: u64, extra: str, action: str, wait: bool) -> (octo.reflex.Outcome, str) needs { std.sys.Clock, octo.body.Person } {
+    let got = wire_call(mut child, mut pending, id, "desktop_act", "{\"request_id\":\"$rid\"$extra,\"action\":$action}", 30000)
+    if got.is_empty() { return (octo.reflex.Outcome.Refused("the desktop tool did not answer"), "") }
+    let err: str = octo.reflex.tool_error(got)
+    if !err.is_empty() { return (octo.reflex.Outcome.Refused(octo.reflex.one_line(err, 300)), err) }
+    let out = octo.reflex.step_outcome(octo.reflex.tool_text(got) ?? "")
+    if !(out is .Waiting) || !wait { return (out, "") }
+    octo.body.Person.tell("DeskDive is waiting for your Confirm on its overlay.")
+    let tries: u64 = 0
+    while tries < 6 {
+        let more = wire_call(mut child, mut pending, id * 100 + tries, "session_status", "{\"get_result\":\"$rid\",\"wait_ms\":10000}", 15000)
+        let settled: Option<str> = octo.reflex.tool_text(more)
+        if settled is .Some(t) {
+            out = octo.reflex.step_outcome(t)
+            if !(out is .Waiting) { break }
+        }
+        tries += 1
+    }
+    (out, "")
+}
+
 /// One step in the tentacles' app, which is in front: show the tool the screen, check the window
-/// is the app's, act, and wait for the tool's own Confirm when it asks for one.
-priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bool, sx: u64, sy: u64) -> str needs { std.sys.Process, std.sys.Clock, octo.body.Person } fails { octo.body.Refused } {
-    let child = match wire_open(desk_path(cfg), true) {
+/// is the app's, find the control the step names, act, and read what the tool answers. `asked`
+/// says the person has already said yes to this step: without it, a step that turns out to be
+/// serious (by the full name of its control, or because the tool wants it confirmed) is held.
+priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bool, sx: u64, sy: u64, asked: bool) -> Step needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
+    let agreed = asked && cfg.desk_review == "octo"
+    let child = match wire_open(desk_path(cfg), true, agreed) {
         .Some(c) => c,
-        .None => fail octo.body.Refused { why: "the desktop tool did not start" },
+        .None => return Step.Tool("the desktop tool did not start"),
     }
     let pending = ""
     // The tool's overlay takes a moment to appear, and while it does the front window changes.
@@ -371,7 +431,7 @@ priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bo
         }
         if shot.is_empty() || !octo.reflex.tool_error(shot).is_empty() {
             wire_shut(move child)
-            fail octo.body.Refused { why: "the desktop tool could not capture the screen: ${octo.reflex.one_line(octo.reflex.tool_error(shot), 200)}" }
+            return Step.Tool("the desktop tool could not capture the screen: ${octo.reflex.one_line(octo.reflex.tool_error(shot), 200)}")
         }
         seen = octo.reflex.tool_text(wire_call(mut child, mut pending, 105 + round * 10, "desktop_observe", "{\"include_image\":false}", 20000)) ?? ""
         if desk_in_aim(cfg, aim, seen) { break }
@@ -380,18 +440,21 @@ priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bo
     // A yes given a moment ago does not cover a screen that has locked since.
     if desk_locked() || octo.reflex.screen_locked(octo.reflex.screen_app(seen)) {
         wire_shut(move child)
-        fail octo.body.Refused { why: LOCKED }
+        return Step.Gate(LOCKED)
     }
     // Nor does it cover another app's window.
     if !desk_in_aim(cfg, aim, seen) {
         wire_shut(move child)
-        fail octo.body.Refused { why: "the window in front is not one of ${aim.name}'s, so nothing was done" }
+        return Step.Gate("the window in front is not one of ${aim.name}'s, so nothing was done")
     }
-    // A click names its control in words. The tool cannot find a control from words on its own,
-    // so the control is found here, in the list the tool has just given.
+    // A click names its control in words, and so does the field of  type … into.  The tool cannot
+    // find a control from words on its own, so it is found here, in the list the tool has just given.
     let action: str = form.clone()
     let hit = ""
+    // The click that comes first when typing names its field.
+    let before = ""
     let target = octo.reflex.click_target(words)
+    let parts = octo.reflex.type_parts(words)
     if !target.is_empty() && by_sight {
         // The place came from a model looking at a picture: it is checked here before it is used.
         match octo.reflex.sighted_point(octo.reflex.tool_text(shot) ?? "", seen, target, sx, sy) {
@@ -401,58 +464,154 @@ priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bo
             },
             .No(why) => {
                 wire_shut(move child)
-                fail octo.body.Refused { why }
+                return Step.Gate(why)
             },
         }
     } else if !target.is_empty() {
-        match octo.reflex.control_named(seen, target) {
+        match octo.reflex.control_pick(seen, target, octo.reflex.click_pick(words), false) {
             .One(spot) => {
+                // Only now is the control's full name known: a serious one waits for a yes.
+                let risk = if asked || std.text.lower(words.trim()).starts_with("right click ") { "" } else { octo.reflex.name_risk(spot.name) }
+                if !risk.is_empty() {
+                    wire_shut(move child)
+                    return Step.Hold("$risk: ${spot.what}")
+                }
                 let point = octo.reflex.click_point(octo.reflex.tool_text(shot) ?? "", spot)
                 if point.is_empty() {
                     wire_shut(move child)
-                    fail octo.body.Refused { why: "the desktop tool did not say where ${spot.what} is on the screen, so it cannot be clicked" }
+                    return Step.Gate("the desktop tool did not say where ${spot.what} is on the screen, so it cannot be clicked")
                 }
                 action = octo.reflex.click_at(words, point)
                 hit = " on ${spot.what}"
             },
             .Not(why) => {
                 wire_shut(move child)
-                fail octo.body.Refused { why }
+                return Step.Gate(why)
+            },
+        }
+    } else if !parts.1.is_empty() {
+        match octo.reflex.control_pick(seen, parts.1, 0, true) {
+            .One(spot) => {
+                let risk = if asked { "" } else { octo.reflex.field_risk(spot.name, spot.role, spot.protected) }
+                if !risk.is_empty() {
+                    wire_shut(move child)
+                    return Step.Hold("$risk: ${spot.what}")
+                }
+                let point = octo.reflex.click_point(octo.reflex.tool_text(shot) ?? "", spot)
+                if point.is_empty() {
+                    wire_shut(move child)
+                    return Step.Gate("the desktop tool did not say where ${spot.what} is on the screen, so nothing can be typed into it by name")
+                }
+                before = octo.reflex.click_at("click field", point)
+                hit = " into ${spot.what}"
+            },
+            .Not(why) => {
+                wire_shut(move child)
+                return Step.Gate(why)
             },
         }
     }
     // A step aimed at a point (a click, a scroll) is one this client answers for itself: the
     // tool has no checker of its own unless a vision model is set up inside it, and refuses
     // such a step when asked to check it.
-    let aimed = action.contains("\"point\"")
-    let extra = if aimed { ",\"coordinates\":\"source_normalized\",\"post_action\":\"client_managed\"" } else { "" }
+    let pointed = ",\"coordinates\":\"source_normalized\",\"post_action\":\"client_managed\""
     let rid = std.sys.Clock.now() / 1_000_000
-    let got = wire_call(mut child, mut pending, 3, "desktop_act", "{\"request_id\":\"$rid\"$extra,\"action\":$action}", 30000)
-    let err: str = octo.reflex.tool_error(got)
-    if aimed && err.contains("preflight_unavailable") {
-        // Refused before anything was done, so the same step may be offered once more: this time
-        // after a capture large enough for the tool to check where the point lies.
-        let _ = wire_call(mut child, mut pending, 4, "desktop_observe", "{\"include_image\":true,\"max_size\":[1280,1280]}", 30000)
-        got = wire_call(mut child, mut pending, 5, "desktop_act", "{\"request_id\":\"${rid + 1}\"$extra,\"action\":$action}", 30000)
-        err = octo.reflex.tool_error(got)
+    // A step the tool holds for its own Confirm is waited for when the person chose the tool's
+    // overlay, or has said yes already; otherwise it comes back to be asked about in octo.
+    let wait = asked || cfg.desk_review != "octo"
+    if !before.is_empty() {
+        let first = desk_send(mut child, mut pending, 3, rid, pointed, before, wait)
+        if first.1.contains("preflight_unavailable") {
+            // Refused before anything was done, so the same step may be offered once more: this time
+            // after a capture large enough for the tool to check where the point lies.
+            let _ = wire_call(mut child, mut pending, 4, "desktop_observe", "{\"include_image\":true,\"max_size\":[1280,1280]}", 30000)
+            first = desk_send(mut child, mut pending, 5, rid + 1, pointed, before, wait)
+        }
+        match first.0 {
+            .Refused(why) => {
+                wire_shut(move child)
+                return Step.Tool("not done: the field could not be clicked first, so nothing was typed: $why")
+            },
+            .Waiting => {
+                wire_shut(move child)
+                return if wait { Step.Tool("not done: the desktop tool was still waiting for a Confirm on its overlay when octo stopped waiting") } else { Step.Hold("the desktop tool wants this step confirmed") }
+            },
+            _ => {},
+        }
+        // The click changed the screen, and the tool acts only on its latest capture.
+        let _ = shell("sleep 0.4", "", 5)
+        let _ = wire_call(mut child, mut pending, 6, "desktop_observe", "{\"include_image\":true,\"max_size\":[64,64]}", 20000)
     }
-    let text: str = octo.reflex.tool_text(got) ?? ""
-    // A step that waits for the person's Confirm on the tool's own overlay settles later.
-    let tries: u64 = 0
-    while err.is_empty() && (text.contains("\"reviewing\"") || text.contains("\"pending\"")) && tries < 6 {
-        if tries == 0 { octo.body.Person.tell("DeskDive is waiting for your Confirm on its overlay.") }
-        let more = wire_call(mut child, mut pending, 10 + tries, "session_status", "{\"get_result\":\"$rid\",\"wait_ms\":10000}", 15000)
-        let settled: Option<str> = octo.reflex.tool_text(more)
-        if settled is .Some(t) { text = t }
-        tries += 1
+    let aimed = action.contains("\"point\"")
+    let extra = if aimed { pointed.clone() } else { "" }
+    let sent = desk_send(mut child, mut pending, 30, rid + 2, extra, action, wait)
+    if aimed && sent.1.contains("preflight_unavailable") {
+        let _ = wire_call(mut child, mut pending, 34, "desktop_observe", "{\"include_image\":true,\"max_size\":[1280,1280]}", 30000)
+        sent = desk_send(mut child, mut pending, 40, rid + 3, extra, action, wait)
     }
     wire_shut(move child)
-    if got.is_empty() { fail octo.body.Refused { why: "the desktop tool did not answer" } }
-    if !err.is_empty() { fail octo.body.Refused { why: "the desktop tool refused: ${octo.reflex.one_line(err, 300)}" } }
-    "done$hit. The desktop tool says: ${octo.reflex.one_line(text, 500)}"
+    match sent.0 {
+        .Done => Step.Did("done$hit."),
+        .Unseen(why) => {
+            // The tool sends keys and text without being able to see where they land.
+            let advice = if !parts.0.is_empty() && parts.1.is_empty() { " If the text is not where it should be, name the field:  type \"…\" into \"the words on the field\"." } else { "" }
+            Step.Did("sent$hit. The desktop tool could not see whether anything changed (${octo.reflex.one_line(why, 120)}): look before relying on it.$advice")
+        },
+        .Refused(why) => Step.Tool("not done: the desktop tool turned the step down: $why"),
+        .Waiting => if wait { Step.Tool("not done: the desktop tool was still waiting for a Confirm on its overlay when octo stopped waiting") } else { Step.Hold("the desktop tool wants this step confirmed") },
+    }
 }
 
-priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, words: str) -> str needs { std.sys.Process, std.sys.Clock, octo.body.Person } fails { octo.body.Refused } {
+/// Show the person one action and take their yes or no. `why` says, in auto mode, what made it
+/// serious enough to ask about.
+priv fn desk_yes(place: str, words: str, why: str) -> bool needs { octo.body.Person } {
+    let reason = if why.is_empty() { "" } else { "\n  Asked because ${why.trim()}." }
+    octo.body.Person.tell("A tentacle wants to act on your desktop$place:\n  ${words.trim()}$reason")
+    match octo.body.Person.ask("Allow this action? [y/N]") {
+        .Some(t) => {
+            let v = std.text.lower(t.trim())
+            v == "y" || v == "yes"
+        },
+        .None => false,
+    }
+}
+
+/// Open a web address: in the tentacles' app when that is a browser, else in the system's own
+/// browser, which then becomes the tentacles' app. Gives the app's name, and how the system
+/// knows it. `prev` is the app in front now: the one the person is answering octo in.
+priv fn desk_go(cfg: Config, url: str, aim: DeskAim, prev: str) -> (str, str) needs { std.sys.Process } fails { octo.body.Refused } {
+    if !octo.reflex.web_address_ok(url) { fail octo.body.Refused { why: "that is not a plain web address" } }
+    if !cfg.desk_go.trim().is_empty() {
+        // The person's own way of opening an address.
+        let ran = shell("{ ${octo.reflex.go_fill(cfg.desk_go, url)}; } 2>&1", "", 20)
+        if ran.code != 0 { fail octo.body.Refused { why: "the address could not be opened: ${octo.reflex.one_line(ran.out, 200)}" } }
+        if !aim.id.is_empty() { return (aim.name.clone(), aim.id.clone()) }
+        if !cfg.desk_open.trim().is_empty() { return ("browser", "browser") }
+    } else {
+        if shell("command -v open > /dev/null 2>&1 && command -v lsappinfo > /dev/null 2>&1", "", 10).code != 0 {
+            fail octo.body.Refused { why: "opening a web address is built in for macOS only. Elsewhere the person can give their own way in octo.toml: [desk] go = \"a command that opens {url}\"" }
+        }
+        let inside = cfg.desk_open.trim().is_empty() && !aim.id.is_empty() && octo.reflex.is_browser(aim.id)
+        let ran = shell(if inside { "open -b '${aim.id}' '$url' 2>&1" } else { "open '$url' 2>&1" }, "", 20)
+        if ran.code != 0 { fail octo.body.Refused { why: "the address could not be opened: ${octo.reflex.one_line(ran.out, 200)}" } }
+        if inside {
+            let _ = desk_bring(aim.id)
+            // A page takes a moment to arrive.
+            let _ = shell("sleep 1.5", "", 5)
+            return (aim.name.clone(), aim.id.clone())
+        }
+    }
+    // Whichever app took the address is in front now: it becomes the tentacles' app.
+    let id: str = shell("i=0; while [ $$i -lt 40 ]; do f=\"$$($FRONT)\"; [ -n \"$$f\" ] && [ \"$$f\" != '$prev' ] && { echo \"$$f\"; exit 0; }; sleep 0.15; i=$$((i+1)); done; exit 1", "", 20).out.trim().clone()
+    if !octo.reflex.app_id_ok(id) { fail octo.body.Refused { why: "the address was handed to the system, but no browser came to the front" } }
+    let name: str = shell("lsappinfo info -only name \"$$(lsappinfo front 2>/dev/null)\" 2>/dev/null | cut -d '\"' -f 4", "", 10).out.trim().clone()
+    let _ = shell("sleep 1.5", "", 5)
+    (if octo.reflex.app_name_ok(name) { name } else { id.clone() }, id)
+}
+
+priv const REFUSED_TWICE: str = "the desktop tool refused the last two steps, so the tentacles stop acting in this task. Do not try again: tell the person what was refused and why"
+
+priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: str) -> str needs { std.sys.Process, std.sys.Clock, octo.body.Person } fails { octo.body.Refused } {
     let why = desk_ready(cfg)
     if !why.is_empty() { fail octo.body.Refused { why } }
     if cfg.mode == "read-only" { fail octo.body.Refused { why: "read-only mode: nothing on the desktop may be changed" } }
@@ -462,24 +621,24 @@ priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, words: str) -> str ne
         return "waited $pause s"
     }
     let app = octo.reflex.open_of(words)
-    let action = if app.is_empty() { octo.reflex.action_of(words) } else { "" }
-    if app.is_empty() && action.is_empty() { fail octo.body.Refused { why: "that is not one of the exact action forms" } }
+    let url = if app.is_empty() { octo.reflex.go_of(words) } else { "" }
+    let inside = app.is_empty() && url.is_empty()
+    let action = if inside { octo.reflex.action_of(words) } else { "" }
+    if inside && action.is_empty() { fail octo.body.Refused { why: "that is not one of the exact action forms" } }
     let aim = aim_get(st)
-    if app.is_empty() && aim.id.is_empty() { fail octo.body.Refused { why: NO_APP } }
+    if inside && aim.id.is_empty() { fail octo.body.Refused { why: NO_APP } }
     // The person's yes is not asked for a third time when the tool has just refused twice.
-    if app.is_empty() && aim.refused >= 2 { fail octo.body.Refused { why: "the desktop tool refused the last two steps the person had allowed, so the tentacles stop acting in this task. Do not try again: tell the person what was refused and why" } }
-    if cfg.mode != "auto" || cfg.desk_ask {
-        let place = if app.is_empty() { ", in ${aim.name}" } else { "" }
-        octo.body.Person.tell("A tentacle wants to act on your desktop$place:\n  ${words.trim()}")
-        let said = octo.body.Person.ask("Allow this action? [y/N]")
-        let yes = match said {
-            .Some(t) => {
-                let v = std.text.lower(t.trim())
-                v == "y" || v == "yes"
-            },
-            .None => false,
-        }
-        if !yes { fail octo.body.Refused { why: "the person did not allow it" } }
+    if inside && aim.refused >= 2 { fail octo.body.Refused { why: REFUSED_TWICE } }
+    // Who is asked. In ask mode, the person, about every action. In auto mode, about the serious
+    // ones; `ask = "always"` and `ask = "never"` are the person's own choice for auto mode.
+    let every = cfg.mode != "auto" || cfg.desk_ask == "always"
+    let never = cfg.mode == "auto" && cfg.desk_ask == "never"
+    let risk = if every || never { "" } else { octo.reflex.desk_risk(words, aim.name, aim.field, task) }
+    let place = if inside { ", in ${aim.name}" } else { "" }
+    let asked = never
+    if every || !risk.is_empty() {
+        if !desk_yes(place, words, risk) { fail octo.body.Refused { why: "the person did not allow it" } }
+        asked = true
     }
     // The person has just answered in the app that is in front: the keyboard goes back there.
     let prev = desk_front()
@@ -489,13 +648,38 @@ priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, words: str) -> str ne
         desk_back(cfg, prev, id)
         return "$app is open. Every look and every action now goes to $app."
     }
+    if !url.is_empty() {
+        let went = desk_go(cfg, url, aim, prev)?
+        aim_set(st, went.0, went.1)
+        desk_back(cfg, prev, went.1)
+        return "opened $url in ${went.0}. Every look and every action now goes to ${went.0}. The page may still be arriving: look with tentacle_see, and  wait 2  first if it comes back empty."
+    }
     if !desk_aim(cfg, aim) { fail octo.body.Refused { why: "${aim.name} could not be brought to the front" } }
-    let got: Result<str, octo.body.Refused> = try desk_step(cfg, aim, words, action, false, 0, 0)
+    let got = desk_step(cfg, aim, words, action, false, 0, 0, asked)
+    let held = match got {
+        .Hold(w) => w.clone(),
+        _ => "",
+    }
+    if !held.is_empty() && !asked {
+        // The step turned out to be one to ask about. The person answers in the app octo runs in.
+        desk_back(cfg, prev, aim.id)
+        if !desk_yes(place, words, held) { fail octo.body.Refused { why: "the person did not allow it" } }
+        if !desk_aim(cfg, aim) { fail octo.body.Refused { why: "${aim.name} could not be brought to the front" } }
+        got = desk_step(cfg, aim, words, action, false, 0, 0, true)
+    }
     desk_back(cfg, prev, aim.id)
-    aim_refused(st, got.is_err())
     match got {
-        .Ok(text) => text,
-        .Err(e) => fail octo.body.Refused { why: e.why.clone() },
+        .Did(text) => {
+            aim_after(st, false, octo.reflex.field_after(words, aim.field))
+            text
+        },
+        .Tool(why) => {
+            aim_after(st, true, "")
+            fail octo.body.Refused { why }
+        },
+        // octo's own no (a name nothing carries, two controls of one name) is not the tool's.
+        .Gate(why) => fail octo.body.Refused { why },
+        .Hold(why) => fail octo.body.Refused { why: "not done: $why, and nobody said yes" },
     }
 }
 
@@ -570,8 +754,9 @@ priv fn desk_act_at(cfg: Config, st: std.sync.Mutex<DeskAim>, words: str, x: u64
     if target.is_empty() || action.is_empty() { fail octo.body.Refused { why: "only a click can be placed by sight" } }
     let aim = aim_get(st)
     if aim.id.is_empty() { fail octo.body.Refused { why: NO_APP } }
-    if aim.refused >= 2 { fail octo.body.Refused { why: "the desktop tool refused the last two steps the person had allowed, so the tentacles stop acting in this task. Do not try again: tell the person what was refused and why" } }
-    if cfg.mode != "auto" || cfg.desk_ask {
+    if aim.refused >= 2 { fail octo.body.Refused { why: REFUSED_TWICE } }
+    // A place found by sight cannot be checked by its name, so it is asked about in auto mode too.
+    if !(cfg.mode == "auto" && cfg.desk_ask == "never") {
         octo.body.Person.tell("A tentacle wants to act on your desktop, in ${aim.name}:\n  ${words.trim()}\n  No control there has that name, so the place to click was found by sight in a picture of the window (${x / 100}% across, ${y / 100}% down) and looked at again in a close-up. It can still be wrong.")
         let said = octo.body.Person.ask("Allow this action? [y/N]")
         let yes = match said {
@@ -585,12 +770,19 @@ priv fn desk_act_at(cfg: Config, st: std.sync.Mutex<DeskAim>, words: str, x: u64
     }
     let prev = desk_front()
     if !desk_aim(cfg, aim) { fail octo.body.Refused { why: "${aim.name} could not be brought to the front" } }
-    let got: Result<str, octo.body.Refused> = try desk_step(cfg, aim, words, action, true, x, y)
+    let got = desk_step(cfg, aim, words, action, true, x, y, true)
     desk_back(cfg, prev, aim.id)
-    aim_refused(st, got.is_err())
     match got {
-        .Ok(text) => text,
-        .Err(e) => fail octo.body.Refused { why: e.why.clone() },
+        .Did(text) => {
+            aim_after(st, false, "")
+            text
+        },
+        .Tool(why) => {
+            aim_after(st, true, "")
+            fail octo.body.Refused { why }
+        },
+        .Gate(why) => fail octo.body.Refused { why },
+        .Hold(why) => fail octo.body.Refused { why: "not done: $why" },
     }
 }
 
@@ -604,7 +796,7 @@ pub fn desk_status(cfg: Config) -> Vec<str> needs { std.sys.Process, std.sys.Clo
     }
     out.push("installed at $path (${shell("'$path' --version 2>/dev/null | head -1", "", 10).out.trim()})")
     if desk_locked() { out.push("the screen is locked right now: the tentacles neither look nor act until it is unlocked") }
-    let child = match wire_open(path, false) {
+    let child = match wire_open(path, false, false) {
         .Some(c) => c,
         .None => {
             out.push("its tool server did not start")
@@ -644,7 +836,8 @@ priv fn desk_op(status: str, op: str) -> bool fails { std.json.Bad } {
 }
 
 /// The tentacles' gate.
-pub layer Desk.Live(cfg: Config): octo.body.Desk needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
+/// `task` is the person's own request: an address that holds only their words is routine.
+pub layer Desk.Live(cfg: Config, task: str): octo.body.Desk needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
     let st: std.sync.Mutex<DeskAim> = aim_new()
     let kept: std.sync.Mutex<DeskSeen> = seen_new()
 
@@ -653,7 +846,7 @@ pub layer Desk.Live(cfg: Config): octo.body.Desk needs { std.sys.Process, std.sy
     fn act(action: str) -> str fails { octo.body.Refused } {
         // What was seen before an action says nothing about the screen after it.
         seen_set(kept, "", "")
-        desk_act(cfg, st, action)?
+        desk_act(cfg, st, task, action)?
     }
     fn picture() -> str fails { octo.body.Refused } { desk_picture(cfg, st, kept)? }
     fn close_up(x: u64, y: u64) -> str fails { octo.body.Refused } { desk_close_up(cfg, st, x, y)? }

@@ -39,3 +39,56 @@ test "what the transcriber printed becomes one line of words" {
     assert ear_words("type milk and then save it...\n") == "type milk and then save it"
     assert ear_words("type milk…") == "type milk" && ear_words("Save it.") == "Save it." && ear_words("...") == ""
 }
+
+priv fn heard_word(h: Heard) -> str {
+    match h {
+        .Nothing => "nothing",
+        .Stop => "stop",
+        .Off => "off",
+        .Closed(why) => "closed: $why",
+        .Task(t) => "task: $t",
+    }
+}
+
+test "a heard line is a task, a stop, a wish to close the ear, or nothing" {
+    assert heard_word(heard_as("Search for flights to Vietnam.\n", "")) == "task: Search for flights to Vietnam."
+    // The few fixed commands, however the recogniser dressed them.
+    assert heard_word(heard_as("Stop.", "")) == "stop" && heard_word(heard_as("cancel that", "")) == "stop" && heard_word(heard_as(" Never mind! ", "")) == "stop"
+    assert heard_word(heard_as("Stop listening.", "")) == "off" && heard_word(heard_as("close the ear", "")) == "off"
+    // A stray sound is not an instruction: one word alone, nothing at all, a recogniser's own note.
+    assert heard_word(heard_as("Okay.", "")) == "nothing" && heard_word(heard_as("uh", "")) == "nothing"
+    assert heard_word(heard_as("", "")) == "nothing" && heard_word(heard_as("...", "")) == "nothing"
+    assert heard_word(heard_as("[BLANK_AUDIO]", "")) == "nothing" && heard_word(heard_as("(silence)", "")) == "nothing"
+    // What was heard never becomes a slash command.
+    assert heard_word(heard_as("/mode auto now", "")) == "task: mode auto now"
+    // The loop's own report that the recorder failed.
+    assert heard_word(heard_as("!closed no such device", "")) == "closed: no such device"
+}
+
+test "with a wake word only what starts with it counts, and the word is taken off" {
+    assert heard_word(heard_as("Octo, search for flights to Vietnam.", "octo")) == "task: search for flights to Vietnam."
+    assert heard_word(heard_as("search for flights to Vietnam", "octo")) == "nothing"
+    assert heard_word(heard_as("we could ask octo to search for flights", "octo")) == "nothing"
+    assert heard_word(heard_as("Octo stop.", "octo")) == "stop" && heard_word(heard_as("stop", "octo")) == "nothing"
+    assert heard_word(heard_as("octo, stop listening", "octo")) == "off"
+    assert heard_word(heard_as("Hey Octo: open the notes app", "hey octo")) == "task: open the notes app"
+    assert heard_word(heard_as("octo", "octo")) == "nothing" && heard_word(heard_as("octo open", "octo")) == "nothing"
+}
+
+test "the open ear's loop is plain shell, with the person's values in their places" {
+    let rec = ear_utterance("-f avfoundation -i :default", 35, 1000)
+    assert rec.contains("ffmpeg -hide_banner -nostdin -nostats -loglevel info -f avfoundation -i :default -af silencedetect=noise=-35dB:d=1.0 -ar 16000")
+    assert ear_utterance("-f pulse -i default", 40, 1500).contains("silencedetect=noise=-40dB:d=1.5 ") && !rec.contains("@")
+    // The shell's own dollars are untouched.
+    assert rec.contains("-y \"$$wav\" 2> \"$$ev\"") && rec.contains("rec=$$!; i=0")
+    let own = ear_own(ear_fill("my-recorder {wav}", "/tmp/octo-ear.abc/heard.wav"))
+    assert own.contains("{ my-recorder '/tmp/octo-ear.abc/heard.wav' ; } 2> \"$$err\"")
+    let script = ear_loop("/tmp/octo-ear.abc", own, ear_fill("my-words {wav}", "/tmp/octo-ear.abc/heard.wav"))
+    assert script.starts_with("dir='/tmp/octo-ear.abc'\n") && !script.contains("@")
+    assert script.contains("{ my-words '/tmp/octo-ear.abc/heard.wav' ; } 2>> \"$$err\"")
+    // It leaves when octo does, takes its folder with it, and deletes each recording once it is text.
+    assert script.contains("kill -0 \"$$OCTO_PID\"") && script.contains("trap 'rm -rf \"$$dir\"' EXIT") && script.contains("rm -f \"$$wav\"\n")
+    assert script.contains("printf '%s\\n' \"$$words\" >> \"$$dir/heard\"")
+    // The microphone is the person's to name.
+    assert ear_record_from("-f avfoundation -i :2", 30).contains(" -f avfoundation -i :2 -t 30 ") && ear_source("Linux") == "-f pulse -i default"
+}

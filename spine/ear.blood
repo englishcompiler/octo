@@ -4,10 +4,13 @@
 /// processor, with no network.
 ///
 /// The rules this file keeps:
-///   - only the person opens the ear (`/listen`, `--listen`). No model has a tool for it, and no
-///     limb can start a process, so nothing the brain says can switch the microphone on
-///   - what was heard comes back as text for the person to read; this file sends it nowhere
-///   - the recording is one temporary file, removed as soon as it has been turned into text
+///   - only the person opens the ear (`/listen`, `--listen`, or switching the tentacles on in a
+///     chat). No model has a tool for it, and no limb can start a process, so nothing the brain
+///     says can switch the microphone on
+///   - what was heard comes back as text; this file sends it nowhere. The screen shows it and
+///     hands it to the chat as the person's next task
+///   - a recording is one temporary file, removed as soon as it has been turned into text
+///   - the ear kept open is one small shell loop. It leaves when octo does
 namespace octo.spine
 
 /// What `octo ear install` builds: a small command-line program around Telegram's engine, at one
@@ -48,7 +51,8 @@ pub fn ear_lines(cfg: Config) -> (str, str) needs { std.sys.Process } {
     let own_record: str = cfg.ear_record.trim().clone()
     let own_transcribe: str = cfg.ear_transcribe.trim().clone()
     let os: str = shell("uname -s", "", 10).out.trim().clone()
-    let record = if own_record.is_empty() { octo.reflex.ear_record_line(os, cfg.ear_seconds) } else { own_record }
+    let source = if cfg.ear_source.is_empty() { octo.reflex.ear_source(os) } else { cfg.ear_source.clone() }
+    let record = if own_record.is_empty() { octo.reflex.ear_record_from(source, cfg.ear_seconds) } else { own_record }
     let transcribe = if own_transcribe.is_empty() { octo.reflex.ear_transcribe_line(ear_program(), ear_dir(), cfg.ear_pack, cfg.ear_lang) } else { own_transcribe }
     (record, transcribe)
 }
@@ -145,4 +149,66 @@ pub fn ear_hear(cfg: Config) -> str needs { std.sys.Process, std.sys.Clock, octo
     let words = octo.reflex.ear_words(r.out)
     if words.is_empty() { fail octo.body.Refused { why: "no words were heard. If the system asked to let your terminal use the microphone, allow it and try again" } }
     words
+}
+
+/// The ear, kept open: the folder its loop writes to, and the loop's process. An empty folder
+/// name means the ear is closed.
+pub struct EarOpen {
+    dir: str = ""
+    pid: str = ""
+}
+
+/// The file the loop adds a line to for every utterance it heard. Empty when the ear is closed.
+pub fn ear_file(e: EarOpen) -> str {
+    if e.dir.is_empty() { "" } else { "${e.dir}/heard" }
+}
+
+/// What the ear kept open still lacks. Its recorder is ffmpeg, or the person's own `[ear] listen`.
+pub fn ear_open_missing(cfg: Config) -> Vec<str> needs { std.sys.Process } {
+    let out: Vec<str> = []
+    let own: str = cfg.ear_listen.trim().clone()
+    if own.is_empty() {
+        if !has_program("ffmpeg") { out.push("ffmpeg is not installed; it records the microphone (macOS: brew install ffmpeg)") }
+    } else if !has_program(first_word(own)) {
+        out.push("the recorder named in [ear] listen (${first_word(own)}) is not installed")
+    }
+    for m in ear_missing(cfg) {
+        // The one-shot recorder is not the one used here.
+        if !m.starts_with("ffmpeg is not installed") && !m.starts_with("the recorder named in [ear] record") { out.push(m.clone()) }
+    }
+    out
+}
+
+/// Open the ear and keep it open: start the loop that records one utterance after another and
+/// writes down what it heard. Nothing is shown or sent here.
+pub fn ear_open(cfg: Config) -> EarOpen needs { std.sys.Process } fails { octo.body.Refused } {
+    let missing = ear_open_missing(cfg)
+    if missing.len() > 0 { fail octo.body.Refused { why: std.text.join(missing, "; ") } }
+    let lines = ear_lines(cfg)
+    let dir: str = shell("mktemp -d \"$${TMPDIR:-/tmp}/octo-ear.XXXXXX\"", "", 10).out.trim().clone()
+    if !dir.starts_with("/") || !dir.contains("/octo-ear.") { fail octo.body.Refused { why: "no temporary folder for the recordings" } }
+    let wav = "$dir/heard.wav"
+    let os: str = shell("uname -s", "", 10).out.trim().clone()
+    let source = if cfg.ear_source.is_empty() { octo.reflex.ear_source(os) } else { cfg.ear_source.clone() }
+    let record = if cfg.ear_listen.trim().is_empty() { octo.reflex.ear_utterance(source, cfg.ear_quiet, cfg.ear_pause) } else { octo.reflex.ear_own(octo.reflex.ear_fill(cfg.ear_listen, wav)) }
+    let script = octo.reflex.ear_loop(dir, record, octo.reflex.ear_fill(lines.1, wav))
+    let file = octo.reflex.ear_word("$dir/loop.sh")
+    // The loop is told which process is octo (this shell's parent), and leaves when it is gone.
+    let started = shell("printf '%s' ${octo.reflex.ear_word(script)} > $file && { OCTO_PID=$$PPID nohup sh $file > /dev/null 2>&1 & echo $$!; }", "", 10)
+    let pid: str = started.out.trim().clone()
+    if started.code != 0 || (std.num.parse_u64(pid) ?? 0) == 0 {
+        ear_clean(dir)
+        fail octo.body.Refused { why: "the ear's loop could not be started" }
+    }
+    EarOpen { dir, pid }
+}
+
+/// Close the ear: stop the loop and whatever it is running, and remove its folder.
+pub fn ear_close(e: EarOpen) needs { std.sys.Process } {
+    if e.dir.is_empty() { return }
+    let dir = octo.reflex.ear_word(e.dir)
+    if (std.num.parse_u64(e.pid) ?? 0) > 1 {
+        let _ = shell("touch $dir/stop 2>/dev/null; pkill -INT -P ${e.pid} 2>/dev/null; sleep 0.3; pkill -TERM -P ${e.pid} 2>/dev/null; kill ${e.pid} 2>/dev/null; true", "", 10)
+    }
+    ear_clean(e.dir)
 }

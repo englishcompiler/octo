@@ -1,0 +1,363 @@
+/// More of the desktop's reflexes: web addresses, what a step came to, and which steps are
+/// serious enough to ask the person about in auto mode. Pure, like the rest of `reflex/`.
+namespace octo.reflex
+
+/// A quoted run at the start of `s`: what stands inside the quotes, and what follows them. A
+/// quote inside may be written with a backslash. The first part is empty when `s` does not
+/// start with a quote, or the quote is never closed.
+pub fn quoted_head(s: str) -> (str, str) {
+    let t: str = s.trim().clone()
+    if t.len() < 2 { return ("", t) }
+    let open: u8 = t.byte(0)
+    if !(open == '"' || open == '\'' || open == '`') { return ("", t) }
+    let i: u64 = 1
+    while i < t.len() {
+        let b: u8 = t.byte(i)
+        if b == '\\' && i + 1 < t.len() {
+            i += 2
+            continue
+        }
+        if b == open {
+            let inner: str = t[1..i].clone()
+            let rest: str = t[i + 1..].clone()
+            return (std.text.replace(inner, "\\\"", "\"").clone(), rest)
+        }
+        i += 1
+    }
+    ("", t)
+}
+
+/// The host of a web address, in lower case, without a port. Empty when the address has none, or
+/// carries a name and password in front of it.
+pub fn web_host(url: str) -> str {
+    let low = std.text.lower(url.trim())
+    let from: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return "" }
+    let end: u64 = low.len()
+    for i in from..low.len() {
+        let b: u8 = low.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            end = i
+            break
+        }
+    }
+    let host: str = low[from..end].clone()
+    if host.contains("@") { return "" }
+    let colon: Option<u64> = try host.find(":")
+    let name: str = match colon {
+        .Some(at) => host[0..at].clone(),
+        .None => host.clone(),
+    }
+    if name.is_empty() || name.len() > 120 || name.starts_with(".") || name.starts_with("-") { return "" }
+    for i in 0..name.len() {
+        let b: u8 = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-') { return "" }
+    }
+    if !name.contains(".") && name != "localhost" { return "" }
+    name
+}
+
+/// Whether `url` is a plain web address: http or https, one line, a host, and nothing a shell
+/// could read as more than an address.
+pub fn web_address_ok(url: str) -> bool {
+    if url.len() < 10 || url.len() > 600 { return false }
+    for i in 0..url.len() {
+        let b: u8 = url.byte(i)
+        if b <= 32 || b >= 127 || b == '\'' || b == '"' || b == '\\' || b == '`' || b == '$' || b == '<' || b == '>' || b == '|' || b == ';' { return false }
+    }
+    !web_host(url).is_empty()
+}
+
+/// The address of the form  go "https://…". Empty when `words` is not that form.
+pub fn go_of(words: str) -> str {
+    let w: str = words.trim().clone()
+    if w.contains("\n") || !std.text.lower(w).starts_with("go ") { return "" }
+    let rest: str = w[3..].trim().clone()
+    let head = quoted_head(rest)
+    let url: str = if head.0.is_empty() { rest.clone() } else if head.1.trim().is_empty() { head.0.trim().clone() } else { return "" }
+    if web_address_ok(url) { url } else { "" }
+}
+
+/// A command line with the address, as one quoted word, put where `{url}` stands.
+pub fn go_fill(template: str, url: str) -> str {
+    let t: str = template.clone()
+    std.text.replace(t, "{url}", "'$url'")
+}
+
+/// The form  type "text" into "field": the text, and the words of the field it goes into. The
+/// field is empty for a plain  type "text". Both are empty when `words` is not a type form.
+pub fn type_parts(words: str) -> (str, str) {
+    let w: str = words.trim().clone()
+    if w.contains("\n") || !std.text.lower(w).starts_with("type ") { return ("", "") }
+    let head = quoted_head(w[5..])
+    if !head.0.is_empty() {
+        let rest: str = head.1.trim().clone()
+        if rest.is_empty() { return (head.0.clone(), "") }
+        if std.text.lower(rest).starts_with("into ") {
+            let raw: str = rest[5..].trim().clone()
+            let named = quoted_head(raw)
+            // A field written in quotes must be all that follows; one written bare is taken as it is.
+            let in_quotes = raw.starts_with("\"") || raw.starts_with("'") || raw.starts_with("`")
+            let field: str = if !in_quotes { raw.clone() } else if !named.0.is_empty() && named.1.trim().is_empty() { named.0.trim().clone() } else { "" }
+            if field.is_empty() || field.len() > 120 || head.0.len() > 256 { return ("", "") }
+            return (head.0.clone(), field)
+        }
+    }
+    let text: str = w[5..].trim().clone()
+    let n = text.len()
+    let whole_quoted = n >= 2 && ((text.starts_with("\"") && text.ends_with("\"")) || (text.starts_with("'") && text.ends_with("'")) || (text.starts_with("`") && text.ends_with("`")))
+    let plain: str = if whole_quoted { std.text.replace(text[1..n - 1].clone(), "\\\"", "\"").clone() } else { text.clone() }
+    if plain.is_empty() || plain.len() > 256 { return ("", "") }
+    (plain, "")
+}
+
+/// What a step came to, read from what the desktop tool answered.
+pub enum Outcome {
+    /// Carried out, and the tool saw it land.
+    Done,
+    /// Sent, but the tool could not see anything change. The words are its reason.
+    Unseen(str),
+    /// Not carried out. The words say why.
+    Refused(str),
+    /// Held for a Confirm on the tool's own overlay.
+    Waiting,
+}
+
+/// A refusal code of the tool's, in words. The code is kept, so it can be looked up.
+pub fn refusal_words(code: str) -> str {
+    let c = std.text.lower(code.trim())
+    if c == "stale_target" || c == "stale_context" || c == "target_changed" || c == "focus_changed" { return "the screen changed between the look and the step, so the tool dropped it ($c)" }
+    if c == "stale_observation" || c == "observation_expired" { return "the tool's last look was too old to act on ($c)" }
+    if c == "policy_denied" || c == "action_not_allowed" || c == "app_not_allowed" || c == "action_restricted" { return "the tool's own rules do not allow it ($c)" }
+    if c == "protected_entry" || c == "secure_input" || c == "protected" { return "the field is protected, such as one for a password ($c)" }
+    if c == "input_unavailable" || c == "confirmation_unavailable" { return "the tool cannot do that here ($c)" }
+    if c == "owner_reject" || c == "withdrawn" || c == "cancelled" { return "it was turned down on the tool's overlay ($c)" }
+    if c.is_empty() { "no reason given" } else { c }
+}
+
+priv fn outcome_of(text: str) -> Outcome fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    if c.bool_or("timed_out", false)? { return Outcome.Waiting }
+    let st: Option<std.json.Cursor> = c.opt_field("state")?
+    if st is .Some(state) {
+        if state.kind()? is .Object {
+            let why: str = state.str_or("refused", "")?
+            if !why.is_empty() { return Outcome.Refused(refusal_words(why)) }
+        } else if state.kind()? is .Str {
+            let s = std.text.lower(state.as_str()?)
+            if s == "reviewing" || s == "pending" || s == "planned" { return Outcome.Waiting }
+            if s == "refused" || s == "cancelled" || s == "blocked" || s == "not_dispatched" { return Outcome.Refused(refusal_words(c.str_or("reason", s)?)) }
+            if s == "completed" || s == "executed" || s == "applied" { return Outcome.Done }
+        }
+    }
+    let status = std.text.lower(c.str_or("status", "")?)
+    if status == "reviewing" || status == "pending" || status == "planned" { return Outcome.Waiting }
+    if status == "applied_unverified" { return Outcome.Unseen(c.str_or("reason", "no reason given")?) }
+    if status == "refused" || status == "blocked" || status == "cancelled" || status == "not_dispatched" || status == "superseded" { return Outcome.Refused(refusal_words(c.str_or("reason", status)?)) }
+    if status == "executed" || status == "applied" || status == "completed" || status == "already_satisfied" { return Outcome.Done }
+    let refused: str = c.str_or("refused", "")?
+    if !refused.is_empty() { return Outcome.Refused(refusal_words(refused)) }
+    Outcome.Unseen("the desktop tool's answer said neither done nor refused")
+}
+
+/// Read the tool's answer to a step. An answer that cannot be read counts as unseen, never as done.
+pub fn step_outcome(text: str) -> Outcome {
+    let got: Option<Outcome> = try outcome_of(text)
+    got ?? Outcome.Unseen("the desktop tool's answer could not be read")
+}
+
+/// The words of `text` in lower case: runs of letters and digits.
+pub fn word_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let low = std.text.lower(text)
+    let from: u64 = 0
+    let open = false
+    for i in 0..low.len() {
+        let b: u8 = low.byte(i)
+        let wordy = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 128
+        if wordy && !open {
+            from = i
+            open = true
+        } else if !wordy && open {
+            out.push(low[from..i].clone())
+            open = false
+        }
+    }
+    if open { out.push(low[from..].clone()) }
+    out
+}
+
+priv fn word_in(word: str, list: [str]) -> bool {
+    for w in list {
+        if w == word { return true }
+    }
+    false
+}
+
+/// Apps where every step waits for a yes: they run commands, change the system or hold secrets.
+priv const GUARDED_APPS: [str; 22] = ["terminal", "iterm", "ghostty", "kitty", "alacritty", "wezterm", "warp", "system settings", "system preferences", "keychain", "passwords", "1password", "bitwarden", "lastpass", "keepass", "dashlane", "disk utility", "script editor", "automator", "shortcuts", "wallet", "migration assistant"]
+
+/// Whether every step in the app called `name` is asked about, in auto mode too.
+pub fn app_guarded(name: str) -> bool {
+    let n = std.text.lower(name.trim())
+    for g in GUARDED_APPS {
+        if n.contains(g) { return true }
+    }
+    false
+}
+
+/// Words on a control that mean pressing it sends, spends, removes, saves, installs or signs in.
+priv const SERIOUS_WORDS: [str; 86] = ["send", "submit", "post", "publish", "share", "reply", "forward", "tweet", "comment", "delete", "remove", "erase", "trash", "discard", "clear", "reset", "format", "wipe", "empty", "buy", "pay", "purchase", "order", "checkout", "subscribe", "unsubscribe", "donate", "transfer", "book", "reserve", "bid", "confirm", "agree", "accept", "allow", "authorize", "authorise", "grant", "approve", "install", "uninstall", "update", "upgrade", "save", "overwrite", "replace", "apply", "upload", "download", "import", "export", "merge", "commit", "push", "deploy", "run", "execute", "quit", "restart", "shutdown", "logout", "login", "signin", "signup", "register", "unlock", "password", "passcode", "payment", "paste", "print", "call", "dial", "follow", "unfollow", "like", "join", "invite", "vote", "rate", "block", "report", "ok", "yes", "continue", "proceed"]
+
+priv const SERIOUS_PHRASES: [str; 14] = ["sign in", "sign up", "sign out", "log in", "log out", "log off", "shut down", "add to cart", "add to bag", "place order", "check out", "don't save", "move to", "turn off"]
+
+/// Why pressing the control called `name` is serious. Empty when it is routine.
+pub fn name_risk(name: str) -> str {
+    let low = std.text.lower(name)
+    for p in SERIOUS_PHRASES {
+        if low.contains(p) { return "\"$p\" is on the control" }
+    }
+    for w in word_list(name) {
+        if word_in(w, SERIOUS_WORDS) { return "\"$w\" is on the control" }
+    }
+    ""
+}
+
+/// Words on a field that mean what is typed into it is a secret.
+priv const SECRET_WORDS: [str; 14] = ["password", "passcode", "passphrase", "pin", "cvv", "cvc", "card", "otp", "secret", "token", "ssn", "security", "verification", "iban"]
+
+/// Why typing into the field called `name`, with the role `role`, is serious. Empty when routine.
+pub fn field_risk(name: str, role: str, protected: bool) -> str {
+    if protected || std.text.lower(role).contains("secure") { return "the field is a protected one, such as one for a password" }
+    for w in word_list(name) {
+        if word_in(w, SECRET_WORDS) { return "\"$w\" is on the field" }
+    }
+    ""
+}
+
+/// Fields where Enter runs a search or opens an address, and sends nothing to anybody.
+priv const SEARCH_WORDS: [str; 9] = ["search", "address", "find", "filter", "url", "location", "query", "lookup", "omnibox"]
+
+/// Whether the field called `name` is one to search or go somewhere with.
+pub fn field_searches(name: str) -> bool {
+    for w in word_list(name) {
+        if word_in(w, SEARCH_WORDS) { return true }
+    }
+    false
+}
+
+/// Keys that only move about or look: nothing is sent, saved or removed by them.
+priv const CALM_KEYS: [str; 14] = ["tab", "escape", "esc", "up", "down", "left", "right", "pageup", "pagedown", "home", "end", "f5", "shift+tab", "ctrl+tab"]
+
+/// With cmd: go to the address bar, new tab, find, reload, select all, copy, back, forward,
+/// new window, zoom, and moving about.
+priv const CALM_CMD: [str; 20] = ["l", "t", "f", "r", "a", "c", "n", "[", "]", "+", "-", "=", "0", "up", "down", "left", "right", "g", "1", "2"]
+
+/// Why pressing the keys of  press <key>+<key>  is serious. Empty when routine. `field` is the
+/// field the tentacles last typed into, when nothing was done since.
+pub fn keys_risk(words: str, field: str) -> str {
+    let w: str = words.trim().clone()
+    if !std.text.lower(w).starts_with("press ") { return "" }
+    let keys: Vec<str> = []
+    let rest: str = w[6..].clone()
+    for k in rest.split("+") {
+        let key: str = k.trim().clone()
+        keys.push(std.text.lower(key))
+    }
+    let chord = std.text.join(keys, "+")
+    if word_in(chord, CALM_KEYS) { return "" }
+    if chord == "enter" || chord == "return" {
+        if field_searches(field) { return "" }
+        return "Enter can send or submit, and octo cannot see where the cursor is"
+    }
+    if keys.len() == 2 && (keys[0] == "cmd" || keys[0] == "command" || keys[0] == "meta" || keys[0] == "super") && word_in(keys[1], CALM_CMD) { return "" }
+    if keys.len() == 2 && (keys[0] == "alt" || keys[0] == "option") && (keys[1] == "left" || keys[1] == "right" || keys[1] == "up" || keys[1] == "down") { return "" }
+    "these keys can save, close, remove or send something"
+}
+
+/// Hosts a web search goes to. An address there carries only what the person asked for (see
+/// `go_risk`), so opening it tells nobody anything new.
+priv const SEARCH_HOSTS: [str; 10] = ["google.com", "bing.com", "duckduckgo.com", "brave.com", "startpage.com", "ecosia.org", "kagi.com", "wikipedia.org", "youtube.com", "github.com"]
+
+priv const ADDRESS_WORDS: [str; 16] = ["search", "results", "query", "find", "web", "html", "htm", "index", "maps", "images", "news", "videos", "wiki", "www", "watch", "all"]
+
+/// Why opening the address `url` is serious, given the words of the person's own request.
+/// Empty when routine: the address goes to a search site or to a site the person named, and
+/// holds no word the person did not say. An address is how something read on the screen could
+/// be carried out of the machine, so one built from anything else is shown to the person first.
+pub fn go_risk(url: str, task: str) -> str {
+    let host = web_host(url)
+    if host.is_empty() { return "it is not a plain web address" }
+    let said = word_list(task)
+    let low_task = std.text.lower(task)
+    let bare: str = if host.starts_with("www.") { host[4..].clone() } else { host.clone() }
+    let known = false
+    for h in SEARCH_HOSTS {
+        if bare == h || bare.ends_with(".$h") { known = true }
+    }
+    if !known && !low_task.contains(bare) { return "the site $host is not one you named, nor a search site" }
+    let low = std.text.lower(url.trim())
+    let after: Option<u64> = try low.find(host)
+    let tail: str = match after {
+        .Some(at) => low[at + host.len()..].clone(),
+        .None => "",
+    }
+    let short: u64 = 0
+    for w in word_list(tail) {
+        if w.len() < 3 {
+            short += 1
+            continue
+        }
+        if word_in(w, ADDRESS_WORDS) || said.contains(w) { continue }
+        return "the address holds \"$w\", which is not in what you asked for"
+    }
+    if short > 10 { return "the address holds more than a search needs" }
+    ""
+}
+
+/// Why one desktop action is serious enough to ask about in auto mode. Empty when it is routine.
+/// `app` is the app the tentacles work in, `field` the field they last typed into (when nothing
+/// was done since), `task` the person's own request. A click is judged again, by the full name of
+/// the control it lands on, once that is known (`name_risk`).
+pub fn desk_risk(words: str, app: str, field: str, task: str) -> str {
+    let w: str = words.trim().clone()
+    let low = std.text.lower(w)
+    let opened = open_of(w)
+    if !opened.is_empty() {
+        if app_guarded(opened) { return "$opened can run commands, change the system or show secrets" }
+        return ""
+    }
+    if wait_of(w) > 0 || low.starts_with("scroll ") { return "" }
+    if app_guarded(app) { return "every step in $app is asked about" }
+    let url = go_of(w)
+    if !url.is_empty() { return go_risk(url, task) }
+    if low.starts_with("right click ") { return "" }
+    let target = click_target(w)
+    if !target.is_empty() { return name_risk(target) }
+    if low.starts_with("type ") {
+        let parts = type_parts(w)
+        return field_risk(parts.1, "", false)
+    }
+    if low.starts_with("press ") { return keys_risk(w, field) }
+    ""
+}
+
+/// Words in the way a system names a browser (on macOS its bundle id).
+priv const BROWSER_IDS: [str; 14] = ["safari", "chrome", "firefox", "edgemac", "brave", "thebrowser", "opera", "vivaldi", "chromium", "zen", "duckduckgo", "orion", "librewolf", "waterfox"]
+
+/// Whether the app the system knows as `id` is a web browser.
+pub fn is_browser(id: str) -> bool {
+    let low = std.text.lower(id)
+    for b in BROWSER_IDS {
+        if low.contains(b) { return true }
+    }
+    false
+}
+
+/// The field the tentacles' cursor is known to sit in after a step that worked: the one a
+/// `type … into` named. Scrolling and waiting leave it where it was (`keep`); anything else
+/// may have moved it, so it is forgotten.
+pub fn field_after(words: str, before: str) -> str {
+    let low = std.text.lower(words.trim())
+    if low.starts_with("scroll ") || wait_of(words) > 0 { return before.clone() }
+    type_parts(words).1
+}

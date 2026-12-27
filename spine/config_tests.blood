@@ -153,9 +153,10 @@ test "the ear's settings: a known pack, language codes, a capped length, the per
 test "the tentacles' settings: off and asking unless said otherwise, the person's own way to open an app" {
     let base = "[body]\nbrain = \"a\"\n[models.a]\nurl = \"http://127.0.0.1:1/v1\"\n"
     let d = Config.parse(base)?
-    assert !d.desk_on && d.desk_ask && d.desk_cmd == "deskdive" && d.desk_open == ""
+    assert !d.desk_on && d.desk_ask == "serious" && d.desk_review == "octo" && d.desk_cmd == "deskdive" && d.desk_open == "" && d.desk_go == ""
     let own = Config.parse("${base}[desk]\nenabled = true\nask = false\nopen = \" wmctrl -a {app} \"\n")?
-    assert own.desk_on && !own.desk_ask && own.desk_open == "wmctrl -a {app}"
+    // The older true and false still mean every action and none.
+    assert own.desk_on && own.desk_ask == "never" && own.desk_open == "wmctrl -a {app}"
 }
 
 test "a model can be marked as one that reads pictures" {
@@ -169,4 +170,24 @@ test "a model can be marked as one that reads pictures" {
     assert desk_vision(blind).contains("vision = true")
     let far = Config.parse("[body]\nbrain = \"a\"\ntentacle_see = \"a\"\n[models.a]\nurl = \"https://api.example.com/v1\"\nvision = true\n")?
     assert desk_vision(far).contains("not sent anywhere else")
+}
+
+test "the open ear's settings: how quiet is silence, how long a pause, a wake word, the microphone" {
+    let d = Config.parse("[body]\nbrain = \"b\"\n[models.b]\nurl = \"http://x/v1\"\nmodel = \"m\"\n")?
+    assert d.ear_quiet == 35 && d.ear_pause == 1000 && d.ear_wake == "" && d.ear_listen == "" && d.ear_source == "" && d.ear_with_desk && !d.ear_on
+    let own = Config.parse("[body]\nbrain = \"b\"\n[models.b]\nurl = \"http://x/v1\"\nmodel = \"m\"\n[ear]\nquiet = 45\npause = 1500\nwake = \"Octo\"\nlisten = \"rec {wav}\"\nsource = \"-f avfoundation -i :2\"\nwith_desk = false\n")?
+    assert own.ear_quiet == 45 && own.ear_pause == 1500 && own.ear_listen == "rec {wav}" && own.ear_source == "-f avfoundation -i :2" && !own.ear_with_desk
+    assert std.text.lower(own.ear_wake) == "octo"
+    // Out of range is brought back in range.
+    let odd = Config.parse("[body]\nbrain = \"b\"\n[models.b]\nurl = \"http://x/v1\"\nmodel = \"m\"\n[ear]\nquiet = 5\npause = 60000\n")?
+    assert odd.ear_quiet == 10 && odd.ear_pause == 5000
+}
+
+test "how often the tentacles ask: serious steps, every step, or none" {
+    let base = "[body]\nbrain = \"b\"\n[models.b]\nurl = \"http://x/v1\"\nmodel = \"m\"\n[desk]\n"
+    assert Config.parse("${base}ask = \"always\"\n")?.desk_ask == "always" && Config.parse("${base}ask = \"serious\"\n")?.desk_ask == "serious"
+    // The setting of earlier versions still reads: true asked every time, false never.
+    assert Config.parse("${base}ask = true\n")?.desk_ask == "always" && Config.parse("${base}ask = false\n")?.desk_ask == "never"
+    assert Config.parse("${base}review = \"tool\"\ngo = \"my-opener {url}\"\n")?.desk_review == "tool" && Config.parse("${base}go = \"my-opener {url}\"\n")?.desk_go == "my-opener {url}"
+    assert (try Config.parse("${base}ask = \"sometimes\"\n")).is_err() && (try Config.parse("${base}review = \"nobody\"\n")).is_err()
 }

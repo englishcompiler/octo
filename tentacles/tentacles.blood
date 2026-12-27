@@ -199,14 +199,15 @@ pub fn act(instruction: str) -> str needs { octo.body.Voice, octo.body.Desk, oct
                 }
                 octo.body.Ledger.note("tentacle_act", "found \"${octo.reflex.one_line(target, 60)}\" by sight, and saw it again in a close-up")
                 let done = octo.body.Desk.act_at(form, place[0], place[1]) catch {
-                    octo.body.Refused { why } => return "refused by the gate: $why",
+                    octo.body.Refused { why } => return if why.starts_with("not done") { why.clone() } else { "refused by the gate: $why" },
                 }
-                return "did: $form\n${octo.reflex.clip(done, 1200)}\nThe screen may have changed: look again with tentacle_see before the next action."
+                return "$form\n${octo.reflex.clip(done, 1200)}\nThe screen may have changed: look again with tentacle_see before the next action."
             }
         }
     }
     let done = octo.body.Desk.act(form) catch {
-        octo.body.Refused { why } => return "refused by the gate: $why",
+        // A step the desktop tool dropped says so itself; anything else is the gate's own no.
+        octo.body.Refused { why } => return if why.starts_with("not done") { why.clone() } else { "refused by the gate: $why" },
     }
-    "did: $form\n${octo.reflex.clip(done, 1200)}\nThe screen may have changed: look again with tentacle_see before the next action."
+    "$form\n${octo.reflex.clip(done, 1200)}\nThe screen may have changed: look again with tentacle_see before the next action."
 }

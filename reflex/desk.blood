@@ -3,7 +3,7 @@
 namespace octo.reflex
 
 /// The forms a desktop action may take. The brain may write one itself; a tentacle's model must.
-pub const ACTION_FORMS: str = "open \"<the name of an app>\"   (always first: the tentacles work in one app at a time)\nclick \"<the words on the control>\"\ndouble click \"<the words on the control>\"\nright click \"<the words on the control>\"\ntype \"<the text to type>\"\npress <key>  or  press <key>+<key>   (for example: press Enter, press cmd+s)\nscroll down <1 to 20>  or  scroll up <1 to 20>\nwait <1 to 5>   (seconds)"
+pub const ACTION_FORMS: str = "open \"<the name of an app>\"   (the tentacles work in one app at a time)\ngo \"<a web address that starts with https://>\"   (opens it in the browser; for a web search, a search address such as https://www.google.com/search?q=words+to+find)\nclick \"<the words on the control>\"   (when several controls carry those words, add which one: click \"Save\" 2)\ndouble click \"<the words on the control>\"\nright click \"<the words on the control>\"\ntype \"<the text>\" into \"<the words on the field>\"   (clicks the field first, then types)\ntype \"<the text to type>\"   (goes wherever the cursor already is)\npress <key>  or  press <key>+<key>   (for example: press Enter, press cmd+s)\nscroll down <1 to 20>  or  scroll up <1 to 20>\nwait <1 to 5>   (seconds)"
 
 priv fn unquote(s: str) -> str {
     let t: str = s.trim().clone()
@@ -47,7 +47,7 @@ pub fn open_of(words: str) -> str {
 
 /// Whether `words` is an action in one of the exact forms: opening an app, or one step in it.
 pub fn exact_action(words: str) -> bool {
-    !open_of(words).is_empty() || wait_of(words) > 0 || !action_of(words).is_empty()
+    !open_of(words).is_empty() || !go_of(words).is_empty() || wait_of(words) > 0 || !action_of(words).is_empty()
 }
 
 /// The words a click names its control with. Empty when `words` is not one of the click forms.
@@ -56,8 +56,31 @@ pub fn click_target(words: str) -> str {
     if w.contains("\n") { return "" }
     let low = std.text.lower(w)
     let rest: str = if low.starts_with("double click ") { w[13..].clone() } else if low.starts_with("right click ") { w[12..].clone() } else if low.starts_with("click ") { w[6..].clone() } else { return "" }
-    let what: str = unquote(rest).trim().clone()
+    let what: str = click_words(rest).0
     if what.is_empty() || what.len() > 120 { "" } else { what }
+}
+
+/// What follows a click's verb: what the control is called and, when several are called that,
+/// which one (`click "Save" 2`). The number is 0 when none is given.
+priv fn click_words(rest: str) -> (str, u64) {
+    let head = quoted_head(rest)
+    if !head.0.is_empty() {
+        let tail: str = head.1.trim().clone()
+        if tail.is_empty() { return (head.0.trim().clone(), 0) }
+        let n = whole(tail)
+        if n >= 1 && n <= 20 && "$n" == tail { return (head.0.trim().clone(), n) }
+    }
+    (unquote(rest).trim().clone(), 0)
+}
+
+/// Which of several controls with the same name a click means: 1 for the first. 0 when the
+/// click names no number.
+pub fn click_pick(words: str) -> u64 {
+    let w: str = words.trim().clone()
+    if w.contains("\n") { return 0 }
+    let low = std.text.lower(w)
+    let rest: str = if low.starts_with("double click ") { w[13..].clone() } else if low.starts_with("right click ") { w[12..].clone() } else if low.starts_with("click ") { w[6..].clone() } else { return 0 }
+    click_words(rest).1
 }
 
 /// One control found in the tool's list: its number there, how the list describes it, and
@@ -65,6 +88,9 @@ pub fn click_target(words: str) -> str {
 pub struct Spot {
     node: u64 = 0
     what: str = ""
+    name: str = ""
+    role: str = ""
+    protected: bool = false
     x: i64 = 0
     y: i64 = 0
     w: i64 = 0
@@ -81,17 +107,57 @@ pub enum Found {
 
 /// The control called `words` in the window the tool described. A name that matches as a whole
 /// wins over one that only contains the words; the window itself is not a control to click
-/// unless nothing else carries the name. Two controls with the same name are not guessed between.
+/// unless nothing else carries the name. Controls with the same name are told apart only where
+/// that is safe: a box that merely holds a control of the same name is not the one meant, and a
+/// control that can be pressed or typed into wins over one that cannot. Past that the tentacles
+/// do not guess: the brain is shown the candidates and names one by its number.
 pub fn control_named(snapshot: str, words: str) -> Found {
-    let got: Option<Found> = try control_in(snapshot, words)
+    control_pick(snapshot, words, 0, false)
+}
+
+/// As `control_named`. `pick` chooses among several of the same name (1 is the first, 0 none
+/// chosen); `entry` says a field to type into is wanted.
+pub fn control_pick(snapshot: str, words: str, pick: u64, entry: bool) -> Found {
+    let got: Option<Found> = try control_in(snapshot, words, pick, entry)
     got ?? Found.Not("the desktop tool's list of controls could not be read")
 }
 
-priv fn control_in(snapshot: str, words: str) -> Found fails { std.json.Bad } {
+/// Roles that can be pressed or typed into.
+priv const PRESSABLE: [str; 17] = ["button", "text field", "text area", "search field", "secure text field", "combo box", "link", "check box", "radio button", "pop up button", "menu button", "menu item", "tab", "slider", "disclosure triangle", "cell", "incrementor"]
+
+/// Roles that take typed text.
+priv const TYPEABLE: [str; 5] = ["text field", "text area", "search field", "secure text field", "combo box"]
+
+priv fn role_in(role: str, list: [str]) -> bool {
+    for r in list {
+        if r == role { return true }
+    }
+    false
+}
+
+/// Whether the control at `a` is above the one at `b` in the tool's list (its parent, or further up).
+priv fn above(ids: Vec<u64>, parents: Vec<u64>, a: u64, b: u64) -> bool {
+    let p = parents[b]
+    let hops: u64 = 0
+    while p != NO_PARENT && hops < 64 {
+        if p == ids[a] { return true }
+        let at: Option<u64> = place_of(ids, p)
+        match at {
+            .Some(j) => p = parents[j],
+            .None => break,
+        }
+        hops += 1
+    }
+    false
+}
+
+priv fn control_in(snapshot: str, words: str, pick: u64, entry: bool) -> Found fails { std.json.Bad } {
     let want = std.text.lower(words.trim())
     let spots: Vec<Spot> = []
     let names: Vec<str> = []
     let windows: Vec<bool> = []
+    let ids: Vec<u64> = []
+    let parents: Vec<u64> = []
     let it = std.json.Cursor.new(snapshot).field("semantic")?.field("nodes")?
     loop {
         let e: Option<std.json.Cursor> = it.next_elem()?
@@ -99,7 +165,7 @@ priv fn control_in(snapshot: str, words: str) -> Found fails { std.json.Bad } {
         let name = one_line(str_field(n, "name")?, 120)
         if name.is_empty() { continue }
         let role = role_words(str_field(n, "role")?)
-        let spot = Spot { node: num_field(n, "id", 0)?, what: "${if role.is_empty() { "item" } else { role.clone() }} \"$name\"" }
+        let spot = Spot { node: num_field(n, "id", 0)?, what: "${if role.is_empty() { "item" } else { role.clone() }} \"$name\"", name: name.clone(), role: role.clone(), protected: n.bool_or("protected", false)? }
         let bf: Option<std.json.Cursor> = n.opt_field("bounds")?
         if bf is .Some(bc) {
             if bc.kind()? is .Object {
@@ -109,6 +175,8 @@ priv fn control_in(snapshot: str, words: str) -> Found fails { std.json.Bad } {
                 spot.h = bc.i64_or("height", 0)?
             }
         }
+        ids.push(spot.node)
+        parents.push(num_field(n, "parent", NO_PARENT)?)
         spots.push(spot)
         names.push(std.text.lower(name))
         windows.push(role == "window")
@@ -123,8 +191,37 @@ priv fn control_in(snapshot: str, words: str) -> Found fails { std.json.Bad } {
             if windows[i] != window { continue }
             if (whole_name && names[i] == want) || (!whole_name && names[i].contains(want)) { hits.push(i) }
         }
-        if hits.len() == 1 { return Found.One(spots[hits[0]].clone()) }
-        if hits.len() > 1 { return Found.Not("${hits.len()} controls in this window are called that, and the tentacles do not guess between them") }
+        if hits.len() == 0 { continue }
+        if hits.len() > 1 {
+            // A box that holds a control of the same name is not the one meant.
+            let inner: Vec<u64> = []
+            for a in hits {
+                let holds = false
+                for b in hits {
+                    if a != b && above(ids, parents, a, b) { holds = true }
+                }
+                if !holds { inner.push(a) }
+            }
+            if inner.len() > 0 { hits = inner }
+        }
+        if hits.len() > 1 {
+            // One that can be pressed (or, for typing, typed into) wins over one that cannot.
+            let able: Vec<u64> = []
+            for a in hits {
+                let fits = if entry { role_in(spots[a].role, TYPEABLE) } else { role_in(spots[a].role, PRESSABLE) }
+                if fits { able.push(a) }
+            }
+            if able.len() > 0 { hits = able }
+        }
+        if hits.len() == 1 {
+            if pick > 1 { return Found.Not("only one control in this window is called that, so there is no number $pick") }
+            return Found.One(spots[hits[0]].clone())
+        }
+        if pick >= 1 && pick <= hits.len() { return Found.One(spots[hits[pick - 1]].clone()) }
+        let listed: Vec<str> = []
+        for i in 0..std.num.min(hits.len(), 8) { listed.push("${i + 1}) ${spots[hits[i]].what}") }
+        if pick > hits.len() { return Found.Not("there is no number $pick: ${hits.len()} controls in this window are called that: ${std.text.join(listed, ", ")}") }
+        return Found.Not("${hits.len()} controls in this window are called that: ${std.text.join(listed, ", ")}. The tentacles do not guess between them: say which one with its number after the name, for example  click \"${words.trim()}\" 2")
     }
     let some: Vec<str> = []
     for i in 0..std.num.min(spots.len(), 12) { some.push(spots[i].what.clone()) }
@@ -384,7 +481,7 @@ priv fn whole(s: str) -> u64 {
 }
 
 priv fn click(target: str, button: str, count: u64) -> str {
-    let what: str = unquote(target)
+    let what: str = click_words(target).0
     if what.is_empty() || what.len() > 120 { return "" }
     "{\"click\":{\"target\":{\"query\":${q(what)}},\"button\":\"$button\",\"count\":$count}}"
 }
@@ -399,7 +496,8 @@ pub fn action_of(words: str) -> str {
     if low.starts_with("right click ") { return click(w[12..], "right", 1) }
     if low.starts_with("click ") { return click(w[6..], "left", 1) }
     if low.starts_with("type ") {
-        let text: str = unquote(w[5..])
+        // With  into "field"  the spine clicks the field first; what is sent to type is the text alone.
+        let text: str = type_parts(w).0
         if text.is_empty() || text.len() > 256 { return "" }
         return "{\"text\":${q(text)}}"
     }
