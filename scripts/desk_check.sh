@@ -17,33 +17,54 @@ command -v python3 >/dev/null 2>&1 || { echo "desk check: python3 is not install
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 brain_pid=""
-trap '[ -n "$brain_pid" ] && kill "$brain_pid" 2>/dev/null; rm -rf "$work"' EXIT
+eye_pid=""
+trap '[ -n "$brain_pid" ] && kill "$brain_pid" 2>/dev/null; [ -n "$eye_pid" ] && kill "$eye_pid" 2>/dev/null; rm -rf "$work"' EXIT
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+eye_port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 mkdir "$work/proj"
 fail=0
 
-# run NAME SCENE MODE EXTRA-DESK-LINES ANSWERS SCRIPT-JSON
+# run NAME SCENE MODE EXTRA-DESK-LINES ANSWERS SCRIPT-JSON [EYE-JSON]
 #   -> $work/out (what the person saw), $work/told (what the brain was told), $work/state.json
+# With EYE-JSON the body has sight: a scripted eye (scripts/fake_eye.py) sits in the
+# tentacle_see slot and gives those replies, in order.
 run() {
-    name="$1"; scene="$2"; mode="$3"; extra="$4"; answers="$5"; script="$6"
+    name="$1"; scene="$2"; mode="$3"; extra="$4"; answers="$5"; script="$6"; eye="${7:-}"
     rm -f "$work/state.json" "$work/told" "$work/out"
     printf '%s' "$script" > "$work/script.json"
+    see=""; seer=""; opener="true"
+    # On the desk with several apps, opening one is what brings it to the front.
+    [ "$scene" = desk ] && opener="$here/fake_desk.py open {app}"
+    if [ -n "$eye" ]; then
+        printf '%s' "$eye" > "$work/eye.json"
+        python3 "$here/fake_eye.py" "$eye_port" "$work/eye.json" &
+        eye_pid=$!
+        see='tentacle_see = "seer"'
+        seer="[models.seer]
+url = \"http://127.0.0.1:$eye_port/v1\"
+model = \"seer\"
+vision = true
+point = \"xy\""
+    fi
     cat > "$work/octo.toml" <<TOML
 [body]
 brain = "scripted"
 hands = "none"
 legs = "none"
+$see
 [models.scripted]
 url = "http://127.0.0.1:$port/v1"
 model = "scripted"
+$seer
 [permissions]
 mode = "$mode"
 [project]
 test = "off"
 [desk]
 enabled = true
+eye = "off"
 command = "$here/fake_desk.py"
-open = "true"
+open = "$opener"
 go = "$here/fake_desk.py go {url}"
 $extra
 TOML
@@ -58,6 +79,11 @@ TOML
     kill "$brain_pid" 2>/dev/null || true
     wait "$brain_pid" 2>/dev/null || true
     brain_pid=""
+    if [ -n "$eye_pid" ]; then
+        kill "$eye_pid" 2>/dev/null || true
+        wait "$eye_pid" 2>/dev/null || true
+        eye_pid=""
+    fi
     echo "$name"
 }
 has() {  # has FILE "what it checks" "text that must be there"
@@ -202,6 +228,59 @@ echo "the app stays the tentacles' from one task to the next"
 hasnt "$work/out"  "the second task is not told to open an app first" "no app is open for the tentacles yet"
 is    "the second task typed in the app the first one opened" title "Hello"
 has   "$work/out"  "each task names the model that works"   "asks scripted"
+
+# 14. Sight. The keypad's keys carry a sign and no name: the tool lists sixteen buttons and says
+#     nothing about them. The eye says where "7" is, the gate takes the listed control at that
+#     place, the eye is shown a close-up of it, and the person is asked before the click.
+run "a button without a name is clicked by sight, after a closer look and a yes" keypad ask '' 'y
+y
+' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"click \"7\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"answer","args":{"text":"end"}}]' '["{\"x\": 155, \"y\": 324}", "yes"]'
+has   "$work/out"  "the person is told the place was found by sight"   "found by sight"
+count "$work/out"  "and is asked once for the app and once for the click" "Allow this action?" 2
+is    "the 7 key was pressed, and nothing else" keys "['7']"
+has   "$work/told" "the brain is told it was done" "click \"7\" / done"
+has   "$work/told" "and can read the display afterwards" "static text \"7\""
+
+# 15. The eye points between two keys. Both are looked at closer, nearest first; the first is not
+#     the one wanted, the second is. The click goes to the middle of that key.
+run "a place beside the key is moved onto the listed keys, and the closer look decides" keypad ask '' 'y
+y
+' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"click \"9\""}},{"tool":"answer","args":{"text":"end"}}]' '["{\"x\": 500, \"y\": 324}", "no", "yes"]'
+is    "the 9 key was pressed, not the 8 beside it" keys "['9']"
+
+# 16. A closer look that does not show the key, the eye not finding it at all, and the person's
+#     no: in each case nothing is pressed. Nobody is asked about a click that has no place to go.
+run "a closer look that does not show it stops the click" keypad ask '' 'y
+y
+' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"click \"7\""}},{"tool":"answer","args":{"text":"end"}}]' '["{\"x\": 155, \"y\": 324}", "no"]'
+is    "no key was pressed" keys ""
+count "$work/out"  "the person was asked about the app only" "Allow this action?" 1
+has   "$work/told" "the brain is told a closer look did not show it" "a closer look at that place did not show it"
+run "what the eye cannot find is not clicked" keypad ask '' 'y
+y
+' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"click \"Print\""}},{"tool":"answer","args":{"text":"end"}}]' '["{\"not_found\": true}"]'
+is    "no key was pressed" keys ""
+has   "$work/told" "the brain is told it was not found" "did not find it"
+run "the person's no stops a click found by sight" keypad ask '' 'y
+n
+' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"click \"7\""}},{"tool":"answer","args":{"text":"end"}}]' '["{\"x\": 155, \"y\": 324}", "yes"]'
+is    "no key was pressed" keys ""
+has   "$work/told" "the brain is told the person did not allow it" "did not allow it"
+
+# 17. Without an eye the same click has nowhere to go, and says how to get one.
+run "a body without sight says so" keypad ask '' 'y
+' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"click \"7\""}},{"tool":"answer","args":{"text":"end"}}]'
+is    "no key was pressed" keys ""
+has   "$work/told" "the brain is told there is no picture to look in" "no control in this window is called \"7\""
+
+# 18. A desk with several apps. A web address opened from an app that is not a browser lands in
+#     the browser, and the browser is where the tentacles look next.
+run "an address opened from another app moves the tentacles to the browser" desk ask '' 'y
+y
+' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"go \"https://www.google.com/search?q=flights+to+Vietnam\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"answer","args":{"text":"end"}}]'
+has   "$work/told" "the brain is told the address opened in the browser" "in browser"
+has   "$work/told" "and the next look reads the browser's page" "Results for: flights to Vietnam"
+hasnt "$work/told" "not the app the tentacles were in before" "window \"Keypad\""
 
 [ "$fail" -eq 0 ] && echo "desk check: passed"
 exit "$fail"

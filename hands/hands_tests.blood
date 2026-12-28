@@ -121,3 +121,14 @@ test "run: words are not a command, and a test command of the brain's own become
         assert octo.body.FakeGripCtrl.lines() == ["ls", "touch -a made.txt"]
     }
 }
+
+test "run: a goal whose words start or end with a character longer than one byte is read, not cut" {
+    let files: Vec<str> = ["inv.py", "tests/test_inv.py"]
+    // Curly quotes, a dash and an ellipsis, as a model writes them. What matters is that reading
+    // such a goal does not stop the program: cutting a word inside one of them used to.
+    let _ = plain_test_request("“run the tests”", files)
+    let _ = plain_test_request("run the tests — all of them", files)
+    let _ = plain_test_request("é", files)
+    assert plain_test_request("run the tests…", files) == plain_test_request("run the tests…", files)
+    assert plain_test_request("run the tests.", files) == .Some("")
+}

@@ -17,6 +17,8 @@ pub struct Model {
     heavy: bool = false
     /// True when this model can read pictures. Only the seeing tentacle ever sends it one.
     vision: bool = false
+    /// How this model names a place in a picture: one of `octo.reflex.POINT_FORMS`.
+    point: str = "share"
     /// Shell line that starts its server. octo starts it on demand and stops it when another heavy model needs the memory.
     start: str = ""
     /// URL to POST to make a running server free its memory without stopping.
@@ -40,6 +42,9 @@ pub struct Config {
     /// that send, spend, remove, save or sign in), "always", or "never". In `ask` mode every
     /// action waits, whatever this says.
     desk_ask: str = "serious"
+    /// Whether the eye octo installs takes the `tentacle_see` slot when that slot is empty:
+    /// "auto" (it does) or "off".
+    desk_eye: str = "auto"
     /// Who asks when the desktop tool wants a step confirmed: "octo" (octo asks in its own menu
     /// and then tells the tool the person agreed) or "tool" (the tool's own overlay asks as well).
     desk_review: str = "octo"
@@ -170,6 +175,16 @@ pub fn Config.set(mut c: Config, pair: str) fails { BadConfig } {
     }
 }
 
+/// Give the body the eye octo installs (`octo eye install`), started with `start`. It takes
+/// the `tentacle_see` slot only when that slot is empty and `[desk] eye` is not "off": a model
+/// the person put there themselves stays. True when the eye was fitted.
+pub fn Config.fit_eye(mut c: Config, start: str, port: u64) -> bool {
+    if c.desk_eye == "off" || !c.slot(.TentacleSee).is_empty() || c.model("eye") is .Some(_) { return false }
+    c.models.push(Model { name: "eye", url: "http://127.0.0.1:$port/v1", id: "eye", context: 8192, vision: true, point: "xy", start: start.clone() })
+    c.slots[slot_index(octo.body.Role.TentacleSee)] = "eye"
+    true
+}
+
 pub fn Config.set_mode(mut c: Config, mode: str) fails { BadConfig } {
     for m in MODES {
         if m == mode {
@@ -218,11 +233,13 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
                 context: number(t, "context", 8000),
                 heavy: t.get_bool("heavy") ?? false,
                 vision: t.get_bool("vision") ?? false,
+                point: t.get_str("point") ?? "share",
                 start: t.get_str("start") ?? "",
                 release: t.get_str("release") ?? "",
                 ready_seconds: number(t, "ready_seconds", 90),
                 key_env: t.get_str("key_env") ?? "",
             }
+            if !octo.reflex.POINT_FORMS.any({ f => f == m.point }) { fail BadConfig { why: "$label: [models.${e.key}] point must be one of: share, point_2d, xy" } }
             // The same name in a later file replaces the earlier model.
             let kept: Vec<Model> = []
             for old in c.models {
@@ -261,6 +278,11 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
             let w = std.text.lower(which.trim())
             if !(w == "always" || w == "serious" || w == "never") { fail BadConfig { why: "$label: [desk] ask must be \"serious\", \"always\" or \"never\"" } }
             c.desk_ask = w
+        }
+        if d.get_str("eye") is .Some(which) {
+            let w = std.text.lower(which.trim())
+            if !(w == "auto" || w == "off") { fail BadConfig { why: "$label: [desk] eye must be \"auto\" or \"off\"" } }
+            c.desk_eye = w
         }
         if d.get_str("review") is .Some(who) {
             let w = std.text.lower(who.trim())

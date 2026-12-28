@@ -2,7 +2,7 @@
 /// it builds the body's services from it and hands each part only what its `needs` row names.
 namespace octo.main
 
-const VERSION: str = "0.4.0"
+const VERSION: str = "0.5.0"
 
 const HELP: str = """
 octo: one brain, two hands, two legs, two tentacles, an ear, and a spine that keeps the rules.
@@ -26,6 +26,8 @@ usage:
   octo desk look [APP]       show the window in front, or APP's, as the tentacles would be given it
   octo ear                   the ear (voice input): whether octo can record and transcribe
   octo ear install [PACK]    build TinyASR, Telegram's speech recognition, and fetch a language pack
+  octo eye                   the eye (sight for the tentacles): whether its small model is in place
+  octo eye install           fetch that model (1.0 GB), check it, and install llama.cpp's server if it is missing
 
 config: two files, the second laid over the first
   ~/.config/octo/octo.toml   the machine: models, body, your usual permissions
@@ -71,6 +73,7 @@ const CHAT_HELP: str = """
                         ("send it", or Enter). Say "stop" to stop work, "stop listening" (or /listen off) to
                         close it. /listen once: one task, into the input line
   /ear                  whether octo can hear            /ear install     build the transcriber
+  /eye                  whether the tentacles can see    /eye install     fetch the small model that reads pictures
 
   the work
   /mode MODE            read-only | ask | auto      (Shift+Tab steps through them)
@@ -208,6 +211,15 @@ pub fn parse_args(argv: Vec<str>) -> Args {
             return a
         }
     }
+    if words.len() >= 1 && words[0] == "eye" && a.command.is_empty() && a.task.is_empty() {
+        a.command = "eye"
+        if words.len() == 2 && words[1] == "install" {
+            a.sub = "install"
+        } else if words.len() != 1 {
+            a.bad = "eye takes one word, install, or nothing to show its state"
+            return a
+        }
+    }
     if words.len() >= 1 && words[0] == "ear" && a.command.is_empty() && a.task.is_empty() {
         a.command = "ear"
         if words.len() >= 2 && words.len() <= 3 && words[1] == "install" {
@@ -255,7 +267,7 @@ priv fn machine_config(a: Args) -> str needs { std.sys.Env } {
 
 /// Build the config for one project: the machine's file, the project's file over it, the command line over
 /// both, and a test command found by looking when no file names one. Returns it with where it came from.
-priv fn load(a: Args, root: str) -> (octo.spine.Config, str) needs { std.sys.Fs, std.sys.Env } fails { octo.spine.BadConfig } {
+priv fn load(a: Args, root: str) -> (octo.spine.Config, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { octo.spine.BadConfig } {
     let machine_path = machine_config(a)
     let project_path = std.path.join(root, "octo.toml")
     if !a.config.is_empty() && !there(a.config) { fail octo.spine.BadConfig { why: "no such config file: ${a.config}" } }
@@ -280,6 +292,9 @@ priv fn load(a: Args, root: str) -> (octo.spine.Config, str) needs { std.sys.Fs,
     for pair in a.sets { cfg.set(pair)? }
     if a.turns > 0 { cfg.turns = a.turns }
     if a.desk { cfg.desk_on = true }
+    // The eye octo installs gives the tentacles sight, unless the person chose another model
+    // for that slot or switched it off.
+    if octo.spine.eye_missing().len() == 0 { let _ = cfg.fit_eye(octo.spine.eye_start(octo.spine.eye_dir()), octo.spine.EYE_PORT) }
     // A model's key is read here, once: the part that speaks to models has no access to the environment.
     for i in 0..cfg.models.len() {
         if !cfg.models[i].key_env.is_empty() { cfg.models[i].key = std.sys.Env.var(cfg.models[i].key_env) ?? "" }
@@ -382,6 +397,7 @@ priv fn doctor(cfg: octo.spine.Config, path: str, root: str) -> u8 needs { http.
     } else {
         say("  tentacles   off (switch them on with --desk)")
     }
+    say("  eye         ${if octo.spine.desk_vision(cfg).is_empty() { "the tentacles see with ${in_slot(cfg, .TentacleSee)}" } else if octo.spine.eye_missing().len() == 0 { "installed, not in this body (`octo eye` says why)" } else { "not set up: the tentacles click only what an app names (`octo eye install` adds sight)" }}")
     say("  ear         ${if octo.spine.ear_missing(cfg).len() == 0 { "ready: /listen in a chat, or octo --listen" } else { "not set up (`octo ear` shows what is missing)" }}")
     if free < cfg.min_free { problems.push("free memory is under ${cfg.min_free}%: a task would wait and then stop") }
     say("")
@@ -690,6 +706,7 @@ pub fn chat_cmds() -> Vec<octo.term.Cmd> {
         octo.term.Cmd { name: "/desk", hint: "computer use: on or off · install · look APP" },
         octo.term.Cmd { name: "/listen", hint: "keep the ear open: say tasks instead of typing · off · once" },
         octo.term.Cmd { name: "/ear", hint: "voice input: its state · install" },
+        octo.term.Cmd { name: "/eye", hint: "sight for the tentacles: its state · install" },
         octo.term.Cmd { name: "/up", hint: "start the body's model servers" },
         octo.term.Cmd { name: "/down", hint: "stop the model servers octo started" },
         octo.term.Cmd { name: "/ps", hint: "which model servers are running" },
@@ -842,6 +859,17 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             } else {
                 let _ = ear(Args { command: "ear" }, cfg)
             }
+        } else if text == "/eye" || text.starts_with("/eye ") {
+            let words = text.split(" ")
+            if words.len() >= 2 && words[1] == "install" {
+                // The eye joins the body at once, in a fresh conversation, when the install went through.
+                if eye(Args { command: "eye", sub: "install" }, cfg) == 0 && octo.spine.eye_missing().len() == 0 && cfg.fit_eye(octo.spine.eye_start(octo.spine.eye_dir()), octo.spine.EYE_PORT) {
+                    minds = []
+                    say("the tentacles can see now. A fresh conversation starts.")
+                }
+            } else {
+                let _ = eye(Args { command: "eye" }, cfg)
+            }
         } else if text == "/desk" || text.starts_with("/desk ") {
             let rest: str = text[5..].trim().clone()
             if rest.is_empty() || rest == "on" || rest == "off" {
@@ -856,7 +884,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                     cfg.desk_app_id = ""
                     say(if cfg.desk_on { "tentacles on: the brain may look at one app you allow, and click and type in it. ${desk_note(cfg)} A fresh conversation starts." } else { "tentacles off. A fresh conversation starts." })
                     if cfg.desk_on && octo.spine.desk_path(cfg).is_empty() { say("the desktop tool is not installed yet: /desk install") }
-                    if cfg.desk_on && !octo.spine.desk_vision(cfg).is_empty() { say("The tentacles have no sight in this body: they can click only what an app names. A button that is only a picture stays out of reach until a model that reads pictures sits in the tentacle_see slot (see \"Sight\" in the README).") }
+                    if cfg.desk_on && !octo.spine.desk_vision(cfg).is_empty() { say("The tentacles have no sight in this body: they can click only what an app names. A button that is only a picture stays out of reach. /eye install adds sight: a small model (1.0 GB) that reads a picture of the one window they work in.") }
                     // Computer use is driven by voice when there is an ear: it opens with the tentacles.
                     if cfg.desk_on && screen && cfg.ear_with_desk && heard.dir.is_empty() && octo.spine.ear_open_missing(cfg).len() == 0 { queued = "/listen" }
                 }
@@ -986,6 +1014,14 @@ priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, s
         return match known {
             .Some(pair) => desk(a, pair.0),
             .None => desk(a, octo.spine.Config {}),
+        }
+    }
+    if a.command == "eye" {
+        // The eye, too, can be installed and looked at before any model is set up.
+        let known: Option<(octo.spine.Config, str)> = try load(a, root)
+        return match known {
+            .Some(pair) => eye(a, pair.0),
+            .None => eye(a, octo.spine.Config {}),
         }
     }
     if a.command == "ear" {

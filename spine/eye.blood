@@ -1,0 +1,50 @@
+/// The eye: a small model that reads pictures, for the seeing tentacle. It is a separate model
+/// (one trained to find controls in screenshots) in a separate program (llama.cpp's server),
+/// installed on request with `octo eye install`.
+/// Light enough to stay loaded beside the brain, it is shown a picture of the one window the
+/// tentacles work in and of nothing else, and it runs on this machine.
+namespace octo.spine
+
+/// The model octo fetches: a file this project was run with, pinned to one commit and checked
+/// against the checksums below before it is used.
+pub const EYE_NAME: str = "Deixis-0.8B"
+pub const EYE_LICENCE: str = "Apache-2.0"
+pub const EYE_REPO: str = "eschatialabs/Deixis-0.8B-GGUF"
+pub const EYE_COMMIT: str = "2c9f0741a5cc6bccd43f8b0600f1bfb6c1f94aa2"
+pub const EYE_MODEL: str = "Deixis-0.8B-Q8_0.gguf"
+pub const EYE_MODEL_SUM: str = "d86fc64c3b10e1d6f37450d03bc15b1ce9b10be73963effec3f691415fbaae92"
+/// The part of the model that turns a picture into something it can read.
+pub const EYE_PART: str = "mmproj-Deixis-0.8B-F16.gguf"
+pub const EYE_PART_SUM: str = "9c95c816c443a52ad14aa3891b9783e3c96c69c585e1dbb3a8ece5aba03de614"
+/// Both files together, in MB.
+pub const EYE_SIZE_MB: u64 = 1017
+pub const EYE_PORT: u64 = 8017
+
+/// Where the eye's two files live.
+pub fn eye_dir() -> str needs { std.sys.Process } {
+    shell("printf '%s' \"$${OCTO_EYE_DIR:-$${XDG_DATA_HOME:-$$HOME/.local/share}/octo/eye}\"", "", 10).out.trim().clone()
+}
+
+/// The program that serves the eye: llama.cpp's server, on the PATH. Empty when it is not there.
+pub fn eye_program() -> str needs { std.sys.Process } {
+    shell("command -v llama-server 2>/dev/null", "", 10).out.trim().clone()
+}
+
+/// Whether both of the eye's files are in place.
+pub fn eye_files(dir: str) -> bool needs { std.sys.Process } {
+    shell("[ -f ${octo.reflex.ear_word("$dir/$EYE_MODEL")} ] && [ -f ${octo.reflex.ear_word("$dir/$EYE_PART")} ]", "", 10).code == 0
+}
+
+/// What the eye still lacks, in words for the person. Empty when it can be started.
+pub fn eye_missing() -> Vec<str> needs { std.sys.Process } {
+    let out: Vec<str> = []
+    if eye_program().is_empty() { out.push("llama.cpp's server (llama-server)") }
+    if !eye_files(eye_dir()) { out.push("the model's two files") }
+    out
+}
+
+/// The command that starts the eye's server. Thinking is switched off: the eye answers a
+/// question about a picture in a fraction of a second, and thinking first made it no better.
+pub fn eye_start(dir: str) -> str {
+    "llama-server -m ${octo.reflex.ear_word("$dir/$EYE_MODEL")} --mmproj ${octo.reflex.ear_word("$dir/$EYE_PART")} --port $EYE_PORT --alias eye --reasoning-budget 0 -c 8192 -np 1"
+}

@@ -289,6 +289,38 @@ pub fn listed(listing: str, words: str) -> bool {
     false
 }
 
+/// Whether a click on `words` can go by name without doubt: a control of a kind that is pressed
+/// (a button, a link, a field) has the words in its name, or some control's name is exactly the
+/// words. A longer piece of text that merely holds the words is not enough: a calculator's
+/// display reading "17" is not its "7" key.
+pub fn listed_to_press(listing: str, words: str) -> bool {
+    let want = std.text.lower(words.trim())
+    if want.is_empty() { return false }
+    for l in listing.lines() {
+        let line: str = l.clone()
+        if line.trim().starts_with("app ") { continue }
+        let a: Option<u64> = try line.find("\"")
+        if a is .Some(first) {
+            let last: u64 = first
+            for i in first + 1..line.len() {
+                if line.byte(i) == '"' { last = i }
+            }
+            if last <= first + 1 { continue }
+            let name = std.text.lower(line[first + 1..last])
+            if name == want { return true }
+            // The kind stands between the control's number and its name: `[4] button "Save"`.
+            let head: str = line[0..first].trim().clone()
+            let cut: Option<u64> = try head.find("] ")
+            let kind: str = match cut {
+                .Some(c) => head[c + 2..].trim().clone(),
+                .None => head.clone(),
+            }
+            if name.contains(want) && role_in(kind, PRESSABLE) { return true }
+        }
+    }
+    false
+}
+
 /// Two shares from 0 to 1 that a model wrote, such as "0.15 0.51" or "x=0.15, y=0.51", as
 /// ten-thousandths: [x, y]. Empty unless the text holds exactly two such numbers first: a model
 /// that answers in any other way has not found the place.
@@ -330,6 +362,87 @@ pub fn point_said(text: str) -> Vec<u64> {
         out.push(value)
     }
     if out.len() == 2 { out } else { [] }
+}
+
+/// The ways a model can be asked for a place in a picture (`point` in its `[models]` table).
+/// "share": two numbers from 0 to 1. "point_2d": the form a family of small picture models is
+/// trained to give, `{"point_2d": [x, y]}`. "xy": the form of models trained to click in
+/// screenshots, `{"x": …, "y": …}` or `{"not_found": true}`. The last two count in whole
+/// thousandths of the picture.
+pub const POINT_FORMS: [str; 3] = ["share", "point_2d", "xy"]
+
+/// The whole number that follows `key` (with its quotes) and a colon in `text`. None when the
+/// key is not there, no number follows it, or the number is over 1000.
+priv fn thousandth_after(text: str, key: str) -> Option<u64> {
+    let at: Option<u64> = try text.find(key)
+    let start = at ?? return .None
+    let i: u64 = start + key.len()
+    let n = text.len()
+    while i < n && (text.byte(i) <= ' ' || text.byte(i) == ':') { i += 1 }
+    if i >= n || !(text.byte(i) >= '0' && text.byte(i) <= '9') { return .None }
+    let value: u64 = 0
+    let digits: u64 = 0
+    while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' {
+        if digits < 5 { value = value * 10 + (text.byte(i) - '0').to_u64() }
+        digits += 1
+        i += 1
+    }
+    if digits > 4 || value > 1000 { return .None }
+    .Some(value)
+}
+
+/// A place a model wrote as `{"x": 259, "y": 480}`, in thousandths of the picture, as
+/// ten-thousandths: [x, y]. Empty when it wrote `not_found`, or anything else.
+pub fn point_xy(text: str) -> Vec<u64> {
+    if text.contains("not_found") { return [] }
+    let x = thousandth_after(text, "\"x\"") ?? return []
+    let y = thousandth_after(text, "\"y\"") ?? return []
+    [x * 10, y * 10]
+}
+
+/// A place a model wrote as `"point_2d": [x, y]`, as ten-thousandths: [x, y]. Empty when the
+/// text has no such pair, has `null` in its place, or a number is over 1000: a model that
+/// answers in any other way has not found the place.
+pub fn point_json(text: str) -> Vec<u64> {
+    let at: Option<u64> = try text.find("\"point_2d\"")
+    let start = at ?? return []
+    let out: Vec<u64> = []
+    let i: u64 = start + 10
+    let n = text.len()
+    let opened = false
+    while i < n && out.len() < 2 {
+        let b: u8 = text.byte(i)
+        if b <= ' ' || b == ':' || b == ',' {
+            i += 1
+            continue
+        }
+        if b == '[' && !opened {
+            opened = true
+            i += 1
+            continue
+        }
+        if !opened || !(b >= '0' && b <= '9') { return [] }
+        let value: u64 = 0
+        let digits: u64 = 0
+        while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' {
+            if digits < 5 { value = value * 10 + (text.byte(i) - '0').to_u64() }
+            digits += 1
+            i += 1
+        }
+        // Thousandths are whole numbers; a fraction after one is dropped.
+        if i < n && text.byte(i) == '.' {
+            i += 1
+            while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
+        }
+        if digits > 4 || value > 1000 { return [] }
+        out.push(value * 10)
+    }
+    if out.len() == 2 { out } else { [] }
+}
+
+/// The place a model named, read in the form that model was asked for.
+pub fn point_of(text: str, form: str) -> Vec<u64> {
+    if form == "point_2d" { point_json(text) } else if form == "xy" { point_xy(text) } else { point_said(text) }
 }
 
 /// What a place found by sight comes to.
@@ -419,6 +532,74 @@ pub fn sighted_point(capture: str, snapshot: str, words: str, x: u64, y: u64) ->
 
 /// How far a close-up reaches from its middle, in the desktop's pixels: about one control.
 pub const CLOSE_UP: i64 = 60
+
+/// How far from a place found by sight a control may lie and still be the one meant, in the
+/// desktop's pixels: two thirds of a close-up's reach.
+pub const SNAP_REACH: i64 = 40
+
+/// The controls without a name that the tool lists at or next to a place found by sight, as
+/// places of their own: the middle of each, in ten-thousandths of the window's width and
+/// height, [x1, y1, x2, y2, …], nearest first, three at most. A small model points beside a
+/// control more often than into it, and the tool's list says where the control really is.
+/// Empty when the list has no such control within reach: the place then stands as it was found.
+/// Nothing here says the control is the right one: each place is looked at again, closer.
+pub fn near_controls(snapshot: str, x: u64, y: u64) -> Vec<u64> {
+    let got: Option<Vec<u64>> = try near_in(snapshot, x, y)
+    got ?? []
+}
+
+priv fn near_in(snapshot: str, x: u64, y: u64) -> Vec<u64> fails { std.json.Bad } {
+    let win = window_box(snapshot)?
+    if x > 10000 || y > 10000 || win.w <= 0 || win.h <= 0 { return [] }
+    let scale: i64 = 10000
+    let px = win.x + (win.w * x.to_i64()) / scale
+    let py = win.y + (win.h * y.to_i64()) / scale
+    // For each control within reach: how far it is (squared), how large, and its middle.
+    let far: Vec<i64> = []
+    let size: Vec<i64> = []
+    let mid_x: Vec<i64> = []
+    let mid_y: Vec<i64> = []
+    let it = std.json.Cursor.new(snapshot).field("semantic")?.field("nodes")?
+    loop {
+        let e: Option<std.json.Cursor> = it.next_elem()?
+        let n = e ?? break
+        if !one_line(str_field(n, "name")?, 120).is_empty() || !role_in(role_words(str_field(n, "role")?), PRESSABLE) { continue }
+        let bf: Option<std.json.Cursor> = n.opt_field("bounds")?
+        if bf is .Some(bc) {
+            if bc.kind()? is .Object {
+                let bx = bc.i64_or("x", 0)?
+                let by = bc.i64_or("y", 0)?
+                let w = bc.i64_or("width", 0)?
+                let h = bc.i64_or("height", 0)?
+                if w <= 0 || h <= 0 { continue }
+                let dx: i64 = if px < bx { bx - px } else if px > bx + w { px - bx - w } else { 0 }
+                let dy: i64 = if py < by { by - py } else if py > by + h { py - by - h } else { 0 }
+                let cx = bx + w / 2
+                let cy = by + h / 2
+                if dx > SNAP_REACH || dy > SNAP_REACH || cx < win.x || cy < win.y || cx > win.x + win.w || cy > win.y + win.h { continue }
+                far.push(dx * dx + dy * dy)
+                size.push(w * h)
+                mid_x.push(cx)
+                mid_y.push(cy)
+            }
+        }
+    }
+    let out: Vec<u64> = []
+    let taken: Vec<u64> = []
+    for round in 0..3 {
+        let _ = round
+        let best: u64 = far.len()
+        for i in 0..far.len() {
+            if taken.any({ t => t == i }) { continue }
+            if best == far.len() || far[i] < far[best] || (far[i] == far[best] && size[i] < size[best]) { best = i }
+        }
+        if best == far.len() { break }
+        taken.push(best)
+        out.push((((mid_x[best] - win.x) * scale) / win.w).to_u64())
+        out.push((((mid_y[best] - win.y) * scale) / win.h).to_u64())
+    }
+    out
+}
 
 /// The part of the front window shown in a close-up of the place (x, y), given in
 /// ten-thousandths of the window's width and height. The box never leaves the window. `w` is 0
@@ -614,6 +795,8 @@ pub fn role_words(role: str) -> str {
     let r: str = if role.starts_with("AX") { role[2..].clone() } else { role.clone() }
     let out = ""
     for i in 0..r.len() {
+        // Only a plain capital letter starts a new word; anything else is copied as it is.
+        if r.byte(i) >= 128 { return std.text.lower(r) }
         let ch: str = r[i..i + 1].clone()
         if i > 0 && std.text.lower(ch) != ch { out.push(" ") }
         out.push(ch)

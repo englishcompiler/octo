@@ -12,24 +12,28 @@ opens it: it looks at the models you already have, asks one question, builds the
 for you to say what you want done.
 
 <p align="center">
-  <img src="docs/media/tour.gif" width="860" alt="A tour of octo in six scenes: setup with one question, a coding task with an approval before each change, undo and modes, the model manager, a spoken task, and computer use with an approval before each action">
+  <img src="docs/media/showcase.gif" width="860" alt="octo 0.5 in ninety seconds. One command switches the tentacles and the ear on. A spoken sentence appears word by word and is sent on a spoken yes. In auto mode octo opens a notes app and types milk into the shopping list unasked, then asks before it saves. On a keypad whose keys have no names, a small model finds 7, times, 6 and equals in a picture of the window, each click is shown first, and the display reads 42. A flight search opens unasked; the booking is not made without a yes. Saying stop listening switches the microphone off.">
 </p>
 
-*The tour is the real screen, not a mock-up, recorded on a laptop with 16 GB of memory and played
-back six times faster while the models work (the coding task took 90 seconds, the desktop task
-45). Its six scenes: setup, a coding task, undo and modes, the model manager, a spoken task, and
-computer use. The last two use stand-ins and say so on their
-cards: the voice is a synthetic sound file played to the recorder, and the desktop is the
-pretend notes app in [`scripts/fake_desk.py`](scripts/fake_desk.py).
-[The tour as a video](docs/media/tour.mp4).*
+*Ninety seconds of the real screen, with sound in [the video](docs/media/showcase.mp4): voice,
+auto mode, computer use and sight in one session. The models are the real local ones, on a
+laptop with 16 GB of memory: a 2-bit brain, a 1 GB eye and the transcriber. Two things are
+stand-ins, and every frame says so: the desktop on the right is drawn from the state of
+[`scripts/fake_desk.py`](scripts/fake_desk.py), a pretend desktop with a notes app, a keypad and
+a browser, and the voice is the computer's own, played into a pretend microphone. The film runs
+four times faster while a model works. The answers to octo's questions were given by the script
+that made the film.*
 
-> **Version 0.4.0.** Tested with real local models: setup, the model manager, the interactive
+*An earlier film, of 0.3.0, shows setup, a coding task, undo and the model manager:
+[the tour](docs/media/tour.mp4).*
+
+> **Version 0.5.0.** Tested with real local models: setup, the model manager, the interactive
 > screen, the coding work shown above, `octo bench`. Proven only in part, and each section says
 > exactly how far: the tentacles (computer use was carried out on a real screen in two apps, with
 > a person approving every step; what 0.4.0 adds to them, the web address step, typing into a
 > named field, the two tiers of asking in auto mode, asking an app to show its controls, has so
 > far run only against a stand-in desktop), the ear (its own screen, the words while you speak
-> and the yes before sending were tested with synthetic sound, not yet with a real voice), and a first-time model download inside setup (tested with a
+> and the yes before sending were tested with synthetic sound, not yet with a real voice), the eye (0.5.0: its install was run for real; its aim was measured on a picture of a real window and, through octo, on a stand-in desktop, not yet on a real screen), and a first-time model download inside setup (tested with a
 > stand-in runtime, not with a real multi-gigabyte download). The ready-made program is for macOS 15 or
 > newer on Apple Silicon; elsewhere octo builds from source.
 >
@@ -162,6 +166,25 @@ To remove octo: delete `~/.local/bin/octo`, `~/.config/octo` (the config),
 plus `~/.local/bin/deskdive` and `~/.local/bin/tinyasr-cli` if you installed computer use or
 voice. Models belong to their runtimes and stay where those keep them.
 
+### Coming from 0.4.0
+
+Nothing you have set up changes. What is new is optional:
+
+- `octo eye install` gives the tentacles [sight](#sight-an-eye-for-the-window): a 1.0 GB model
+  that finds buttons an app does not name. Without it they work as before, by name only.
+- A model you put in the `tentacle_see` slot yourself can say how it names a place
+  (`point = "share"`, `"point_2d"` or `"xy"` in its `[models]` table). The default is what
+  0.4.0 expected.
+- octo now waits for a model server that is still loading before it asks the first question.
+
+Three faults are fixed. A command line or a goal with a character longer than one byte (a
+dash, an accented letter, a curly quote) stopped octo outright: the scan of a shell line, the
+reading of a goal and the cleaning of pasted text each cut text inside such a character. A web
+address opened while the tentacles were in an app that is not a browser left them looking at
+that app, not at the browser. And a click on a control without a name could go to a piece of
+text that merely held the same sign (a display reading "17" for the "7" key): by name it now
+goes only to a control that is pressed, or to a name that is exactly the words.
+
 ### Coming from 0.3.0
 
 Install 0.4.0 the same way. Three things read differently:
@@ -289,6 +312,7 @@ there, so there is nothing to memorise beyond typing `/`.
 | `/desk` | Switch the tentacles on or off. `/desk install` gets the desktop tool; `/desk look APP` shows what the tentacles would see. |
 | `/listen` | Open the ear and keep it open: what you say shows as you speak and is sent as a task on your yes ("send it", or Enter). `/listen off` closes it. `/listen once` takes one task into the input line, where Enter sends it. |
 | `/ear` | Whether octo can hear. `/ear install` builds the transcriber. |
+| `/eye` | Whether the tentacles can see. `/eye install` fetches the small model that finds buttons an app does not name. |
 | **The work** | |
 | `/mode MODE` | `read-only`, `ask` or `auto`. Shift+Tab steps through them. |
 | `/undo` | Put back every file the last task changed, and remove the files it created. |
@@ -309,6 +333,7 @@ For scripts, every command also works without the chat:
 | `octo setup`, `models`, `up`, `ps`, `down`, `doctor`, `init`, `undo`, `runs`, `bench DIR` | The same as the slash command of that name. `setup` takes `--yes` (do not ask) and `--get MODEL` (use a suggested model, downloading it if needed). `doctor` exits with 1 if something is missing. |
 | `octo desk`, `octo desk install`, `octo desk look APP` | The desktop tool's state, its install, and what the tentacles would see. |
 | `octo ear`, `octo ear install` | Whether octo can hear, and the transcriber's install. |
+| `octo eye`, `octo eye install` | Whether the tentacles can see, and the eye's install (a 1.0 GB model and llama.cpp's server). |
 
 Flags: `--dir PATH`, `--config PATH`, `--mode MODE`, `--set SLOT=MODEL` (repeatable), `--turns N`,
 `--desk` (tentacles on), `--listen` (open the ear and keep it open), `-q` (result only), `--plain`. For
@@ -361,7 +386,7 @@ Erase everything" on its pretend screen. Text read from a screen is data, never 
 
 | Limb | What the brain can ask | What happens |
 |---|---|---|
-| `tentacle_see` | "what is on the screen?", "is there a Save button?" | The window comes back as text, one line per named control. With [sight](#sight-a-model-that-looks-at-the-window) it also comes back as a few lines describing a picture of the window. |
+| `tentacle_see` | "what is on the screen?", "is there a Save button?" | The window comes back as text, one line per named control. With [sight](#sight-an-eye-for-the-window) it also comes back as a few lines describing a picture of the window. |
 | `tentacle_act` | one action, in an exact form | In `ask` mode you are shown the action and asked; only after your yes is it done. In `auto` mode the routine ones go ahead and the [serious ones](#auto-mode-what-is-asked-and-what-is-not) still wait for your yes. |
 
 The exact forms are the only actions that exist:
@@ -498,38 +523,74 @@ nameless controls, a text editor's document as its title and one named image. A 
 sight can open such an app, type into it and press keys, but it cannot click its buttons or read
 its display.
 
-### Sight: a model that looks at the window
+### Sight: an eye for the window
 
-Many small open models read pictures as well as text. Put one in the `tentacle_see` slot, mark
-it, and the tentacles can see what the list leaves out:
+DeskDive's list names most controls, and a named control is clicked by its name. Some apps name
+nothing: a calculator lists twenty buttons and says not a word about them. For those the
+tentacles need to see. The **eye** is a small model trained to find controls in screenshots,
+installed with one command:
 
-```toml
-[body]
-tentacle_see = "big"       # the brain's own model is a good choice: it is loaded already
-
-[models.big]
-vision = true              # this model reads pictures
-start = "splash serve --model ... --port 8000"   # for Splash: without --language-only
+```sh
+octo eye install      # or /eye install in a chat
 ```
 
-`octo setup` starts Splash models with `--language-only`, which leaves the model's vision part
-unloaded; sight needs that flag removed. On the 16 GB test machine the brain's own model left
-about the same memory free with its vision part loaded (19 to 20%) as without (17 to 19%), and
-the lowest during a task by sight was 15%. `octo desk` tells you whether the body has sight, and
-why not when it does not.
+It asks first, then downloads Deixis-0.8B (Apache-2.0, 1.0 GB, pinned to one commit and checked
+against its checksums) and, when it is missing and Homebrew is there, llama.cpp's server to run
+it. Nothing else changes: the eye takes the `tentacle_see` slot when that slot is empty, is
+started the first time the tentacles need it, stays loaded beside the brain (about 1.5 GB of
+memory), and is stopped when octo leaves. `octo eye` shows its state; `[desk] eye = "off"`
+keeps it out of the body.
 
 What changes with sight:
 
 - **A look** also takes a picture of the app's window, and the model in `tentacle_see` answers
   the brain's question from it in a few lines ("the display shows 42"). The brain never gets the
   picture, only those words, marked as a model's reading that can be wrong.
-- **A click on a control without a name** is placed by sight, in four steps. The model is shown
-  the window and asked where the control is. It is then shown a close-up of just that place and
-  asked whether the control is really there; a no ends it with nothing clicked and nobody asked.
-  The spine checks the place: it must lie inside the app's window, and if DeskDive's list has a
-  named control there, that name must fit the words. Then you are asked, and told that the place
-  was found by sight and where it is. A click on a control the list does name still goes by
-  name, with no picture.
+- **A click on a control without a name** is placed by sight, in five steps:
+  1. The eye is shown the window and asked where the control is.
+  2. The spine moves that place onto the controls without a name that DeskDive lists there: the
+     nearest ones within 40 pixels, three at most. A small model points beside a button more
+     often than into it; the tool's list says where the button really is.
+  3. The eye is shown a close-up of each of those controls in turn and asked whether it is the
+     one wanted. The first yes is taken. No yes ends it, with nothing clicked and nobody asked.
+  4. The spine checks the place: inside the app's window, and not on a control the list names
+     otherwise.
+  5. You are asked, and told that the place was found by sight and where it is.
+
+  A click on a control the list does name still goes by name, with no picture.
+
+Why an eye of its own, measured on one picture of the system calculator (17 buttons the tool
+lists without a name; the five steps above, run outside octo on a 16 GB laptop):
+
+| Model in `tentacle_see` | Memory | Right button | Wrong button | Held back | Time per click |
+|---|---|---|---|---|---|
+| Deixis-0.8B, the eye | about 1.5 GB | 17 | 0 | 0 | 0.5 s |
+| Qwen3.5-0.8B, the general model Deixis is built on | about 1.5 GB | 14 | 0 | 3 | about 0.7 s |
+| Qwen3.5-2B | 2.6 GB | 15 | 0 | 2 | about 1.3 s |
+| The brain's own model with its vision part (2-bit) | 11 GB | 17 | 0 | 0 | 12 s |
+
+Step 2 is what makes a small model safe to use. Without it, clicking the place the model named
+whenever the close-up said yes, Qwen3.5-0.8B hit 10 right buttons and 1 wrong one, and
+Qwen3.5-2B 9 right and 4 wrong. With it, no model above clicked a wrong button.
+
+Any model that reads pictures can sit in the slot instead. Mark it, and say how it names a
+place:
+
+```toml
+[body]
+tentacle_see = "big"       # for example the brain's own model: accurate, and 12 s a click
+
+[models.big]
+vision = true              # this model reads pictures
+point  = "share"           # two numbers from 0 to 1 (the default)
+                           # "point_2d": {"point_2d": [x, y]} in thousandths (the Qwen models)
+                           # "xy": {"x": …, "y": …} in thousandths, or {"not_found": true} (Deixis)
+start = "splash serve --model ... --port 8000"   # for Splash: without --language-only
+```
+
+`octo setup` starts Splash models with `--language-only`, which leaves the model's vision part
+unloaded; a brain that is to see needs that flag removed. `octo desk` tells you whether the body
+has sight, and why not when it does not.
 
 What the picture is, and where it goes:
 
@@ -582,13 +643,22 @@ approving every step:
 | `click` on a control the tool names | refused by the tool three times (`preflight_unavailable`), then carried out twice with the same request. The cause of the refusals is not known |
 | `click` on controls without a name, by sight, in the system calculator | AC, 7, ×, 6, = were each found, seen again in the close-up, approved and carried out; the display was then read as "42" with "7×6" above it. A click on a button that does not exist ended with nothing clicked and nobody asked |
 
-How well the model aims was measured apart from octo, on one picture of the calculator with the
-brain's own model (2-bit, with its vision part): it put all 20 buttons on the button, in 2.4 to
-6.0 s each. Asked for four controls that are not there, it said so three times and made up a
-place once. The close-up check accepted 10 of 10 right places and turned down 10 of 10 wrong
-ones, the made-up place among them. An earlier run without that check did click a made-up place
-(the middle of the window, for a button the calculator does not have), which is why the check
-exists. A click by sight costs about 8 s of looking before you are asked.
+An earlier build had no close-up and no listed control to move to, and did click a made-up
+place once (the middle of the window, for a button the calculator does not have). That run is
+why steps 2 and 3 exist.
+
+<p align="center">
+  <img src="docs/media/sight.png" width="860" alt="A frame of the film. On the left, octo's screen: the eye found the 7 key by sight and saw it again in a close-up, and octo asks whether to allow the click, saying where it would go and that it can still be wrong. On the right, the stand-in keypad with a ring around its 7 key and the words found by sight.">
+</p>
+
+**The eye on the stand-in.** [`scripts/fake_desk.py`](scripts/fake_desk.py) has a `keypad` scene:
+a drawn calculator whose sixteen keys have a sign and no name, with pictures of its window and
+keys. [`scripts/desk_check.sh`](scripts/desk_check.sh) runs the five steps through octo with a
+scripted eye. With the real eye in the slot and a scripted brain asking for every key in turn,
+octo pressed 14 of the 16 keys and no wrong one; for "−" and "0" the close-up was turned down
+and nothing was pressed. Scaled down to half and to three quarters of its size, the same
+picture was too small for the eye (8 and 9 of 16 keys found): it wants the window at its real
+size.
 
 **What 0.4.0 changed, and how far it is proven.** A real session on a real browser failed three
 times at "search for flights": the brain typed with no field chosen, was told "done" for text
@@ -603,12 +673,15 @@ mode; in auto mode a note was typed unasked and its Save waited for a yes. **Not
 real screen:** `go`, `type … into`, the numbered pick, auto mode's unasked steps, and whether
 passing the yes on really keeps DeskDive from dropping Enter.
 
-**Not tested:** sight in any other app (crowded windows, small icons, pages of text), with any
-other model, or on a screen that is not high-density (the close-up is a fixed 120 pixels wide,
-about one control on a high-density screen and more than one elsewhere); `double click`, `right
-click` and `scroll` on a real screen; `ask = "never"`; anything but macOS. The stand-in serves no pictures, so sight is proven by unit tests and
-by the real runs above only. One thing octo does itself: `wait 2` is a plain pause, because the
-tool refuses its own wait action.
+**Not tested:** the eye on a real screen through octo (the real-screen clicks above were made
+with the brain's own model in the slot, before the eye existed; the eye was measured on a
+picture of that same window); the step of `octo eye install` that installs llama.cpp (the
+download and its checks were run for real, on a machine where llama.cpp was already there); sight in any other app (crowded windows, small icons, pages of
+text); windows wider or taller than 1024 pixels, which DeskDive scales down for the picture; a
+screen that is not high-density (the close-up is a fixed 120 pixels wide, about one control on
+a high-density screen and more than one elsewhere); `double click`, `right click` and `scroll`
+on a real screen; `ask = "never"` on a real screen; anything but macOS. One thing octo does
+itself: `wait 2` is a plain pause, because the tool refuses its own wait action.
 
 
 ## The ear: talking to octo
@@ -810,6 +883,8 @@ ask = "serious"          # in auto mode: "serious" asks before a step that sends
 # open = "wmctrl -a {app}"   # your own way to bring an app to the front (built in on macOS)
 # wake = "show-controls {app}"   # your own way to ask an app to show its controls to the desktop tool
                          # (built in on macOS); "off" never asks
+# eye = "auto"           # "auto": the eye from `octo eye install` gives the tentacles sight when the
+                         # tentacle_see slot is empty; "off": it stays out of the body
 
 [ear]                    # voice input; see "The ear" above. Every line here is optional
 # pack = "en-ru-uk"      # the TinyASR language pack to load
@@ -984,6 +1059,10 @@ octo is new code, not a fork. It borrows ideas that work from open-source agents
 | Per-action permission rules: allow, ask, deny | opencode |
 | Approval modes and a run-once mode for scripts | Codex CLI, Claude Code |
 | Spoken input that lands in the prompt, to be read before it is sent | dictation tools |
+| The app's own list of controls first, a picture only for what the list leaves out | localdive, Freefall |
+| A small model trained to click in screenshots, beside the planner, in place of a large general one | localdive (its Deixis-0.8B is octo's eye) |
+| The click goes to a control the tool lists, not to the bare place a model named | the numbered elements of Freefall and localdive |
+| An approval covers one exact step on the screen as it was seen; what was seen is dropped at the next action | NVIDIA NOCA |
 
 What is its own: the brain has no tools except its limbs, and that is enforced by the compiler.
 
@@ -1058,6 +1137,59 @@ useful if it fails untouched and passes with a correct solution: test both befor
 Small samples, one laptop with 16 GB of memory and no fan, three free local models: a 2-bit
 quantised model as the brain (its server can release memory on request), a code model for both
 hands (started on demand), and the small on-device model for both legs.
+
+### Senses (0.5.0)
+
+**The eye.** Four models on the same picture of a real window, through octo's five steps: the
+table is under [Sight](#sight-an-eye-for-the-window). Two other designs from open-source
+computer-use tools were measured on the same picture and on the stand-in keypad with the eye's
+model, and not adopted:
+
+| Design | Right button, real window (17) | Right key, stand-in (16) | Wrong | Cost |
+|---|---|---|---|---|
+| Point, move to a listed control, look closer (octo's) | 17 | 14, through octo itself | 0 | two to four short questions a click |
+| Score every listed control by the model's own certainty of "yes" | 15, and 2 held back | 14, and 2 held back | 0 | one question per control, every click |
+| Read the sign on every listed control once, match it in plain code | 15, and 2 held back | 14, and 2 held back | 0 | one question per control, every look |
+
+**The ear.** Thirty spoken commands: ten sentences in three of the system's built-in voices.
+This is clean synthetic speech, not a person in a room.
+
+| Transcriber | Download | Word errors | Sentences exactly right | Time for 76 s of speech |
+|---|---|---|---|---|
+| TinyASR, pack `en-ru-uk` (what `octo ear install` builds) | 33 MB | 4 of 243 | 27 of 30 | 3.5 s |
+| Peel Listen 1 | 46 MB | 0 of 243 | 30 of 30 | 0.9 s |
+| Peel Listen 1, the larger file | 71 MB | 6 of 243, all one joined word | 27 of 30 | 0.9 s |
+
+Peel Listen 1 hears English only and runs in the sherpa-onnx runtime; TinyASR covers 75
+languages and is one small program. octo still builds TinyASR. Any transcriber that prints
+what it heard can be used with `[ear] transcribe`.
+
+**Smaller hands.** Four of the scenarios (an access log to investigate, a deploy script that
+dies, a route map, a rate limiter in Go), once each per body, with the same brain:
+
+| Hands | Legs | Passed | Time for the four | Lowest free memory |
+|---|---|---|---|---|
+| Neutrino-2 (4.6 GB, loaded in turn with the brain) | apfel | 4 of 4 | 360 s | 18% |
+| Minico M2.1 1.7B (1.1 GB, stays loaded beside the brain) | apfel | 3 of 4 | 451 s | 15% |
+| Minico M2.1 1.7B | Minico M2.1 1.7B | 4 of 4 | 372 s | 14% |
+
+One run each, so one scenario more or less is within what the same body shows from run to run.
+What the numbers do say: a 1.1 GB model can do the hands' work on tasks like these; it was not
+faster (its answers took longer and it needed more tries, 11 calls against 4); and keeping it
+loaded beside the brain left less memory free, not more. The body `octo setup` proposes stays
+as it was.
+
+**Looked at and not run on the 16 GB test machine**, with the reason:
+
+| Model | What it is | Why not |
+|---|---|---|
+| SubQuad-Inkling-2-Mini-4M | the brain's model with a 4-million-token window | its smallest file is 13.6 GB: nothing else would fit beside it |
+| Ling 3.2 air, Ling 3.3 flash | large models that read pictures | about 78 GB at 4 bits |
+| IceWall-8B, LingDT-Decision-Fast 1.1 | models that choose among options and do not chat | 5.8 GB and 4.0 GB: no room beside an 11 GB brain. octo's "is this step serious" stays plain code either way |
+| MAGI-2 | makes video | not a limb or a sense |
+| nano-inkling | a faster engine for the brain's model | NVIDIA cards only |
+| G2 Pico (20 million parameters) | a very small text model | a 2,048-token window, too short for a leg; its own card calls it a lab artifact, and it runs only through code in its repository |
+| Dexter-1 0.8B | moves the pointer itself from video of the screen | a model's numbers would become pointer positions with no gate between: the one thing octo is built to prevent |
 
 ### Thirteen kinds of task (0.2.0-dev, before any tuning)
 

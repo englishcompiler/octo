@@ -88,7 +88,7 @@ t send-keys -t ui C-u; t send-keys -t ui Up; t send-keys -t ui C-u; t send-keys 
 expect "Up recalls the last submitted line" "❯ /model hands=none"
 
 t send-keys -t ui C-u; t send-keys -t ui -l "/"; sleep 0.5
-expect "a bare / lists the commands in a window" "1 of 20"
+expect "a bare / lists the commands in a window" "1 of 21"
 t send-keys -t ui C-u; t send-keys -t ui -l "/ps"; t send-keys -t ui Enter; sleep 1.5
 expect "the model manager answers from inside the chat" "big"
 t send-keys -t ui C-u; t send-keys -t ui -l "/desk status"; t send-keys -t ui Enter; sleep 1.5

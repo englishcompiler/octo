@@ -13,9 +13,14 @@ was seen to answer on a real screen:
     passes once the person has said yes in octo) the key is pressed
   - the list of controls gives a name, a kind and a place: never what a field holds
 
-There are two pretend screens. `notes` (the default) is a notes app with a text field and two
+There are several pretend screens. `notes` (the default) is a notes app with a text field and two
 buttons. `browser` is a browser's start page, where the address field sits in a box of the same
-name and two buttons share a name; after an address is opened it shows a results page.
+name and two buttons share a name; after an address is opened it shows a results page. `keypad`
+is a calculator whose sixteen keys carry a sign and no name, the way many real apps list their
+buttons: they can be clicked only by sight. For that scene, and only for it, the stand-in hands
+out pictures (the drawn window in `keypad/`, and a close-up of the one key a look is centred on).
+`desk` is a desktop with three of those apps on it, Notes, Browser and Keypad: the window in
+front is the one that was opened last (`[desk] open = ".../fake_desk.py open {app}"`).
 
 What "happens" is kept in a small state file, because octo starts the tool anew for every
 look and every action.
@@ -31,6 +36,8 @@ Use it by pointing octo at it in a scratch project's octo.toml:
     octo --desk "In the notes app, type milk into the shopping list and save it."
     FAKE_DESK_SCENE=browser octo --desk "search for flights to vietnam"
     FAKE_DESK_SCENE=vault   an app that shows no controls until asked: [desk] wake = ".../fake_desk.py wake {app}"
+    FAKE_DESK_SCENE=keypad octo --desk "On the keypad, work out 7 times 6."     # needs a body with sight
+    FAKE_DESK_SCENE=desk    several apps: [desk] open = ".../fake_desk.py open {app}"
     cat "${FAKE_DESK_STATE:-/tmp/octo-fake-desk.json}"     # what the tentacles did
 
 Delete the state file to start again.
@@ -38,6 +45,7 @@ Delete the state file to start again.
 octo cannot tell this from a real desktop tool, so its own rules hold here too: it asks as its
 mode says, and it uses no desktop tool at all while the machine's real screen is locked.
 """
+import base64
 import json
 import os
 import sys
@@ -56,7 +64,8 @@ def load():
         state = {}
     for key, empty in (("note", ""), ("saved", False), ("actions", []), ("focus", None),
                        ("address", ""), ("url", ""), ("lost", ""), ("booked", False),
-                       ("woken", False), ("wakes", 0), ("title", ""), ("body", ""), ("notes", 0), ("refusals", 0)):
+                       ("woken", False), ("wakes", 0), ("title", ""), ("body", ""), ("notes", 0), ("refusals", 0),
+                       ("display", ""), ("keys", []), ("app", "")):
         state.setdefault(key, empty)
     return state
 
@@ -126,10 +135,105 @@ def vault_nodes(state):
     ]
 
 
+KEYS = ["7", "8", "9", "÷", "4", "5", "6", "×", "1", "2", "3", "−", "C", "0", "=", "+"]
+KEYPAD = (300, 120, 400, 500)  # the keypad's window on the pretend desktop
+
+
+def key_box(i):
+    return (KEYPAD[0] + 20 + (i % 4) * 92, KEYPAD[1] + 120 + (i // 4) * 92, 84, 84)
+
+
+def keypad_nodes(state):
+    """A calculator. Its display is text the tool can read; its keys are buttons without a name."""
+    nodes = [
+        {"id": 0, "role": "AXWindow", "name": "Keypad", "parent": None, "at": KEYPAD},
+        {"id": 1, "role": "AXStaticText", "name": state["display"] or "0", "parent": 0, "at": (KEYPAD[0] + 20, KEYPAD[1] + 20, 360, 80)},
+    ]
+    nodes += [{"id": 10 + i, "role": "AXButton", "name": None, "parent": 0, "at": key_box(i)} for i in range(len(KEYS))]
+    return "Keypad", nodes
+
+
+def work_out(text):
+    """The value of a sum of whole numbers written with × ÷ − +, or None when it is not one.
+    × and ÷ go first, as on a pocket calculator with a display line."""
+    parts, number = [], ""
+    for c in text:
+        if c.isdigit():
+            number += c
+        elif c in "×÷−+" and number:
+            parts += [int(number), c]
+            number = ""
+        else:
+            return None
+    if not number:
+        return None
+    parts.append(int(number))
+    i = 1
+    while i < len(parts):
+        if parts[i] in "×÷":
+            if parts[i] == "÷" and parts[i + 1] == 0:
+                return None
+            value = parts[i - 1] * parts[i + 1] if parts[i] == "×" else parts[i - 1] / parts[i + 1]
+            parts[i - 1:i + 2] = [value]
+        else:
+            i += 2
+    total = parts[0]
+    for i in range(1, len(parts), 2):
+        total = total + parts[i + 1] if parts[i] == "+" else total - parts[i + 1]
+    return int(total) if total == int(total) else round(total, 6)
+
+
+def keypad_press(state, key):
+    """What a key does: digits and signs join the display, C empties it, = works the sum out."""
+    state["keys"].append(key)
+    if key == "C":
+        state["display"] = ""
+    elif key == "=":
+        value = work_out(state["display"])
+        state["display"] = "error" if value is None else str(value)
+    else:
+        state["display"] += key
+
+
+def keypad_picture(roi):
+    """The picture for one look: the whole window, or the close-up of the key the look is
+    centred on. A look centred anywhere else gets a picture of the window's empty paper."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keypad")
+    name = "blank.jpg"
+    if roi.get("width", 0) >= KEYPAD[2] and roi.get("height", 0) >= KEYPAD[3]:
+        name = "window.jpg"
+    else:
+        cx, cy = roi.get("x", 0) + roi.get("width", 0) / 2, roi.get("y", 0) + roi.get("height", 0) / 2
+        for i in range(len(KEYS)):
+            x, y, w, h = key_box(i)
+            if abs(cx - (x + w / 2)) <= 4 and abs(cy - (y + h / 2)) <= 4:
+                name = "key-%d.jpg" % i
+    try:
+        with open(os.path.join(here, name), "rb") as f:
+            return base64.b64encode(f.read()).decode()
+    except OSError:
+        return ""
+
+
+APPS = {"notes": "notes", "browser": "browser", "keypad": "keypad"}
+
+
+def scene_of(state):
+    """The pretend screen in front: the one the scene names, or on the `desk` the app opened last."""
+    if SCENE == "desk":
+        return APPS.get(str(state["app"]).lower(), "empty")
+    return SCENE
+
+
 def scene_nodes(state):
-    if SCENE == "browser":
+    scene = scene_of(state)
+    if scene == "empty":
+        return "Desktop", [{"id": 0, "role": "AXWindow", "name": "Desktop", "parent": None, "at": (0, 0, DESK[0], DESK[1])}]
+    if scene == "keypad":
+        return keypad_nodes(state)
+    if scene == "browser":
         return browser_nodes(state)
-    if SCENE.startswith("vault"):
+    if scene.startswith("vault"):
         return vault_nodes(state)
     return notes_nodes(state)
 
@@ -137,7 +241,7 @@ def scene_nodes(state):
 def blind(state):
     """Whether typing would be refused: the tool types only where it can confirm the cursor is
     in an ordinary text field, and an app that shows no controls gives it nothing to confirm."""
-    return SCENE.startswith("vault") and not (state["woken"] and state["focus"] in ("title", "body"))
+    return scene_of(state).startswith("vault") and not (state["woken"] and state["focus"] in ("title", "body"))
 
 
 def screen(state):
@@ -204,7 +308,7 @@ def act(state, action):
                 state["focus"] = None
             elif state["focus"] == "note":
                 state["note"] += "\n"
-        elif SCENE.startswith("vault") and [str(k).lower() for k in body.get("chord", [])] == ["cmd", "n"]:
+        elif scene_of(state).startswith("vault") and [str(k).lower() for k in body.get("chord", [])] == ["cmd", "n"]:
             # A new note: the cursor is in its title, whether or not the app shows its controls.
             state["notes"] += 1
             state["title"] = ""
@@ -213,7 +317,9 @@ def act(state, action):
     if kind == "click":
         node, role, name = control_at(state, body.get("target", {}).get("point") or {})
         state["focus"] = None
-        if role in ("AXTextArea", "AXTextField"):
+        if scene_of(state) == "keypad" and node is not None and 10 <= node < 10 + len(KEYS):
+            keypad_press(state, KEYS[node - 10])
+        elif role in ("AXTextArea", "AXTextField"):
             state["focus"] = {"note": "note", "note title": "title", "note body": "body"}.get(name, "address")
         elif name == "new note":
             state["notes"] += 1
@@ -236,8 +342,11 @@ def refuse(msg_id, message):
     sys.stdout.flush()
 
 
-def reply(msg_id, text, error=False):
-    out = {"jsonrpc": "2.0", "id": msg_id, "result": {"content": [{"type": "text", "text": text}], "isError": error}}
+def reply(msg_id, text, error=False, picture=""):
+    content = [{"type": "text", "text": text}]
+    if picture:
+        content.append({"type": "image", "data": picture, "mimeType": "image/jpeg"})
+    out = {"jsonrpc": "2.0", "id": msg_id, "result": {"content": content, "isError": error}}
     sys.stdout.write(json.dumps(out) + "\n")
     sys.stdout.flush()
 
@@ -264,8 +373,9 @@ def serve():
                 if args.get("include_image", True):
                     captured = True
                     app = scene_nodes(state)[0]
+                    picture = keypad_picture(args["roi"]) if scene_of(state) == "keypad" and isinstance(args.get("roi"), dict) else ""
                     reply(msg_id, json.dumps({"active_window": {"app": app, "title": app}, "observation_id": 1,
-                                              "viewport": {"source_bounds": {"x": 0, "y": 0, "width": DESK[0], "height": DESK[1]}}}))
+                                              "viewport": {"source_bounds": {"x": 0, "y": 0, "width": DESK[0], "height": DESK[1]}}}), picture=picture)
                 elif headless and not captured:
                     # The real tool, without its overlay, gives text only after one capture.
                     refuse(msg_id, "Host unavailable: semantic_only unavailable")
@@ -309,6 +419,20 @@ def main():
         state["url"] = sys.argv[2]
         state["focus"] = None
         state["actions"].append({"go": sys.argv[2]})
+        save(state)
+        return
+    if len(sys.argv) >= 3 and sys.argv[1] == "open":
+        # `[desk] open = "fake_desk.py open {app}"`: on the `desk` the app comes to the front.
+        # An app the desk does not have cannot be opened, as on a real machine.
+        name = " ".join(sys.argv[2:])
+        if SCENE == "desk" and name.lower() not in APPS:
+            print("there is no app called \"%s\" on this desk (it has Notes, Browser and Keypad)" % name)
+            sys.exit(1)
+        state = load()
+        # Bringing the app that is in front to the front again leaves its cursor where it was.
+        if str(state["app"]).lower() != name.lower():
+            state["focus"] = None
+        state["app"] = name
         save(state)
         return
     if len(sys.argv) >= 2 and sys.argv[1] == "wake":

@@ -492,9 +492,19 @@ pub fn scan(line: str) -> Scan {
     let word = ""
     let single = false
     let double = false
-    for i in 0..text.len() {
-        let ch = text[i..i + 1]
-        let next = if i + 1 < text.len() { text[i + 1..i + 2] } else { "" }
+    // The line is read character by character. A character can be several bytes long (a dash,
+    // an accented letter, a sign): cutting inside one stops the program.
+    let chars: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at + 1
+        while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+        chars.push(text[at..end].clone())
+        at = end
+    }
+    for i in 0..chars.len() {
+        let ch: str = chars[i].clone()
+        let next: str = if i + 1 < chars.len() { chars[i + 1].clone() } else { "" }
         let opens = ch == "`" || ((ch == "$$" || ch == "<") && next == "(")
         if single {
             if ch == "'" { single = false }
@@ -646,6 +656,18 @@ pub fn alive(m: Model) -> bool needs { http.Client } {
     (try http.Client.get("${m.url}/models", quick())).is_ok()
 }
 
+/// Whether a server that answers is still loading its model. llama.cpp's server answers its
+/// list of models at once and says "loading" with status 503 at /health until the model is in
+/// memory; a question sent before that is refused. A server without that address is ready.
+priv fn loading(m: Model) -> bool needs { http.Client } {
+    let base: str = if m.url.ends_with("/v1") { m.url[0..m.url.len() - 3].clone() } else { m.url.clone() }
+    let got: Option<http.ClientResponse> = try http.Client.get("$base/health", quick())
+    match got {
+        .Some(r) => r.status == 503,
+        .None => false,
+    }
+}
+
 priv fn pids_file(state_dir: str) -> str {
     std.path.join(state_dir, "started.pids")
 }
@@ -688,7 +710,7 @@ priv fn start_server(st: std.sync.Mutex<VoiceState>, m: Model, state_dir: str) n
     std.sync.Mutex.with<VoiceState, ()>(st, |mut s: VoiceState| -> () { s.started.push(Started { name: m.name.clone(), pid }) })
     save_pids(st, state_dir)
     for _ in 0..(m.ready_seconds * 2) {
-        if alive(m) { return }
+        if alive(m) && !loading(m) { return }
         if (try std.sys.Process.kill(pid, 0)).is_err() { fail octo.body.Mute { why: "the server for ${m.name} exited while starting; see $log" } }
         std.sys.Clock.sleep(std.time.millis(500))
     }
@@ -813,6 +835,12 @@ pub layer Voice.Live(cfg: Config, state_dir: str): octo.body.Voice needs { http.
     }
     fn fitted(role: octo.body.Role) -> bool {
         cfg.model_for(role) is .Some(_)
+    }
+    fn manner(role: octo.body.Role) -> str {
+        match cfg.model_for(role) {
+            .Some(m) => m.point.clone(),
+            .None => "",
+        }
     }
 }
 

@@ -652,3 +652,105 @@ priv fn ear_install(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Proce
     }
     0
 }
+
+/// `octo eye`: whether the tentacles can see, and with what.
+priv fn eye(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, octo.body.Person } {
+    if a.sub == "install" { return eye_install(a) }
+    let dir = octo.spine.eye_dir()
+    let program = octo.spine.eye_program()
+    say("eye            sight for the tentacles: a small model that is shown a picture of the one window")
+    say("               they work in, to find a button an app does not name. It never sees another window.")
+    say("model          ${octo.spine.EYE_NAME} (${octo.spine.EYE_LICENCE}), ${octo.supply.size_text(octo.spine.EYE_SIZE_MB)}: ${if octo.spine.eye_files(dir) { "in $dir" } else { "not downloaded" }}")
+    say("runtime        llama.cpp's server, a separate open-source program: ${if program.is_empty() { "not installed" } else { "installed at $program" }}")
+    let seer = match cfg.model_for(.TentacleSee) {
+        .Some(m) => m.name.clone(),
+        .None => "",
+    }
+    let blind = octo.spine.desk_vision(cfg)
+    if seer == "eye" && blind.is_empty() {
+        say("in this body   the eye sits in the tentacle_see slot. It is started when the tentacles first need it,")
+        say("               stays loaded beside the brain (about 1.5 GB of memory), and is stopped when octo leaves.")
+    } else if !seer.is_empty() {
+        say("in this body   the tentacle_see slot holds your own choice, $seer${if blind.is_empty() { ", which reads pictures" } else { ": $blind" }}")
+    } else if cfg.desk_eye == "off" {
+        say("in this body   switched off by [desk] eye = \"off\"")
+    }
+    let lacks = octo.spine.eye_missing()
+    if lacks.len() == 0 {
+        say("               ready")
+        return 0
+    }
+    for l in lacks { say("               missing: $l") }
+    say("               `octo eye install` fetches what is missing.")
+    1
+}
+
+/// Fetch the eye's two files at one pinned commit, each checked against its checksum before it
+/// is put in place, and install llama.cpp's server when it is missing and a package manager
+/// that carries it is here.
+priv fn eye_install(a: Args) -> u8 needs { std.sys.Process, octo.body.Person } {
+    let dir = octo.spine.eye_dir()
+    let have_program = !octo.spine.eye_program().is_empty()
+    let have_files = octo.spine.eye_files(dir)
+    if have_program && have_files {
+        say("the eye is already installed. `octo eye` shows it.")
+        return 0
+    }
+    let brew = octo.spine.shell("command -v brew > /dev/null 2>&1", "", 10).code == 0
+    if !have_program && !brew {
+        say("the eye runs in llama.cpp's server, which is not installed, and octo knows how to install it")
+        say("with Homebrew only. Install llama.cpp yourself (https://github.com/ggml-org/llama.cpp), so that")
+        say("`llama-server` is on your PATH, and run `octo eye install` again.")
+        return 1
+    }
+    if !have_files && octo.spine.shell("command -v curl > /dev/null 2>&1", "", 10).code != 0 {
+        say("the install needs curl first.")
+        return 1
+    }
+    say("The eye gives the tentacles sight: a small model that reads a picture of the one window they")
+    say("work in. It is a separate model under the ${octo.spine.EYE_LICENCE} licence, and it runs on this machine.")
+    say("octo will:")
+    if !have_program {
+        say("  - install llama.cpp's server, the program that runs it:  brew install llama.cpp")
+    }
+    if !have_files {
+        say("  - download the model's two files (${octo.supply.size_text(octo.spine.EYE_SIZE_MB)}) at one pinned commit:")
+        say("      https://huggingface.co/${octo.spine.EYE_REPO}")
+        say("      commit ${octo.spine.EYE_COMMIT}")
+        say("  - check each against its checksum, and put them in $dir")
+    }
+    say("Nothing starts now. The eye is started when the tentacles first need it (about 1.5 GB of memory).")
+    if !a.yes {
+        let go = confirm("Install it?", false)
+        if !(go ?? false) {
+            say("nothing was installed.")
+            return 1
+        }
+    }
+    if !have_program {
+        say("installing llama.cpp ...")
+        let r = octo.spine.shell("HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew install llama.cpp 2>&1 | tail -3", "", 900)
+        if octo.spine.eye_program().is_empty() {
+            say("llama.cpp was not installed: ${octo.reflex.one_line(r.out, 300)}")
+            return 1
+        }
+    }
+    if !have_files {
+        say("downloading ${octo.supply.size_text(octo.spine.EYE_SIZE_MB)} ... (this can take a few minutes; a download that was cut off is taken up where it stopped)")
+        let base = "https://huggingface.co/${octo.spine.EYE_REPO}/resolve/${octo.spine.EYE_COMMIT}"
+        let head = "set -e; data=${octo.reflex.ear_word(dir)}; mkdir -p \"$$data\"; cd \"$$data\"; sum() { if command -v sha256sum > /dev/null 2>&1; then sha256sum \"$$1\" | cut -d' ' -f1; else shasum -a 256 \"$$1\" | cut -d' ' -f1; fi; }; get() { [ -f \"$$1\" ] && return 0; curl -fsSL --retry 3 -C - -o \"$$1.part\" \"$base/$$1\"; if [ \"$$(sum \"$$1.part\")\" != \"$$2\" ]; then rm -f \"$$1.part\"; echo \"$$1 did not match its checksum and was removed\"; exit 1; fi; mv \"$$1.part\" \"$$1\"; }; "
+        let r = octo.spine.shell("${head}get ${octo.spine.EYE_MODEL} ${octo.spine.EYE_MODEL_SUM}; get ${octo.spine.EYE_PART} ${octo.spine.EYE_PART_SUM}; echo \"installed the eye in $$data\"", "", 3600)
+        let last: str = octo.reflex.tail(r.out, 1).clone()
+        if r.code != 0 || !last.starts_with("installed ") {
+            say("the download did not finish (run `octo eye install` again to take it up where it stopped): ${octo.reflex.one_line(octo.reflex.tail(r.out, 3), 300)}")
+            return 1
+        }
+        say(last)
+    }
+    say("")
+    say("next")
+    say("  1. octo eye           shows whether everything is in place")
+    say("  2. octo --desk        chat with the tentacles switched on: they now find buttons an app does not name")
+    say("     A click placed by sight is always shown to you first, with where it would go.")
+    0
+}

@@ -92,11 +92,12 @@ const PLAIN: [str; 72] = ["run", "rerun", "re-run", "execute", "the", "all", "ev
 priv fn bare(word: str) -> str {
     let edge = ".,!?:;'\"`()"
     let a = loop (i: u64 = 0) {
-        if i >= word.len() || !edge.contains(word[i..i + 1]) { break i }
+        // The edge marks are single bytes; a byte of a longer character is never one of them.
+        if i >= word.len() || word.byte(i) >= 128 || !edge.contains(word[i..i + 1]) { break i }
         continue(i + 1)
     }
     let b = loop (i: u64 = word.len()) {
-        if i <= a || !edge.contains(word[i - 1..i]) { break i }
+        if i <= a || word.byte(i - 1) >= 128 || !edge.contains(word[i - 1..i]) { break i }
         continue(i - 1)
     }
     word[a..b].clone()

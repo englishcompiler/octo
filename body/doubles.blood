@@ -18,6 +18,31 @@ pub layer Voice.Script(replies: Vec<str>): Voice, ScriptCtrl {
         let _ = role
         true
     }
+    fn manner(role: Role) -> str {
+        let _ = role
+        "share"
+    }
+    fn asked() -> Vec<str> {
+        std.sync.Mutex.with<ScriptState, Vec<str>>(st, |mut s: ScriptState| -> Vec<str> { s.asked.clone() })
+    }
+}
+
+/// The same scripted voice for a model that names a place in a form of its own
+/// (`octo.reflex.POINT_FORMS`).
+pub layer Voice.Trained(replies: Vec<str>, form: str): Voice, ScriptCtrl {
+    let st: std.sync.Mutex<ScriptState> = script_new(replies)
+
+    fn ask(role: Role, request: str) -> str fails { Mute } {
+        script_take(st, role, request)?
+    }
+    fn fitted(role: Role) -> bool {
+        let _ = role
+        true
+    }
+    fn manner(role: Role) -> str {
+        let _ = role
+        form.clone()
+    }
     fn asked() -> Vec<str> {
         std.sync.Mutex.with<ScriptState, Vec<str>>(st, |mut s: ScriptState| -> Vec<str> { s.asked.clone() })
     }
@@ -54,6 +79,10 @@ pub layer Voice.Absent: Voice {
     fn fitted(role: Role) -> bool {
         let _ = role
         false
+    }
+    fn manner(role: Role) -> str {
+        let _ = role
+        ""
     }
 }
 
@@ -207,6 +236,11 @@ pub layer Desk.Off: Desk {
         let _ = y
         fail Refused { why: "the tentacles are switched off" }
     }
+    fn near(x: u64, y: u64) -> Vec<u64> {
+        let _ = x
+        let _ = y
+        []
+    }
     fn act_at(action: str, x: u64, y: u64) -> str fails { Refused } {
         let _ = action
         let _ = x
@@ -239,6 +273,11 @@ pub layer Desk.Fake(screen: str): Desk, FakeDeskCtrl {
         let _ = y
         fail Refused { why: "this body has no model that can read pictures" }
     }
+    fn near(x: u64, y: u64) -> Vec<u64> {
+        let _ = x
+        let _ = y
+        []
+    }
     fn act_at(action: str, x: u64, y: u64) -> str fails { Refused } {
         let _ = action
         let _ = x
@@ -265,6 +304,11 @@ pub layer Desk.Sighted(screen: str): Desk, FakeDeskCtrl {
         let _ = x
         let _ = y
         "Q0xPU0U="
+    }
+    /// A place in the top left quarter of the window has two controls without a name next to
+    /// it; a place anywhere else has none.
+    fn near(x: u64, y: u64) -> Vec<u64> {
+        if x < 5000 && y < 5000 { [1000, 2000, 3000, 2000] } else { [] }
     }
     fn act_at(action: str, x: u64, y: u64) -> str fails { Refused } {
         std.sync.Mutex.with<FakeDeskState, ()>(st, |mut s: FakeDeskState| -> () { s.acts.push("$action @ $x,$y") })

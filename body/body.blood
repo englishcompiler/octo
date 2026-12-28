@@ -79,6 +79,9 @@ pub service Voice {
     fn ask(role: Role, request: str) -> str fails { Mute };
     /// Whether a model sits in this slot. Legs may be left to reflexes alone.
     fn fitted(role: Role) -> bool;
+    /// How the model in this slot names a place in a picture: one of `octo.reflex.POINT_FORMS`.
+    /// Empty when the slot has no model.
+    fn manner(role: Role) -> str;
 }
 
 /// Looking at the project. Read-only by construction: there is no write here.
@@ -121,6 +124,10 @@ pub service Desk {
     /// window's width and height): about one control wide. The seeing tentacle uses it to look
     /// a second time at a place it found, before anybody is asked to allow a click there.
     fn close_up(x: u64, y: u64) -> str fails { Refused };
+    /// The places of the controls the tool lists at or next to a place found by sight (pairs
+    /// of ten-thousandths, nearest first, three at most), from the same look the picture came
+    /// from. Empty when the tool lists none there: the place then stands as it was found.
+    fn near(x: u64, y: u64) -> Vec<u64>;
     /// One click at a place inside that window which the seeing tentacle found in the picture:
     /// `x` and `y` are ten-thousandths of the window's width and height. The gate checks the
     /// place against the desktop tool's own list of controls, and asks the person.

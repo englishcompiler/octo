@@ -268,3 +268,15 @@ test "the eyes say plainly when a file is not there" {
         }
     }
 }
+
+test "scan: a line with characters longer than one byte is read whole, not cut inside one" {
+    // A dash, an accented letter and a sign, as a model writes them in a heading or a file's text.
+    let s = scan("echo 'Résumé — 7 × 6' | wc -c")
+    assert s.parts == ["echo 'Résumé — 7 × 6'", "wc -c"] && s.risky.is_empty()
+    // Outside quotes too, and next to the signs the scan looks for.
+    assert scan("grep café notes.md; ls").parts == ["grep café notes.md", "ls"]
+    assert scan("echo naïve > out.txt").risky == "it redirects output to a file"
+    assert scan("echo — $$(date)").risky == "it uses command substitution"
+    assert scan("é").parts == ["é"] && scan("").parts.len() == 0
+}
+

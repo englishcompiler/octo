@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- The picture of the stand-in desktop's keypad (scene "keypad" of ../fake_desk.py): a window of
+     400 by 500, a display, and sixteen keys of 84 by 84 that carry a sign and no name. It is drawn
+     the way calculators usually look, because that is what picture-reading models have seen.
+     window.jpg is this page at twice its size; key-N.jpg is the 120 by 120 around key N. -->
+<html><head><meta charset="utf-8"><style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 400px; height: 500px; background: #1c1c1e; position: relative; overflow: hidden; font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+.display { position: absolute; left: 20px; top: 20px; width: 360px; height: 80px; color: #fff; font-size: 56px; font-weight: 300; text-align: right; line-height: 84px; padding-right: 8px; }
+.key { position: absolute; width: 84px; height: 84px; border-radius: 42px; background: #505050; color: #fff; font-size: 36px; font-weight: 400; line-height: 84px; text-align: center; }
+.key.op { background: #d70000; }
+.key.clear { background: #a5a5a5; color: #000; }
+</style></head><body>
+<div class="display">0</div>
+<script>
+const keys = ["7","8","9","÷","4","5","6","×","1","2","3","−","C","0","=","+"];
+keys.forEach((k, i) => {
+  const d = document.createElement("div");
+  d.className = "key" + ("÷×−+=".includes(k) ? " op" : k === "C" ? " clear" : "");
+  d.style.left = (20 + (i % 4) * 92) + "px"; d.style.top = (120 + Math.floor(i / 4) * 92) + "px";
+  d.textContent = k; document.body.appendChild(d);
+});
+</script></body></html>

@@ -127,3 +127,42 @@ test "act: a click on a control without a name is placed by sight, through the g
         assert octo.body.FakeDeskCtrl.acts().len() == 0 && octo.body.ScriptCtrl.asked().len() == 0
     }
 }
+
+test "act: a model trained to click answers in its own form, and the place is moved onto a listed control" {
+    // The place lies in the quarter where the tool lists two controls without a name. The first
+    // is looked at closer and is not it; the second is: the click goes to the second one's middle.
+    provide { octo.body.Voice.Trained([chat("{\"x\": 120, \"y\": 300}"), chat("no"), chat("yes")], "xy"), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        let got = act("click \"7\"")
+        assert got.starts_with("click \"7\"") && got.contains("done by sight")
+        assert octo.body.FakeDeskCtrl.acts() == ["click \"7\" @ 3000,2000"]
+        let asked = octo.body.ScriptCtrl.asked()
+        // The model's own question, alone: no words of octo's before it.
+        assert asked.len() == 3 && asked[0].contains("Your target is:") && asked[0].contains("the sign") && !asked[0].contains("\"role\":\"system\"")
+        assert asked[1].contains("The control wanted: 7") && asked[2].contains("The control wanted: 7")
+    }
+    // Neither listed control is it: nothing is clicked.
+    provide { octo.body.Voice.Trained([chat("{\"x\": 120, \"y\": 300}"), chat("no"), chat("no")], "xy"), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"7\"").contains("a closer look at that place did not show it") && octo.body.FakeDeskCtrl.acts().len() == 0
+    }
+    // The model says the control is not in the picture: nothing is looked at again or clicked.
+    provide { octo.body.Voice.Trained([chat("{\"not_found\": true}")], "xy"), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"7\"").contains("did not find it") && octo.body.FakeDeskCtrl.acts().len() == 0 && octo.body.ScriptCtrl.asked().len() == 1
+    }
+    // Where the tool lists no control, the place stands as the model gave it (thousandths here).
+    provide { octo.body.Voice.Trained([chat("```json\n[{\"point_2d\": [700, 800], \"label\": \"7\"}]\n```"), chat("yes")], "point_2d"), octo.body.Desk.Sighted(SCREEN), octo.body.Ledger.Quiet } {
+        assert act("click \"7\"").contains("done by sight") && octo.body.FakeDeskCtrl.acts() == ["click \"7\" @ 7000,8000"]
+    }
+}
+
+test "act: text that merely holds the words is not the control; with sight the eye looks, without it the name is tried" {
+    let screen = "app \"com.example.sums\"\n[0] window \"Sums\"\n  [1] static text \"15,873.36\"\n(16 more controls have no name: they cannot be clicked by name)"
+    // With sight: the display holds an 8, and the click still goes to the place the eye found.
+    provide { octo.body.Voice.Trained([chat("{\"x\": 700, \"y\": 800}"), chat("yes")], "xy"), octo.body.Desk.Sighted(screen), octo.body.Ledger.Quiet } {
+        assert act("click \"8\"").contains("done by sight") && octo.body.FakeDeskCtrl.acts() == ["click \"8\" @ 7000,8000"]
+    }
+    // Without sight there is no picture to look in: the name is tried, as before.
+    provide { octo.body.Voice.Script([]), octo.body.Desk.Fake(screen), octo.body.Ledger.Quiet } {
+        assert act("click \"8\"").starts_with("click \"8\"") && octo.body.FakeDeskCtrl.acts() == ["click \"8\""]
+    }
+}
+

@@ -318,3 +318,10 @@ test "the meter: which model is working, how full the brain's context is, how fa
     assert ear_row(look, "hearing", "then open the", "").contains("ear · hearing: then open the") && ear_row(look, "paused", "", "").contains("off while a question is open")
     assert ear_row(look, "listening", "", "search for flights").contains("kept for when this is done: search for flights")
 }
+
+test "a paste keeps characters longer than one byte whole" {
+    let d = Decoder {}
+    assert d.feed("\x1b[200~7 × 6 — «Hello», café\x1b[201~") == [Key.Text { s: "7 × 6 — «Hello», café" }]
+    assert d.feed("\x1b[200~é\x1b[201~") == [Key.Text { s: "é" }]
+}
+

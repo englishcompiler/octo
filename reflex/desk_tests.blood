@@ -290,3 +290,43 @@ test "a refusal to type where the cursor cannot be confirmed is told in plain wo
     assert refusal_blind(answer) && refusal_blind("unknown_focus") && !refusal_blind("{\"state\":{\"refused\":\"stale_target\"}}") && !refusal_blind("{\"status\":\"executed\"}")
     assert refusal_words("protected_entry").contains("password")
 }
+
+test "a place is read in the form the model was asked for" {
+    assert point_json("```json\n[\n\t{\"point_2d\": [102, 517], \"label\": \"button 7\"}\n]\n```") == [1020, 5170]
+    assert point_json("{\"point_2d\": [1000, 0]}") == [10000, 0] && point_json("{\"point_2d\":[12.6, 40]}") == [120, 400]
+    assert point_json("{\"point_2d\": null}").len() == 0 && point_json("{\"point_2d\": [1001, 5]}").len() == 0 && point_json("{\"point_2d\": [5]}").len() == 0 && point_json("102 517").len() == 0
+    assert point_xy("{\"x\": 259, \"y\": 480}") == [2590, 4800] && point_xy("{\"y\":480,\"x\":259}") == [2590, 4800]
+    assert point_xy("{\"not_found\": true}").len() == 0 && point_xy("{\"x\": 259}").len() == 0 && point_xy("{\"x\": 2590, \"y\": 480}").len() == 0 && point_xy("yes").len() == 0
+    assert point_of("0.15 0.51", "share") == [1500, 5100] && point_of("{\"x\": 259, \"y\": 480}", "xy") == [2590, 4800] && point_of("{\"point_2d\": [102, 517]}", "point_2d") == [1020, 5170]
+    // A reply in another model's form is not a place.
+    assert point_of("0.15 0.51", "xy").len() == 0 && point_of("{\"x\": 259, \"y\": 480}", "share").len() == 0
+}
+
+test "a place found by sight is moved onto the controls without a name that the tool lists there" {
+    let snap = "{\"semantic\":{\"nodes\":[{\"id\":0,\"name\":\"Sums\",\"parent\":null,\"role\":\"AXWindow\",\"bounds\":{\"x\":1000,\"y\":200,\"width\":400,\"height\":600}},{\"id\":1,\"name\":null,\"parent\":0,\"role\":\"AXButton\",\"bounds\":{\"x\":1020,\"y\":500,\"width\":80,\"height\":80}},{\"id\":2,\"name\":\"\",\"parent\":0,\"role\":\"AXButton\",\"bounds\":{\"x\":1105,\"y\":500,\"width\":80,\"height\":80}},{\"id\":3,\"name\":\"Clear all\",\"parent\":0,\"role\":\"AXButton\",\"bounds\":{\"x\":1300,\"y\":700,\"width\":80,\"height\":80}},{\"id\":4,\"name\":null,\"parent\":0,\"role\":\"AXStaticText\",\"bounds\":{\"x\":1020,\"y\":220,\"width\":80,\"height\":80}}]}}"
+    // Between two buttons, a touch nearer the first: both are offered, the nearer one first, each
+    // as its own middle (the desktop's pixels (1060, 540) and (1145, 540)).
+    assert near_controls(snap, 2550, 5667) == [1500, 5666, 3625, 5666]
+    // Inside one button, with the other too far to be meant.
+    assert near_controls(snap, 1500, 5667) == [1500, 5666]
+    // On a control the tool names, next to text that cannot be pressed, far from the rest: none.
+    assert near_controls(snap, 8500, 9000).len() == 0 && near_controls(snap, 1500, 1000).len() == 0
+    // Outside the window, or with no window in the list: none.
+    assert near_controls(snap, 10001, 5).len() == 0 && near_controls("{\"semantic\":{\"nodes\":[]}}", 5000, 5000).len() == 0 && near_controls("not json", 5000, 5000).len() == 0
+}
+
+test "a control's kind with a character longer than one byte is passed on in lower case" {
+    assert role_words("AXBoîte") == "boîte" && role_words("Кнопка") == "кнопка"
+}
+
+test "a click goes by name only to a control that is pressed, or to a name that is exactly the words" {
+    let listing = "app \"com.example.sums\"\n[0] window \"Sums\"\n  [1] static text \"15,873.36\"\n  [2] static text \"7\"\n  [3] button \"Clear all\"\n  [4] link \"Cheap flights to Vietnam from 310\"\n  [5] text field \"Search\"\n(16 more controls have no name: they cannot be clicked by name)"
+    // A button, a link and a field are found by a part of their name.
+    assert listed_to_press(listing, "clear") && listed_to_press(listing, "Cheap flights") && listed_to_press(listing, "search")
+    // Text is found by its whole name only: the display reading 15,873.36 is not the "8" key.
+    assert listed_to_press(listing, "7") && listed_to_press(listing, "15,873.36") && listed_to_press(listing, "Sums")
+    assert !listed_to_press(listing, "8") && !listed_to_press(listing, "873") && !listed_to_press(listing, "") && !listed_to_press(listing, "com.example")
+    // The wider question, whether any name holds the words, still says yes there.
+    assert listed(listing, "8") && listed(listing, "873")
+}
+
