@@ -1059,10 +1059,12 @@ octo is new code, not a fork. It borrows ideas that work from open-source agents
 | Per-action permission rules: allow, ask, deny | opencode |
 | Approval modes and a run-once mode for scripts | Codex CLI, Claude Code |
 | Spoken input that lands in the prompt, to be read before it is sent | dictation tools |
-| The app's own list of controls first, a picture only for what the list leaves out | localdive, Freefall |
 | A small model trained to click in screenshots, beside the planner, in place of a large general one | localdive (its Deixis-0.8B is octo's eye) |
 | The click goes to a control the tool lists, not to the bare place a model named | the numbered elements of Freefall and localdive |
-| An approval covers one exact step on the screen as it was seen; what was seen is dropped at the next action | NVIDIA NOCA |
+
+Two things octo did before it met them are also how localdive, Freefall and NVIDIA's NOCA
+work, which is some comfort: the app's own list of controls comes first and a picture only for
+what the list leaves out, and an approval covers one exact step.
 
 What is its own: the brain has no tools except its limbs, and that is enforced by the compiler.
 
