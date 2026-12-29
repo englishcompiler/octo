@@ -42,6 +42,9 @@ pub struct Config {
     /// that send, spend, remove, save or sign in), "always", or "never". In `ask` mode every
     /// action waits, whatever this says.
     desk_ask: str = "serious"
+    /// Set by a chat, never by a file: the model servers a task starts stay up for the next task
+    /// of the chat, and the chat stops them when it ends. A single run stops its own at its end.
+    keep: bool = false
     /// Whether the eye octo installs takes the `tentacle_see` slot when that slot is empty:
     /// "auto" (it does) or "off".
     desk_eye: str = "auto"
@@ -52,6 +55,9 @@ pub struct Config {
     desk_open: str = ""
     /// The person's own command for opening the web address `{url}`. Empty: the built-in way (macOS).
     desk_go: str = ""
+    /// The person's own command that prints the names of the apps on this machine, one a line.
+    /// Empty: the built-in way (the Applications folders on macOS, the desktop entries on Linux).
+    desk_apps: str = ""
     /// How an app is asked to show its controls to the desktop tool. Empty: the built-in way on
     /// macOS. "off": not at all. Anything else: the person's own command, with {app} for the name.
     desk_wake: str = ""
@@ -70,6 +76,20 @@ pub struct Config {
     ear_source: str = ""
     /// Switching the tentacles on in a chat opens the ear too.
     ear_with_desk: bool = true
+    /// What turns sound into words: "auto" (Peel Listen when it is installed and English is
+    /// wanted, else TinyASR), "tinyasr" or "peel".
+    ear_engine: str = "auto"
+    /// The mouth: which voice says octo's answers aloud. "auto" is the small voice model when
+    /// it is installed and the system's own voice otherwise; "model", "system" and "off" choose.
+    mouth: str = "auto"
+    /// The person's own command for speaking, with {text} where the words go.
+    mouth_say: str = ""
+    /// Whether answers and questions are said aloud. Hands-free mode switches it on.
+    speak: bool = false
+    /// Whether a spoken yes or no answers a question octo asked aloud. Hands-free mode only.
+    voice_answers: bool = false
+    /// Hands-free mode: tentacles, auto mode, the ear with a wake word and no "send it", the mouth.
+    hands_free: bool = false
     /// Session facts: the app the tentacles were in when the last task of this chat ended.
     desk_app: str = ""
     desk_app_id: str = ""
@@ -110,6 +130,9 @@ pub struct Config {
     /// The person said "yes, and do not ask again" to an edit earlier in this session.
     trust_edits: bool = false
     turns: u64 = 20
+    /// Minutes a chat may sit unused before octo stops the model servers it started, to give
+    /// their memory back. They start again with the next request. 0 never rests.
+    rest_minutes: u64 = 10
     exact_cap: u64 = 60
     exact_budget: u64 = 0
     min_free: u64 = 15
@@ -290,6 +313,7 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
             c.desk_review = w
         }
         if d.get_str("go") is .Some(line) { c.desk_go = line.trim().clone() }
+        if d.get_str("apps") is .Some(line) { c.desk_apps = line.trim().clone() }
         if d.get_str("wake") is .Some(line) { c.desk_wake = line.trim().clone() }
         if d.get_bool("wake") is .Some(on) { c.desk_wake = if on { "" } else { "off" } }
         if d.get_str("command") is .Some(cmd) {
@@ -315,6 +339,11 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
         if e.get_str("transcribe") is .Some(t) { c.ear_transcribe = t.trim().clone() }
         if e.get_str("listen") is .Some(l) { c.ear_listen = l.trim().clone() }
         if e.get_str("source") is .Some(src) { c.ear_source = src.trim().clone() }
+        if e.get_str("engine") is .Some(which) {
+            let w = std.text.lower(which.trim())
+            if !(w == "auto" || w == "tinyasr" || w == "peel") { fail BadConfig { why: "$label: [ear] engine must be \"auto\", \"tinyasr\" or \"peel\"" } }
+            c.ear_engine = w
+        }
         if e.get_bool("with_desk") is .Some(b) { c.ear_with_desk = b }
         if e.get_bool("confirm") is .Some(b) { c.ear_confirm = b }
         if e.get_bool("live") is .Some(b) { c.ear_live = b }
@@ -329,8 +358,18 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
             c.ear_wake = word
         }
     }
+    if doc.get_table("mouth") is .Some(m) {
+        if m.get_str("voice") is .Some(which) {
+            let w = std.text.lower(which.trim())
+            if !(w == "auto" || w == "model" || w == "system" || w == "off") { fail BadConfig { why: "$label: [mouth] voice must be \"auto\", \"model\", \"system\" or \"off\"" } }
+            c.mouth = w
+        }
+        if m.get_str("say") is .Some(line) { c.mouth_say = line.trim().clone() }
+        if m.get_bool("speak") is .Some(b) { c.speak = b }
+    }
     if doc.get_table("limits") is .Some(l) {
         c.turns = number(l, "turns", c.turns)
+        c.rest_minutes = number(l, "rest_minutes", c.rest_minutes)
         c.exact_cap = std.num.max(number(l, "exact_cap", c.exact_cap), 1)
         c.exact_budget = number(l, "exact_budget", c.exact_budget)
         c.min_free = number(l, "min_free_percent", c.min_free)

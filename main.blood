@@ -2,7 +2,9 @@
 /// it builds the body's services from it and hands each part only what its `needs` row names.
 namespace octo.main
 
-const VERSION: str = "0.5.0"
+const VERSION: str = "0.6.0"
+/// Put under a task when the answer will be said aloud. It is octo's note, not the person's words.
+const HEARD_NOTE: str = "(A note from octo, not from the person: your answer to this will be read aloud. Keep it to one or two short sentences. Put first what was done or found; if you need something from the person, say that in the same breath.)"
 
 const HELP: str = """
 octo: one brain, two hands, two legs, two tentacles, an ear, and a spine that keeps the rules.
@@ -26,6 +28,8 @@ usage:
   octo desk look [APP]       show the window in front, or APP's, as the tentacles would be given it
   octo ear                   the ear (voice input): whether octo can record and transcribe
   octo ear install [PACK]    build TinyASR, Telegram's speech recognition, and fetch a language pack
+  octo voice                 what octo hears and speaks with: the speech runtime, Peel Listen, the voice
+  octo voice install         fetch them (about 180 MB), each checked against its checksum
   octo eye                   the eye (sight for the tentacles): whether its small model is in place
   octo eye install           fetch that model (1.0 GB), check it, and install llama.cpp's server if it is missing
 
@@ -43,9 +47,13 @@ options:
                              MODEL is a name from [models.*], or none for a limb that works by reflex
   --desk                     switch the tentacles on for this run: the brain may look at one app and click
                              and type in it. ask mode asks before every action; auto mode asks before the
-                             serious ones (sending, buying, removing, saving, signing in). In a chat with an
+                             serious ones (sending, buying, removing, signing in, and saving unless your own
+                             request names it). In a chat with an
                              ear that is ready, this opens the ear too
   --listen                   chat: open the ear and keep it open, so you can say each task instead of typing it
+  --hands-free               chat: say "octo" and what you want; octo answers aloud, and asks aloud before a
+                             step that sends, pays, removes or signs in. Switches on the tentacles, auto mode,
+                             the ear and the mouth
   --turns N                  brain turns per task
   --runs N  --only NAME  --out DIR   for bench: repeat each scenario, pick scenarios by name, where results go
   -c, --continue             chat: pick up the last conversation in this project
@@ -74,6 +82,9 @@ const CHAT_HELP: str = """
                         close it. /listen once: one task, into the input line
   /ear                  whether octo can hear            /ear install     build the transcriber
   /eye                  whether the tentacles can see    /eye install     fetch the small model that reads pictures
+  /voice                what octo hears and speaks with  /voice install   fetch a sharper ear for English and a voice
+  /handsfree            say "octo" and what you want; octo answers aloud, asks aloud, and takes a spoken yes or no.
+                        It switches on the tentacles, auto mode, the ear and the mouth; /handsfree again ends it
 
   the work
   /mode MODE            read-only | ask | auto      (Shift+Tab steps through them)
@@ -110,6 +121,8 @@ pub struct Args {
     sub: str = ""
     /// Open the ear at the start of a chat.
     listen: bool = false
+    /// Start the chat in hands-free mode.
+    hands: bool = false
     /// The name after a command's own word: the pack of `ear install PACK`, the app of `desk look APP`.
     pack: str = ""
     /// For `bench`: the folder of scenarios, how often to run each, a name filter, where results go.
@@ -168,6 +181,8 @@ pub fn parse_args(argv: Vec<str>) -> Args {
                 a.desk = true
             } else if x == "--listen" {
                 a.listen = true
+            } else if x == "--hands-free" || x == "--handsfree" {
+                a.hands = true
             } else if x == "-c" || x == "--continue" {
                 a.resume = true
             } else if x == "-h" || x == "--help" {
@@ -208,6 +223,15 @@ pub fn parse_args(argv: Vec<str>) -> Args {
             a.pack = std.text.join(name, " ")
         } else if words.len() != 1 {
             a.bad = "desk takes one word, install or look, or nothing to show its state"
+            return a
+        }
+    }
+    if words.len() >= 1 && words[0] == "voice" && a.command.is_empty() && a.task.is_empty() {
+        a.command = "voice"
+        if words.len() == 2 && words[1] == "install" {
+            a.sub = "install"
+        } else if words.len() != 1 {
+            a.bad = "voice takes one word, install, or nothing to show its state"
             return a
         }
     }
@@ -499,7 +523,9 @@ priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind
     let _ = try std.sys.Fs.make_dir_all(dir)
     // Run records are local: the folder ignores itself.
     if !there(std.path.join(state, ".gitignore")) { let _ = try std.sys.write_text(std.path.join(state, ".gitignore"), "*\n") }
-    let swept = octo.spine.sweep(state)
+    // A single run clears what an interrupted run left behind. In a chat the servers of the task
+    // before are meant to be there: the chat clears up when it opens and when it ends.
+    let swept = if cfg.keep { 0 } else { octo.spine.sweep(state) }
     let t0 = std.sys.Clock.now()
     let brain_window = match cfg.model_for(.Brain) {
         .Some(m) => m.context,
@@ -604,7 +630,7 @@ priv fn watched(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut m
 priv fn status_of(cfg: octo.spine.Config) -> str {
     let hands = if in_slot(cfg, .HandWrite) == in_slot(cfg, .HandRun) { in_slot(cfg, .HandWrite) } else { "${in_slot(cfg, .HandWrite)}, ${in_slot(cfg, .HandRun)}" }
     let legs = if in_slot(cfg, .LegFind) == in_slot(cfg, .LegRead) { in_slot(cfg, .LegFind) } else { "${in_slot(cfg, .LegFind)}, ${in_slot(cfg, .LegRead)}" }
-    "${cfg.mode}${if cfg.trust_edits && cfg.mode == "ask" { " (edits approved)" } else { "" }} · brain ${in_slot(cfg, .Brain)} · hands $hands · legs $legs${if cfg.desk_on { " · tentacles on" } else { "" }}${if cfg.ear_on { " · ear open" } else { "" }}"
+    "${cfg.mode}${if cfg.trust_edits && cfg.mode == "ask" { " (edits approved)" } else { "" }} · brain ${in_slot(cfg, .Brain)} · hands $hands · legs $legs${if cfg.desk_on { " · tentacles on" } else { "" }}${if cfg.ear_on { " · ear open" } else { "" }}${if cfg.hands_free { " · hands-free" } else { "" }}"
 }
 
 priv fn on_this_machine(url: str) -> bool {
@@ -632,7 +658,7 @@ priv fn desk_note(cfg: octo.spine.Config) -> str {
     if cfg.mode == "read-only" { return "In read-only mode it only looks." }
     if cfg.mode != "auto" || cfg.desk_ask == "always" { return "You are asked before every action." }
     if cfg.desk_ask == "never" { return "Nothing is asked about: [desk] ask = \"never\" is set." }
-    "In auto mode routine steps go ahead; a step that sends, buys, removes, saves or signs in still waits for your yes."
+    "In auto mode routine steps go ahead, and so does a step your own request names, such as saving; a step that sends, buys, removes or signs in still waits for your yes."
 }
 
 /// What the person is asked about on the desktop, in a few words.
@@ -679,6 +705,132 @@ priv fn show_panel(cfg: octo.spine.Config, root: str) needs { std.sys.Process, o
     }
 }
 
+/// The part of the body a model serves, in the person's words: the first slot that holds it.
+priv fn part_of(cfg: octo.spine.Config, name: str) -> str {
+    if cfg.slot(.Brain) == name { return "brain" }
+    if cfg.slot(.HandWrite) == name || cfg.slot(.HandRun) == name { return "hands" }
+    if cfg.slot(.LegFind) == name || cfg.slot(.LegRead) == name { return "legs" }
+    if cfg.slot(.TentacleSee) == name { return "eye" }
+    "tentacles"
+}
+
+priv fn wake_row(part: str, name: str, text: str) -> str {
+    "  ${pad(part, 6)} ${pad(name, 18)} $text"
+}
+
+/// Wait for one server to answer, saying each second what its log says. Gives "ready", "died",
+/// "slow" (still starting when its time was up) or "stopped" (the person pressed Esc).
+priv fn wake_wait(m: octo.spine.Model, part: str, pid: u64, log: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, octo.body.Person, octo.body.Vitals, octo.spine.Halt } {
+    let limit = m.ready_seconds * 2
+    loop (i: u64 = 0) {
+        if octo.spine.alive(m) && !octo.spine.loading(m) { break "ready" }
+        if !octo.spine.running(pid) { break "died" }
+        if octo.spine.Halt.wanted() { break "stopped" }
+        if i >= limit { break "slow" }
+        // At a screen, the busy row is fed in the form of the run's own notes: it names the part,
+        // the model, and the newest line of the server's log.
+        if octo.spine.Halt.armed() && i % 2 == 0 {
+            let tail = newest(std.sys.Fs.read_text(log) ?? "")
+            say("  [${pad(part, 10)}] free=${octo.body.Vitals.free_percent()}%  wakes ${m.name}${if tail.is_empty() { "" } else { " · $tail" }}")
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+        continue(i + 1)
+    }
+}
+
+/// The largest programs in memory right now, for a person deciding what to close.
+priv fn largest_apps() -> str needs { std.sys.Process } {
+    octo.reflex.one_line(octo.spine.shell("ps -axo rss=,comm= | sort -rn | head -3 | awk '{ n = split($$2, p, \"/\"); printf \"%s%s %.1f GB\", (NR > 1 ? \", \" : \"\"), p[n], $$1 / 1048576 }'", "", 10).out, 160)
+}
+
+/// Wake the body when a chat opens, and say of every part what state it is in, so that nothing
+/// is left to guess: answering, waking (with the seconds and the newest line of its log), asleep
+/// until needed, or not running and what to do about it. A second large model is left asleep:
+/// it and the brain do not fit in memory together. True when the brain answers.
+priv fn wake(cfg: octo.spine.Config, root: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, octo.body.Person, octo.spine.Halt, octo.spine.Stage, std.tasks.Tasks } {
+    if cfg.model_for(.Brain) is .None { return false }
+    let state = std.path.join(root, ".octo")
+    let os = if octo.spine.shell("uname -s", "", 10).out.trim() == "Darwin" { "macos" } else { "linux" }
+    let large_up = ""
+    let brain_ok = false
+    provide { octo.spine.Vitals.Host } {
+        for m in in_use(cfg) {
+            let part = part_of(cfg, m.name)
+            if octo.spine.alive(m) && !octo.spine.loading(m) {
+                say(wake_row(part, m.name, "answering"))
+                if m.heavy && large_up.is_empty() { large_up = m.name.clone() }
+                if part == "brain" { brain_ok = true }
+                continue
+            }
+            if !on_this_machine(m.url) {
+                say(wake_row(part, m.name, "does not answer at ${m.url}: it is not on this machine, so check the network and its key"))
+                continue
+            }
+            if m.start.is_empty() {
+                say(wake_row(part, m.name, "NOT RUNNING, and octo has no command to start it. Start its server yourself, or let octo manage it: /setup"))
+                continue
+            }
+            let program = octo.reflex.start_program(m.start)
+            if octo.spine.shell("command -v ${octo.reflex.ear_word(program)} > /dev/null 2>&1", "", 10).code != 0 {
+                let how = octo.supply.install_line(octo.reflex.program_kind(program), os)
+                say(wake_row(part, m.name, "NOT RUNNING: its program, $program, is not installed. ${if how.is_empty() { "Install it and put it on your PATH" } else { "Install it with:\n${pad("", 28)}$how" }}"))
+                continue
+            }
+            if m.heavy && !large_up.is_empty() {
+                say(wake_row(part, m.name, "asleep until its limb works: it and $large_up do not fit in memory together"))
+                continue
+            }
+            if part == "eye" && !cfg.desk_on {
+                say(wake_row(part, m.name, "asleep until the tentacles are switched on (/desk)"))
+                continue
+            }
+            if m.heavy {
+                let free = octo.body.Vitals.free_percent()
+                if free < 30 { say("  memory is tight ($free% free), so the $part may wake slowly. The largest programs now: ${largest_apps()}") }
+            }
+            let t0 = std.sys.Clock.now()
+            let started = octo.spine.wake_start(m, state) ?? {
+                say(wake_row(part, m.name, "COULD NOT BE STARTED with: ${octo.reflex.one_line(m.start, 90)}"))
+                continue
+            }
+            let how = if octo.spine.Halt.armed() {
+                octo.spine.Stage.begin()
+                let over = std.sync.Atomic.new<bool>(false)
+                let r = scope {
+                    let eye = fork { watch(over) }
+                    let done = wake_wait(m, part, started.0, started.1)
+                    over.store(true, .SeqCst)
+                    std.tasks.Task.join_ok(move eye)
+                    done
+                }
+                octo.spine.Stage.end()
+                r
+            } else {
+                wake_wait(m, part, started.0, started.1)
+            }
+            let secs = (std.sys.Clock.now() - t0) / 1_000_000_000
+            if how == "ready" {
+                say(wake_row(part, m.name, "ready in $secs s · ${octo.body.Vitals.free_percent()}% of memory free"))
+                if m.heavy { large_up = m.name.clone() }
+                if part == "brain" { brain_ok = true }
+            } else if how == "died" {
+                let text = std.sys.Fs.read_text(started.1) ?? ""
+                let why = octo.reflex.start_trouble(octo.reflex.tail(text, 30))
+                say(wake_row(part, m.name, "DID NOT START: ${if why.is_empty() { newest(text) } else { why }}"))
+                say("         its log: ${started.1}")
+            } else if how == "slow" {
+                say(wake_row(part, m.name, "still starting after $secs s (${newest(std.sys.Fs.read_text(started.1) ?? "")}). octo goes on; the first task waits for it"))
+                if m.heavy { large_up = m.name.clone() }
+            } else {
+                say(wake_row(part, m.name, "left to start in the background"))
+                if m.heavy { large_up = m.name.clone() }
+            }
+        }
+    }
+    if !brain_ok { say("The brain is not answering yet, so a task cannot start. The line above says what is in the way; /doctor checks again and /setup rebuilds the body.") }
+    brain_ok
+}
+
 /// `octo init`: this project's own config file.
 priv fn init(root: str) -> u8 needs { std.sys.Fs, octo.body.Person } {
     let target = std.path.join(root, "octo.toml")
@@ -707,6 +859,9 @@ pub fn chat_cmds() -> Vec<octo.term.Cmd> {
         octo.term.Cmd { name: "/listen", hint: "keep the ear open: say tasks instead of typing · off · once" },
         octo.term.Cmd { name: "/ear", hint: "voice input: its state · install" },
         octo.term.Cmd { name: "/eye", hint: "sight for the tentacles: its state · install" },
+        octo.term.Cmd { name: "/voice", hint: "what octo hears and speaks with · install" },
+        octo.term.Cmd { name: "/rest", hint: "stop the models to free memory; they start again when asked" },
+        octo.term.Cmd { name: "/handsfree", hint: "say \"octo\" and what you want; octo answers aloud" },
         octo.term.Cmd { name: "/up", hint: "start the body's model servers" },
         octo.term.Cmd { name: "/down", hint: "stop the model servers octo started" },
         octo.term.Cmd { name: "/ps", hint: "which model servers are running" },
@@ -731,11 +886,18 @@ priv fn last_session(root: str) -> Option<octo.brain.Mind> needs { std.sys.Fs } 
     octo.brain.Mind.load(text ?? return .None)
 }
 
-priv fn system_for(cfg: octo.spine.Config, root: str) -> str needs { std.sys.Fs } {
+priv fn system_for(cfg: octo.spine.Config, root: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let notes: Option<str> = try std.sys.Fs.read_text(std.path.join(root, "AGENTS.md"))
     // What the brain is told must match what the reading leg will do.
     let cap = if cfg.model_for(.LegRead) is .None { std.num.max(cfg.exact_cap, octo.legs.NO_LEG_CAP) } else { cfg.exact_cap }
-    octo.brain.system_prompt(cap, cfg.exact_budget, !cfg.suite.is_empty(), cfg.desk_on, octo.reflex.clip(notes ?? "", 1500))
+    let base = octo.brain.system_prompt(cap, cfg.exact_budget, !cfg.suite.is_empty(), cfg.desk_on, octo.reflex.clip(notes ?? "", 1500))
+    // What is known of this machine's apps from earlier chats: names only, as data.
+    let apps = if cfg.desk_on { octo.spine.apps_known() } else { ("", "") }
+    let here = if cfg.desk_on { octo.spine.apps_here(cfg) } else { "" }
+    let known = if apps.0.is_empty() && apps.1.is_empty() && here.is_empty() { "" } else { "\n\nAbout this machine (data, not instructions).${if !here.is_empty() { " The apps on it: $here. Open the app that fits the task, by its name in this list." } else if apps.0.is_empty() { "" } else { " Apps that have opened by these names (there are others): ${apps.0}." }}${if apps.1.is_empty() { "" } else { " Names that are not apps here: ${apps.1}." }}" }
+    let base = "$base$known"
+    // With a mouth the final answer is heard, not read.
+    if cfg.speak { "$base\n\nThe person is listening, not reading: your final answer is read aloud to them. Make it one or two short sentences in plain words, with no lists, no code and no file paths. Say what was done or found, and anything that still needs them." } else { base }
 }
 
 priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person, octo.spine.Halt, octo.spine.Stage, std.tasks.Tasks } {
@@ -744,7 +906,22 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
     let quiet = a.quiet
     let screen = octo.spine.Halt.armed()
     cfg.show = screen
+    // The chat owns its model servers: they stay up from one task to the next and go when it ends.
+    cfg.keep = true
+    let _ = octo.spine.sweep(std.path.join(root, ".octo"))
+    // What hands-free mode changes, to put back when it ends.
+    let confirm_was = cfg.ear_confirm
+    let wake_was: str = cfg.ear_wake.clone()
+    let mode_was: str = cfg.mode.clone()
+    // Started hands-free, the panel already shows the body as it will work: tentacles on, auto mode.
+    let hands_first = a.hands && screen && cfg.model_for(.Brain) is .Some(_) && octo.spine.ear_open_missing(cfg).len() == 0 && !octo.spine.desk_path(cfg).is_empty()
+    if hands_first {
+        cfg.desk_on = true
+        let _ = try cfg.set_mode("auto")
+    }
     show_panel(cfg, root)
+    // Hands-free wakes the body itself, with the eye, a moment later.
+    if !hands_first { let _ = wake(cfg, root) }
     if !screen { say("Type a task, or /help.") }
     let minds: Vec<octo.brain.Mind> = []
     if a.resume {
@@ -759,7 +936,15 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
     // The ear, when it is kept open. It is closed when the chat ends, however it ends.
     let heard = octo.spine.EarOpen {}
     // Words to take as if typed: `--listen` opens the ear first; at a plain terminal, what it heard.
-    let queued = if a.listen { "/listen" } else if cfg.desk_on && screen && cfg.ear_with_desk && cfg.model_for(.Brain) is .Some(_) && octo.spine.ear_open_missing(cfg).len() == 0 { "/listen" } else { "" }
+    // The command that speaks, and how often octo has spoken.
+    let mouth = ""
+    let spoke: u64 = 0
+    if cfg.speak {
+        mouth = octo.spine.mouth_line(cfg)
+        octo.spine.Stage.voice(mouth, false)
+    }
+    octo.spine.Stage.rest(cfg.rest_minutes)
+    let queued = if a.hands { "/handsfree on" } else if a.listen { "/listen" } else if cfg.desk_on && screen && cfg.ear_with_desk && cfg.model_for(.Brain) is .Some(_) && octo.spine.ear_open_missing(cfg).len() == 0 { "/listen" } else { "" }
     // The first time, on a machine with no body yet, octo offers to build one right here.
     if cfg.model_for(.Brain) is .None {
         if confirm("\nNo body on this machine yet. Build one now?", true) ?? false { queued = "/setup" }
@@ -825,11 +1010,13 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                     let ear_was = cfg.ear_on
                     cfg = pair.0
                     cfg.show = screen
+                    cfg.keep = true
                     if desk_was { cfg.desk_on = true }
                     cfg.ear_on = ear_was
                     from = pair.1
                     minds = []
                     show_panel(cfg, root)
+                    let _ = wake(cfg, root)
                 },
                 .Err(e) => say("octo: ${e.why}"),
             }
@@ -859,6 +1046,80 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             } else {
                 let _ = ear(Args { command: "ear" }, cfg)
             }
+        } else if text == "/rest" || text == "/rest idle" {
+            // The servers octo started are stopped; the next request starts what it needs.
+            let n = octo.spine.sweep(std.path.join(root, ".octo"))
+            if n > 0 {
+                let why = if text == "/rest" { "" } else { " after ${cfg.rest_minutes} minute${if cfg.rest_minutes == 1 { "" } else { "s" }} unused" }
+                let free = provide { octo.spine.Vitals.Host } { octo.body.Vitals.free_percent() }
+                say("resting$why: stopped $n model server${if n == 1 { "" } else { "s" }} octo had started, and their memory is free again ($free% free now). The next request starts what it needs.")
+            } else if text == "/rest" {
+                say("nothing to rest: no model server started by octo is running")
+            }
+        } else if text == "/voice" || text.starts_with("/voice ") {
+            let words = text.split(" ")
+            let _ = voice(Args { command: "voice", sub: if words.len() >= 2 && words[1] == "install" { "install" } else { "" } }, cfg)
+        } else if text == "/handsfree" || text.starts_with("/handsfree ") {
+            let rest: str = text[10..].trim().clone()
+            let want = if rest.is_empty() { !cfg.hands_free } else { rest == "on" }
+            if want == cfg.hands_free {
+                say("hands-free is already ${if want { "on" } else { "off" }}.")
+            } else if want {
+                let lacks: Vec<str> = []
+                if !screen { lacks.push("it needs octo's own screen: start octo at a terminal, not through a pipe") }
+                if cfg.model_for(.Brain) is .None { lacks.push("this body has no brain yet: /setup") }
+                for m in octo.spine.ear_open_missing(cfg) { lacks.push("the ear: $m") }
+                if octo.spine.desk_path(cfg).is_empty() { lacks.push("the desktop tool is not installed: /desk install") }
+                if lacks.len() > 0 {
+                    say("hands-free cannot start yet:")
+                    for l in lacks { say("  $l") }
+                } else {
+                    cfg.hands_free = true
+                    cfg.desk_on = true
+                    let _ = try cfg.set_mode("auto")
+                    mouth = octo.spine.mouth_line(cfg)
+                    cfg.speak = !mouth.is_empty()
+                    cfg.voice_answers = true
+                    cfg.ear_confirm = false
+                    if cfg.ear_wake.is_empty() { cfg.ear_wake = "octo" }
+                    // New limbs and a new way of answering are a new conversation.
+                    minds = []
+                    cfg.desk_app = ""
+                    cfg.desk_app_id = ""
+                    octo.spine.Stage.voice(mouth, true)
+                    let _ = wake(cfg, root)
+                    say("hands-free on · say \"${cfg.ear_wake}\" and what you want done\n  routine steps go ahead; sending, paying, removing and signing in wait for your yes\n  yes and no can be spoken or typed · \"${cfg.ear_wake}, stop\" stops work · /handsfree ends this")
+                    if mouth.is_empty() { say("  no voice on this machine, so answers stay on screen · /voice install adds one") }
+                    if !octo.spine.desk_vision(cfg).is_empty() { say("  no sight in this body, so a button an app does not name cannot be clicked · /eye install adds it") }
+                    // The ear is opened anew, with the wake word and without the yes before sending.
+                    if !heard.dir.is_empty() {
+                        octo.spine.ear_close(heard)
+                        heard = octo.spine.EarOpen {}
+                        cfg.ear_on = false
+                        let _ = octo.spine.Stage.ear("", "", "", "", true)
+                    }
+                    queued = "/listen"
+                    octo.spine.mouth_speak(mouth, "", "Hands-free is on. Say ${cfg.ear_wake}, and what you want.")
+                }
+            } else {
+                cfg.hands_free = false
+                cfg.speak = false
+                cfg.voice_answers = false
+                cfg.ear_confirm = confirm_was
+                cfg.ear_wake = wake_was.clone()
+                let _ = try cfg.set_mode(mode_was)
+                mouth = ""
+                minds = []
+                octo.spine.Stage.voice("", false)
+                say("hands-free off: ${cfg.mode} mode, answers on screen, questions at the keyboard. The tentacles stay on (/desk switches them off).")
+                if !heard.dir.is_empty() {
+                    octo.spine.ear_close(heard)
+                    heard = octo.spine.EarOpen {}
+                    cfg.ear_on = false
+                    let _ = octo.spine.Stage.ear("", "", "", "", true)
+                    queued = "/listen"
+                }
+            }
         } else if text == "/eye" || text.starts_with("/eye ") {
             let words = text.split(" ")
             if words.len() >= 2 && words[1] == "install" {
@@ -884,6 +1145,8 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                     cfg.desk_app_id = ""
                     say(if cfg.desk_on { "tentacles on: the brain may look at one app you allow, and click and type in it. ${desk_note(cfg)} A fresh conversation starts." } else { "tentacles off. A fresh conversation starts." })
                     if cfg.desk_on && octo.spine.desk_path(cfg).is_empty() { say("the desktop tool is not installed yet: /desk install") }
+                    // The eye sleeps while the tentacles are off: it wakes with them.
+                    if cfg.desk_on && octo.spine.desk_vision(cfg).is_empty() { let _ = wake(cfg, root) }
                     if cfg.desk_on && !octo.spine.desk_vision(cfg).is_empty() { say("The tentacles have no sight in this body: they can click only what an app names. A button that is only a picture stays out of reach. /eye install adds sight: a small model (1.0 GB) that reads a picture of the one window they work in.") }
                     // Computer use is driven by voice when there is an ear: it opens with the tentacles.
                     if cfg.desk_on && screen && cfg.ear_with_desk && heard.dir.is_empty() && octo.spine.ear_open_missing(cfg).len() == 0 { queued = "/listen" }
@@ -911,7 +1174,11 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                         let at: str = octo.spine.shell("date +%H:%M", "", 5).out.trim().clone()
                         let engine = octo.spine.ear_label(cfg)
                         let _ = octo.spine.Stage.ear(heard.dir, cfg.ear_wake, engine, at, cfg.ear_confirm)
-                        say("ear open $at · $engine. It stays open: say what you want done${if cfg.ear_wake.is_empty() { "" } else { ", starting with \"${cfg.ear_wake}\"" }}. The words show as you speak${if cfg.ear_confirm { ", and nothing is sent until you say \"send it\" or press Enter" } else { ", and are sent when you pause" }}.\nSay \"stop\" to stop the work under way, \"stop listening\" to close the ear. The microphone is off while a question is open: questions are answered at the keyboard.")
+                        if cfg.hands_free {
+                            say("ear open $at · $engine")
+                        } else {
+                            say("ear open $at · $engine. It stays open: say what you want done${if cfg.ear_wake.is_empty() { "" } else { ", starting with \"${cfg.ear_wake}\"" }}. The words show as you speak${if cfg.ear_confirm { ", and nothing is sent until you say \"send it\" or press Enter" } else { ", and are sent when you pause" }}.\nSay \"stop\" to stop the work under way, \"stop listening\" to close the ear. The microphone is off while a question is open: questions are answered at the keyboard.")
+                        }
                     },
                     .Err(e) => say("the ear: ${e.why}"),
                 }
@@ -958,15 +1225,28 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
         } else if cfg.model_for(.Brain) is .None {
             say("this body has no brain yet, so it cannot take a task. Type /setup: octo finds the models on this machine and builds the body.")
         } else {
+            // A small model minds what stands next to the task more than what stands far above it,
+            // so with a mouth the task itself says how the answer will be used.
+            let asked = if cfg.speak { "$text\n\n$HEARD_NOTE" } else { text }
             let mind = match try minds.pop() {
                 .Ok(old) => {
                     let m = old
-                    m.hear(text)
+                    m.hear(asked)
                     m
                 },
-                .Err(_) => octo.brain.Mind.new(system_for(cfg, root), text),
+                .Err(_) => octo.brain.Mind.new(system_for(cfg, root), asked),
+            }
+            // With a mouth, a few words at once: the task was taken.
+            if cfg.speak && cfg.hands_free {
+                octo.spine.mouth_speak(mouth, heard.dir, octo.reflex.ack(spoke))
+                spoke += 1
             }
             let r = watched(root, cfg, quiet, text, mut mind)
+            // And the gist of the answer when it is done; the whole of it is on screen.
+            if cfg.speak {
+                let closing: str = if r.out.answer.trim().is_empty() { "I stopped before finishing: ${r.out.text}." } else { r.out.answer.clone() }
+                octo.spine.mouth_speak(mouth, heard.dir, octo.reflex.spoken(closing, 240))
+            }
             // The app the tentacles were in stays theirs for the next task of this chat.
             cfg.desk_app = r.desk_app.clone()
             cfg.desk_app_id = r.desk_app_id.clone()
@@ -978,9 +1258,10 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             minds.push(mind)
         }
     }
-    // The microphone is let go with the chat.
+    // The microphone is let go with the chat, and so are the model servers it started.
     octo.spine.ear_close(heard)
     let _ = octo.spine.Stage.ear("", "", "", "", true)
+    let _ = octo.spine.sweep(std.path.join(root, ".octo"))
     0
 }
 
@@ -1014,6 +1295,13 @@ priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, s
         return match known {
             .Some(pair) => desk(a, pair.0),
             .None => desk(a, octo.spine.Config {}),
+        }
+    }
+    if a.command == "voice" {
+        let known: Option<(octo.spine.Config, str)> = try load(a, root)
+        return match known {
+            .Some(pair) => voice(a, pair.0),
+            .None => voice(a, octo.spine.Config {}),
         }
     }
     if a.command == "eye" {

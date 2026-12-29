@@ -5,6 +5,7 @@ pub struct ScriptState {
     replies: Vec<str>
     asked: Vec<str> = []
     next: u64 = 0
+    sheds: u64 = 0
 }
 
 /// A voice that answers from a list, in order, and remembers what it was asked.
@@ -22,8 +23,15 @@ pub layer Voice.Script(replies: Vec<str>): Voice, ScriptCtrl {
         let _ = role
         "share"
     }
+    fn shed() -> u64 {
+        std.sync.Mutex.with<ScriptState, ()>(st, |mut s: ScriptState| -> () { s.sheds += 1 })
+        0
+    }
     fn asked() -> Vec<str> {
         std.sync.Mutex.with<ScriptState, Vec<str>>(st, |mut s: ScriptState| -> Vec<str> { s.asked.clone() })
+    }
+    fn sheds() -> u64 {
+        std.sync.Mutex.with<ScriptState, u64>(st, |mut s: ScriptState| -> u64 { s.sheds })
     }
 }
 
@@ -43,14 +51,23 @@ pub layer Voice.Trained(replies: Vec<str>, form: str): Voice, ScriptCtrl {
         let _ = role
         form.clone()
     }
+    fn shed() -> u64 {
+        std.sync.Mutex.with<ScriptState, ()>(st, |mut s: ScriptState| -> () { s.sheds += 1 })
+        0
+    }
     fn asked() -> Vec<str> {
         std.sync.Mutex.with<ScriptState, Vec<str>>(st, |mut s: ScriptState| -> Vec<str> { s.asked.clone() })
+    }
+    fn sheds() -> u64 {
+        std.sync.Mutex.with<ScriptState, u64>(st, |mut s: ScriptState| -> u64 { s.sheds })
     }
 }
 
 /// Lets a test see what the scripted voice was asked.
 pub service ScriptCtrl {
     fn asked() -> Vec<str>;
+    /// How often the voice was asked to give memory back.
+    fn sheds() -> u64;
 }
 
 priv fn script_new(replies: Vec<str>) -> std.sync.Mutex<ScriptState> {
@@ -84,6 +101,7 @@ pub layer Voice.Absent: Voice {
         let _ = role
         ""
     }
+    fn shed() -> u64 { 0 }
 }
 
 /// A project held in memory: pairs of (path, text).

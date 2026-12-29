@@ -14,6 +14,8 @@ command -v tmux >/dev/null 2>&1 || { echo "screen check: tmux is not installed; 
 [ -x "$octo" ] || { echo "screen check: no binary at $octo (build it first)"; exit 1; }
 
 work="$(mktemp -d)"
+# What octo remembers between chats goes in a folder of this check's own.
+export XDG_STATE_HOME="$work/xdg-state"
 sock="octo-screen-$$"
 t() { tmux -L "$sock" "$@"; }
 trap 't kill-server >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
@@ -88,7 +90,7 @@ t send-keys -t ui C-u; t send-keys -t ui Up; t send-keys -t ui C-u; t send-keys 
 expect "Up recalls the last submitted line" "❯ /model hands=none"
 
 t send-keys -t ui C-u; t send-keys -t ui -l "/"; sleep 0.5
-expect "a bare / lists the commands in a window" "1 of 21"
+expect "a bare / lists the commands in a window" "1 of 24"
 t send-keys -t ui C-u; t send-keys -t ui -l "/ps"; t send-keys -t ui Enter; sleep 1.5
 expect "the model manager answers from inside the chat" "big"
 t send-keys -t ui C-u; t send-keys -t ui -l "/desk status"; t send-keys -t ui Enter; sleep 1.5
@@ -115,6 +117,39 @@ expect "Ctrl+C on an empty line asks once more" "press Ctrl+C again to leave"
 t send-keys -t ui C-c; sleep 1
 expect "the second Ctrl+C leaves cleanly"   "LEFT-WITH=0"
 expect "the terminal is put back"           " icanon echo"
+
+# A second chat, with a brain octo starts itself (a stand-in server that takes three seconds to
+# load). The screen says what it is waiting for while the brain wakes, and a chat left alone for
+# the minute its config allows gives the brain's memory back.
+here="$(cd "$(dirname "$0")" && pwd)"
+if command -v python3 >/dev/null 2>&1; then
+    p9="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    cat > "$work/rest.toml" <<TOML
+[body]
+brain = "big"
+hands = "none"
+legs = "none"
+[models.big]
+url = "http://127.0.0.1:$p9/v1"
+model = "standin"
+start = "python3 $here/fake_server.py serve $p9 3"
+[limits]
+rest_minutes = 1
+TOML
+    mkdir "$work/proj2"
+    t kill-session -t ui >/dev/null 2>&1 || true
+    t new-session -d -s ui -x 100 -y 30 "cd '$work/proj2' && '$octo' --config '$work/rest.toml'; sleep 30"
+    sleep 2.2
+    expect "while the brain's model loads the screen says so" "waking the brain"
+    sleep 4
+    expect "and says when it is ready"               "ready in"
+    absent "the waiting line is gone by then"        "waking the brain"
+    sleep 62
+    expect "left alone for its minute, the chat rests the brain" "resting after 1 minute unused: stopped 1 model server"
+    if pgrep -f "$here/fake_server.py serve $p9" >/dev/null 2>&1; then echo "  FAIL  the brain's server is stopped"; fail=1; else echo "  ok    the brain's server is stopped"; fi
+    expect "and the input line is still there"       "❯ ask for anything"
+    t send-keys -t ui C-d; sleep 1
+fi
 
 [ "$fail" -eq 0 ] && echo "screen check: passed"
 exit "$fail"

@@ -53,7 +53,13 @@ pub fn ear_lines(cfg: Config) -> (str, str) needs { std.sys.Process } {
     let os: str = shell("uname -s", "", 10).out.trim().clone()
     let source = if cfg.ear_source.is_empty() { octo.reflex.ear_source(os) } else { cfg.ear_source.clone() }
     let record = if own_record.is_empty() { octo.reflex.ear_record_from(source, cfg.ear_seconds) } else { own_record }
-    let transcribe = if own_transcribe.is_empty() { octo.reflex.ear_transcribe_line(ear_program(), ear_dir(), cfg.ear_pack, cfg.ear_lang) } else { own_transcribe }
+    let transcribe = if !own_transcribe.is_empty() {
+        own_transcribe
+    } else if ear_engine(cfg) == "peel" {
+        octo.reflex.peel_line(speech_rt(), peel_dir())
+    } else {
+        octo.reflex.ear_transcribe_line(ear_program(), ear_dir(), cfg.ear_pack, cfg.ear_lang)
+    }
     (record, transcribe)
 }
 
@@ -65,7 +71,9 @@ pub fn ear_missing(cfg: Config) -> Vec<str> needs { std.sys.Process } {
     } else if !has_program(first_word(cfg.ear_record)) {
         out.push("the recorder named in [ear] record (${first_word(cfg.ear_record)}) is not installed")
     }
-    if cfg.ear_transcribe.trim().is_empty() {
+    if ear_engine(cfg) == "peel" {
+        if !peel_ready() { out.push("Peel Listen and its runtime are not installed (octo voice install fetches them)") }
+    } else if cfg.ear_transcribe.trim().is_empty() {
         let dir = ear_dir()
         let pack = octo.reflex.ear_word("$dir/${cfg.ear_pack}.tzf")
         let vad = octo.reflex.ear_word("$dir/silero_vad.onnx")
@@ -160,8 +168,9 @@ pub struct EarOpen {
 
 /// What turns sound into words, in a few words for the person: the engine and its pack, or the
 /// program they named themselves.
-pub fn ear_label(cfg: Config) -> str {
+pub fn ear_label(cfg: Config) -> str needs { std.sys.Process } {
     let own: str = cfg.ear_transcribe.trim().clone()
+    if own.is_empty() && ear_engine(cfg) == "peel" { return "Peel Listen 1 (en)" }
     if own.is_empty() { return "TinyASR · ${cfg.ear_pack}${if cfg.ear_lang.is_empty() { "" } else { " (${cfg.ear_lang})" }}" }
     let program: str = first_word(own)
     let cut: Option<u64> = try std.text.rfind(program, "/")

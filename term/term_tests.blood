@@ -126,6 +126,31 @@ test "cells, fitting and wrapping" {
     assert wrap("one\n\ntwo", 10) == ["one", "", "two"] && wrap("abcdefghijklmno", 8) == ["abcdefgh", "ijklmno"]
 }
 
+test "a row laid out in columns wraps under its last column" {
+    // Label, name, then text: the rest of the text goes under the text, not to the left edge.
+    let row = "  hands  neutrino-2         NOT RUNNING: its program, fermion, is not installed. Install it with:  uv tool install fermion-research"
+    assert hang(row) == 28
+    let rows = wrap_hung(row, 100)
+    assert rows.len() == 2 && rows[0].starts_with("  hands  neutrino-2         NOT RUNNING:")
+    assert rows[1].starts_with("${std.text.repeat(" ", 28)}") && !rows[1].starts_with("${std.text.repeat(" ", 29)}")
+    assert rows[1].ends_with("uv tool install fermion-research")
+    for r in rows { assert cells(r) <= 100 }
+    // On a narrower screen it takes more rows, every one under the column.
+    let narrow = wrap_hung(row, 70)
+    assert narrow.len() == 3
+    for n in 1..3 { assert narrow[n].starts_with("${std.text.repeat(" ", 28)}") && cells(narrow[n]) <= 70 }
+    // The result block's rows do the same.
+    assert hang("  work     3 turns, 0 edits kept") == 11
+    // A plain sentence goes on under its first letter; two blanks late in it are not a column.
+    assert hang("  yes and no can be spoken or typed") == 2
+    assert hang("A long sentence with nothing special in it, and then two blanks:  here.") == 0
+    let plain = wrap_hung("A long sentence with nothing special in it, and one more clause to make it wrap around.", 40)
+    assert plain.len() == 3 && !plain[1].starts_with(" ")
+    // A short line is left alone, and a narrow screen falls back to plain rows.
+    assert wrap_hung("  legs   apfel              answering", 80).len() == 1
+    assert !wrap_hung(row, 40)[1].starts_with("  ")
+}
+
 test "the input block: empty, typed, wrapped, with a menu" {
     let look = plain()
     let e = Editor {}
@@ -153,10 +178,10 @@ test "a choice, a busy row and a coloured diff" {
     let rows = choice_rows(look, "Apply this change?", ["Yes", "Yes, and do not ask again in this session", "No"], 1)
     assert rows.len() == 5 && rows[0] == "Apply this change?" && rows[1] == "  1. Yes" && rows[2].starts_with("❯ 2. Yes, and")
     let wide = Look { color: false, width: 80 }
-    assert busy_row(wide, 3, "hand_write is working", 75) == "✢ hand_write is working (1m 15s · Esc to interrupt)"
-    assert busy_row(wide, 13, "x", 9) == "✳ x (9s · Esc to interrupt)"
+    assert busy_row(wide, 3, "hand_write is working", 75) == " ╶┼╴  hand_write is working (1m 15s · Esc to interrupt)"
+    assert busy_row(wide, 13, "x", 9) == " ╶╳╴  x (9s · Esc to interrupt)"
     // On a narrow screen the activity is shortened so the Esc hint stays visible.
-    assert busy_row(look, 3, "hand_write is working", 75) == "✢ hand_writ… (1m 15s · Esc to interrupt)"
+    assert busy_row(look, 3, "hand_write is working", 75) == " ╶┼╴  hand_… (1m 15s · Esc to interrupt)"
     let colour = Look { color: true, width: 40 }
     let d = diff(colour, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same")
     // Red and white only: what goes out is red, what comes in is white.
@@ -323,5 +348,63 @@ test "a paste keeps characters longer than one byte whole" {
     let d = Decoder {}
     assert d.feed("\x1b[200~7 × 6 — «Hello», café\x1b[201~") == [Key.Text { s: "7 × 6 — «Hello», café" }]
     assert d.feed("\x1b[200~é\x1b[201~") == [Key.Text { s: "é" }]
+}
+
+test "the mark of work: threads reach out and draw back while the hub turns" {
+    let look = Look { color: false, width: 80 }
+    // Eight frames at half the screen's pace, every one five cells wide.
+    let seen: Vec<str> = []
+    for t in 0..8 { seen.push(mark(look, t * 2)) }
+    assert seen == ["  ·  ", " ╶┼╴ ", "╶─╳─╴", "──┼──", "──╳──", "╶─┼─╴", " ╶╳╴ ", "  ┼  "]
+    for f in seen { assert cells(f) == 5 }
+    assert mark(look, 16) == mark(look, 0) && mark(look, 5) == mark(look, 4)
+    // With colour the threads are blood red and the hub white.
+    let c = Look { color: true, width: 80 }
+    assert mark(c, 6).contains("\x1b[38;5;160m──") && mark(c, 6).contains("\x1b[97m┼")
+}
+
+test "the web's motions: it waits, it speaks, it is spun, and a still web is the drawing itself" {
+    let look = Look { color: false, width: 100 }
+    // Still, every row is the drawing.
+    for i in 0..15 { assert web_row(look, BIG_WEB[i], i, 15, 7, HEAT_STILL, 100, MOVE_STILL) == BIG_WEB[i] }
+    // Each cell belongs to one of eight threads, clockwise from the one that points up.
+    assert web_thread(0, 3, true, false) == 0 && web_thread(3, 3, true, false) == 1 && web_thread(6, 0, true, true) == 2 && web_thread(3, 3, true, true) == 3
+    assert web_thread(0, 3, true, true) == 4 && web_thread(3, 3, false, true) == 5 && web_thread(6, 0, false, true) == 6 && web_thread(3, 3, false, false) == 7
+    assert web_thread(1, 4, false, false) == 0 && web_thread(7, 1, true, false) == 2 && web_thread(5, 3, true, false) == 1
+    // Waiting: one thread's end is drawn in, and it goes round. At tick 0 it is the one that
+    // points up; at tick 8 the one that points right; nothing else of the web changes.
+    assert web_row(look, BIG_WEB[0], 0, 15, 0, HEAT_STILL, 100, MOVE_LIVE) == "       ╲             ╱       "
+    assert web_row(look, BIG_WEB[1], 1, 15, 0, HEAT_STILL, 100, MOVE_LIVE) == BIG_WEB[1]
+    assert web_row(look, BIG_WEB[7], 7, 15, 0, HEAT_STILL, 100, MOVE_LIVE) == BIG_WEB[7]
+    assert web_row(look, BIG_WEB[7], 7, 15, 8, HEAT_STILL, 100, MOVE_LIVE) == "──╳───╳───╳───╳───╳───╳───╳  "
+    assert web_row(look, BIG_WEB[0], 0, 15, 8, HEAT_STILL, 100, MOVE_LIVE) == BIG_WEB[0]
+    // In 32 ticks it has been all the way round.
+    assert web_row(look, BIG_WEB[0], 0, 15, 32, HEAT_STILL, 100, MOVE_LIVE) == web_row(look, BIG_WEB[0], 0, 15, 0, HEAT_STILL, 100, MOVE_LIVE)
+    // The thread across from it, and the hub, are white; the rest is blood red.
+    let c = Look { color: true, width: 100 }
+    assert web_row(c, BIG_WEB[14], 14, 15, 0, HEAT_STILL, 100, MOVE_LIVE).contains("\x1b[97m│") && web_row(c, BIG_WEB[7], 7, 15, 0, HEAT_STILL, 100, MOVE_LIVE).contains("\x1b[97m╳")
+    assert !web_row(c, BIG_WEB[14], 14, 15, 8, HEAT_STILL, 100, MOVE_LIVE).contains("\x1b[97m")
+    // Speaking: a ring of light goes outward. No cell is hidden, so without colour it is the drawing.
+    for i in 0..15 { assert web_row(look, BIG_WEB[i], i, 15, 9, HEAT_STILL, 100, MOVE_SPEAK) == BIG_WEB[i] }
+    assert web_row(c, BIG_WEB[5], 5, 15, 4, HEAT_STILL, 100, MOVE_SPEAK).contains("\x1b[97m") && !web_row(c, BIG_WEB[5], 5, 15, 16, HEAT_STILL, 100, MOVE_SPEAK).contains("\x1b[97m")
+    // Spun from the hub: at first only the hub, then ring by ring, and whole from 8 on (the small web).
+    assert web_row(look, WEB[4], 4, 9, 0, HEAT_STILL, 0, MOVE_SPIN) == "        ╳        " && web_row(look, WEB[3], 3, 9, 0, HEAT_STILL, 0, MOVE_SPIN).trim() == ""
+    assert web_row(look, WEB[4], 4, 9, 0, HEAT_STILL, 4, MOVE_SPIN) == "    ╳───╳───╳    " && web_row(look, WEB[3], 3, 9, 0, HEAT_STILL, 4, MOVE_SPIN) == "     ╱ ╲│╱ ╲     " && web_row(look, WEB[0], 0, 9, 0, HEAT_STILL, 4, MOVE_SPIN).trim() == ""
+    for i in 0..9 { assert web_row(look, WEB[i], i, 9, 0, HEAT_STILL, 8, MOVE_SPIN) == WEB[i] && web_row(look, WEB[i], i, 9, 0, HEAT_STILL, 99, MOVE_SPIN) == WEB[i] }
+    // The panel's web is the same drawing once it is spun, in one stroke of colour per row.
+    assert web_row(c, WEB[4], 4, 9, 0, HEAT_STILL, 99, MOVE_SPIN) == accent(c, WEB[4])
+    // Every row keeps its width through every motion.
+    for t in 0..40 {
+        for i in 0..15 { assert cells(web_row(look, BIG_WEB[i], i, 15, t, HEAT_LISTENING, 100, MOVE_LIVE)) == 29 }
+    }
+    // While octo speaks the ear's screen says so, and the web pulses instead of waiting.
+    let said = all(voice_frame(look, 40, Voice { state: "muted" }, "", 0))
+    assert said.contains("◉ ") && said.contains("octo is speaking") && said.contains(BIG_WEB[0])
+}
+
+test "while octo speaks the ear's row does not offer a spoken stop" {
+    let look = Look { color: false, width: 100 }
+    assert ear_row(look, "muted", "", "").contains("off while octo speaks") && !ear_row(look, "muted", "", "").contains("say \"stop\"")
+    assert ear_row(look, "listening", "", "").contains("say \"stop\" to interrupt")
 }
 

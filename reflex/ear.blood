@@ -101,7 +101,8 @@ pub fn ear_words(out: str) -> str {
 /// when octo does, or when octo removes the folder or puts a file called "stop" in it.
 ///
 /// What it is doing is always in the file "state": listening (the microphone is on, nobody is
-/// speaking), hearing (someone is), transcribing, or paused. While a file called "pause" is in
+/// speaking), hearing (someone is), transcribing, paused, or muted (for the minute at most that
+/// a file called "mute" is new in its folder: octo is speaking, and must not hear itself). While a file called "pause" is in
 /// the folder the microphone is off: octo puts it there while a question waits for an answer at
 /// the keyboard. The words understood so far in the sentence being spoken are in "live".
 /// A recorder that fails three times in a row is reported as a line that starts with "!closed".
@@ -109,19 +110,22 @@ const EAR_LOOP: str = r#"dir=@DIR@
 wav="$dir/heard.wav"; ev="$dir/events"; err="$dir/err"; fails=0
 gone() { [ ! -d "$dir" ] || [ -e "$dir/stop" ] || ! kill -0 "$OCTO_PID" 2>/dev/null; }
 state() { printf '%s\n' "$1" > "$dir/state.tmp" 2>/dev/null && mv "$dir/state.tmp" "$dir/state" 2>/dev/null; }
+muted() { [ -e "$dir/mute" ] && [ -n "$(find "$dir/mute" -mmin -1 2>/dev/null)" ]; }
+held() { [ -e "$dir/pause" ] || muted; }
 trap 'rm -rf "$dir"' EXIT
 trap 'exit 0' INT TERM HUP
 while ! gone; do
-  if [ -e "$dir/pause" ]; then
-    state paused; : > "$dir/live"
-    while [ -e "$dir/pause" ] && ! gone; do sleep 0.2; done
+  if held; then
+    if [ -e "$dir/pause" ]; then state paused; else state muted; fi
+    : > "$dir/live"
+    while held && ! gone; do sleep 0.2; done
     continue
   fi
   rm -f "$wav" "$ev"; spoke=0; : > "$dir/live"; state listening
 @RECORD@
   gone && break
-  # What was said while a question stood open is not kept.
-  if [ -e "$dir/pause" ]; then rm -f "$wav"; continue; fi
+  # What was said while a question stood open, or while octo itself was speaking, is not kept.
+  if held; then rm -f "$wav"; continue; fi
   if [ "$spoke" = 1 ] && [ -s "$wav" ] && [ "$(wc -c < "$wav" | tr -d ' ')" -ge 16000 ]; then
     fails=0; state transcribing
     words="$( { @TRANSCRIBE@ ; } 2>> "$err" < /dev/null | tr '\n\t' '  ')"
@@ -152,7 +156,7 @@ const EAR_UTTERANCE: str = r#"  raw="$dir/heard.raw"; rm -f "$raw"
   rec=$!; i=0; said=0
   while kill -0 "$rec" 2>/dev/null; do
     sleep 0.2; i=$((i + 1))
-    if gone || [ -e "$dir/pause" ]; then break; fi
+    if gone || held; then break; fi
     if awk -v lim="$i" '/silence_end:/ { ended = 1 } /silence_start:/ { for (n = 1; n < NF; n++) if ($n == "silence_start:") { t = $(n + 1) + 0; if (ended || (t >= 0.3 && t <= lim * 0.2 + 1)) hit = 1 } } END { exit hit ? 0 : 1 }' "$ev" 2>/dev/null; then spoke=1; break; fi
     if [ "$said" = 0 ]; then
       if grep -q 'silence_end:' "$ev" 2>/dev/null || { [ "$i" -ge @LEAD@ ] && ! grep -q 'silence_start:' "$ev" 2>/dev/null; }; then said=1; state hearing; fi
@@ -245,15 +249,7 @@ pub enum Reply {
 /// are answered: those are answered at the keyboard only.
 pub fn heard_reply(line: str, wake: str) -> Reply {
     let words = word_list(ear_words(line.trim()))
-    let skip: u64 = 0
-    if !wake.trim().is_empty() {
-        let call = word_list(wake)
-        if words.len() < call.len() { return Reply.Other }
-        for i in 0..call.len() {
-            if words[i] != call[i] { return Reply.Other }
-        }
-        skip = call.len()
-    }
+    let skip: u64 = wake_end(words, wake) ?? return Reply.Other
     let rest: Vec<str> = []
     for i in skip..words.len() { rest.push(words[i].clone()) }
     let plain = std.text.join(rest, " ")
@@ -273,6 +269,7 @@ pub fn ear_state_words(state: str) -> str {
     if s == "hearing" { return "hearing you" }
     if s == "transcribing" { return "turning it into words" }
     if s == "paused" { return "not listening: a question is open" }
+    if s == "muted" { return "not listening: octo is speaking" }
     if s == "closed" { return "closed: the recorder failed" }
     if s == "listening" { return "listening" }
     "opening"
@@ -280,6 +277,54 @@ pub fn ear_state_words(state: str) -> str {
 
 priv const STOP_SAID: [str; 12] = ["stop", "cancel", "halt", "abort", "stop it", "stop that", "stop now", "cancel it", "cancel that", "never mind", "nevermind", "stop working"]
 priv const OFF_SAID: [str; 10] = ["stop listening", "stop the ear", "close the ear", "ear off", "stop hearing", "listen off", "close your ear", "stop listening now", "stop listening to me", "you can stop listening"]
+
+/// Whether a heard word is the wanted one or one letter away from it ("okto" for "octo"). Short
+/// words must match exactly: one letter is too much of them.
+priv fn sounds_like(heard: str, want: str) -> bool {
+    if heard == want { return true }
+    let a = heard.len()
+    let b = want.len()
+    if b < 4 || a + 1 < b || b + 1 < a { return false }
+    // The two are walked together; one letter may be changed, missing or extra.
+    let i: u64 = 0
+    let j: u64 = 0
+    let slips: u64 = 0
+    while i < a && j < b {
+        if heard.byte(i) == want.byte(j) {
+            i += 1
+            j += 1
+            continue
+        }
+        slips += 1
+        if slips > 1 { return false }
+        if a > b { i += 1 } else if b > a { j += 1 } else {
+            i += 1
+            j += 1
+        }
+    }
+    slips + (a - i) + (b - j) <= 1
+}
+
+/// Where the words after the wake word start: the wake word must open the utterance, or come
+/// right after one stray word (a recogniser often writes a half-heard first sound as a word of
+/// its own). None when the utterance does not call octo.
+pub fn wake_end(words: Vec<str>, wake: str) -> Option<u64> {
+    let call = word_list(wake)
+    if call.len() == 0 { return .Some(0) }
+    // The word itself wins over a word that only sounds like it.
+    for loose in [false, true] {
+        for start in 0..2 {
+            if words.len() < start + call.len() { continue }
+            let all = true
+            for i in 0..call.len() {
+                let hit = if loose { sounds_like(words[start + i], call[i]) } else { words[start + i] == call[i] }
+                if !hit { all = false }
+            }
+            if all { return .Some(start + call.len()) }
+        }
+    }
+    .None
+}
 
 /// Read one line of what the ear heard. With a wake word set, only an utterance that starts with
 /// it counts, and the word itself is taken off. What was heard is data from a microphone: it can
@@ -292,15 +337,7 @@ pub fn heard_as(line: str, wake: str) -> Heard {
     // A recogniser's own note, such as [BLANK_AUDIO] or (silence).
     if said.is_empty() || (said.starts_with("[") && said.ends_with("]")) || (said.starts_with("(") && said.ends_with(")")) { return Heard.Nothing }
     let words = word_list(said)
-    let skip: u64 = 0
-    if !wake.trim().is_empty() {
-        let call = word_list(wake)
-        if words.len() < call.len() { return Heard.Nothing }
-        for i in 0..call.len() {
-            if words[i] != call[i] { return Heard.Nothing }
-        }
-        skip = call.len()
-    }
+    let skip: u64 = wake_end(words, wake) ?? return Heard.Nothing
     let rest: Vec<str> = []
     for i in skip..words.len() { rest.push(words[i].clone()) }
     let plain = std.text.join(rest, " ")

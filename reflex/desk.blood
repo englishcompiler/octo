@@ -685,6 +685,8 @@ pub fn action_of(words: str) -> str {
     if low.starts_with("press ") {
         let keys: Vec<str> = []
         let rest: str = w[6..].clone()
+        // The plus key by itself: the sign that joins keys cannot also split this one.
+        if unquote(rest) == "+" { return "{\"key\":{\"chord\":[\"+\"]}}" }
         for k in rest.split("+") {
             let name: str = unquote(k)
             if name.is_empty() || name.contains(" ") || name.len() > 16 { return "" }

@@ -195,7 +195,7 @@ priv fn word_in(word: str, list: [str]) -> bool {
 }
 
 /// Apps where every step waits for a yes: they run commands, change the system or hold secrets.
-priv const GUARDED_APPS: [str; 22] = ["terminal", "iterm", "ghostty", "kitty", "alacritty", "wezterm", "warp", "system settings", "system preferences", "keychain", "passwords", "1password", "bitwarden", "lastpass", "keepass", "dashlane", "disk utility", "script editor", "automator", "shortcuts", "wallet", "migration assistant"]
+priv const GUARDED_APPS: [str; 31] = ["terminal", "iterm", "ghostty", "kitty", "alacritty", "wezterm", "warp", "settings", "system preferences", "control panel", "control center", "keychain", "passwords", "1password", "bitwarden", "lastpass", "keepass", "dashlane", "disk utility", "script editor", "automator", "shortcuts", "wallet", "migration assistant", "konsole", "xterm", "powershell", "command prompt", "registry", "regedit", "seahorse"]
 
 /// Whether every step in the app called `name` is asked about, in auto mode too.
 pub fn app_guarded(name: str) -> bool {
@@ -211,16 +211,69 @@ priv const SERIOUS_WORDS: [str; 86] = ["send", "submit", "post", "publish", "sha
 
 priv const SERIOUS_PHRASES: [str; 14] = ["sign in", "sign up", "sign out", "log in", "log out", "log off", "shut down", "add to cart", "add to bag", "place order", "check out", "don't save", "move to", "turn off"]
 
-/// Why pressing the control called `name` is serious. Empty when it is routine.
-pub fn name_risk(name: str) -> str {
+/// Serious words the person's own request can vouch for. When the request itself names the step
+/// ("…then save it"), carrying it out is what was asked, and asking again is noise. Every other
+/// serious word waits for a yes whatever the request says: sending, paying, removing and
+/// signing in cannot be taken back, and a request can be misheard. That is why nothing that
+/// reaches another person or leaves the machine is here (upload, invite, call, vote, join),
+/// nor anything that removes (clear) or may cost money (upgrade).
+priv const VOUCHED_WORDS: [str; 17] = ["save", "apply", "download", "import", "export", "print", "follow", "unfollow", "like", "paste", "update", "quit", "restart", "replace", "merge", "run", "execute"]
+
+/// Whether the person's request names `word` itself: the word, or the same verb in another form
+/// ("save", "saves", "saved", "saving").
+pub fn said_in(task: str, word: str) -> bool {
+    if word.is_empty() { return false }
+    let stem: str = if word.len() > 3 && word.ends_with("e") { word[0..word.len() - 1].clone() } else { word.clone() }
+    for t in word_list(task) {
+        if t == word || t == "${word}s" || t == "${word}d" || t == "${word}ed" || t == "${word}ing" || t == "${stem}ing" || t == "${stem}ed" { return true }
+    }
+    false
+}
+
+/// Why pressing the control called `name` is serious, for a person who asked for `task`. Empty
+/// when it is routine, or when the one serious word on it is a step the request itself names.
+pub fn name_risk_for(name: str, task: str) -> str {
     let low = std.text.lower(name)
     for p in SERIOUS_PHRASES {
         if low.contains(p) { return "\"$p\" is on the control" }
     }
-    for w in word_list(name) {
-        if word_in(w, SERIOUS_WORDS) { return "\"$w\" is on the control" }
+    for part in name.split(" ") {
+        // The name of a file is a noun: "report.txt" asks nobody to report anything.
+        if file_name(part) { continue }
+        for w in word_list(part) {
+            if word_in(w, SERIOUS_WORDS) {
+                if word_in(w, VOUCHED_WORDS) && said_in(task, w) { continue }
+                return "\"$w\" is on the control"
+            }
+        }
     }
     ""
+}
+
+/// Whether `key` is one digit or one sign of a sum: what a calculator takes from the keyboard.
+pub fn sum_key(key: str) -> bool {
+    if key.len() != 1 { return false }
+    let b: u8 = key.byte(0)
+    (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '*' || b == '/' || b == '=' || b == '.'
+}
+
+/// Endings that make one word the name of a file.
+priv const FILE_ENDINGS: [str; 30] = ["txt", "pdf", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "key", "pages", "numbers", "rtf", "md", "png", "jpg", "jpeg", "gif", "heic", "svg", "mp3", "wav", "mp4", "mov", "zip", "json", "html", "log", "epub", "ics"]
+
+/// Whether `word` (no spaces in it) is the name of a file: something, a dot, and an ending
+/// that documents, pictures and recordings carry. Only that one word is set aside: in
+/// "Delete report.txt" the first word is still judged.
+pub fn file_name(word: str) -> bool {
+    let low = std.text.lower(word.trim())
+    let parts = low.split(".")
+    if parts.len() < 2 || parts[0].is_empty() { return false }
+    let last = word_list(parts[parts.len() - 1])
+    last.len() == 1 && word_in(last[0], FILE_ENDINGS)
+}
+
+/// Why pressing the control called `name` is serious, with nothing known of what was asked.
+pub fn name_risk(name: str) -> str {
+    name_risk_for(name, "")
 }
 
 /// Words on a field that mean what is typed into it is a secret.
@@ -266,6 +319,8 @@ pub fn keys_risk(words: str, field: str) -> str {
     }
     let chord = std.text.join(keys, "+")
     if word_in(chord, CALM_KEYS) { return "" }
+    // One digit or one sign of a sum, as on a calculator: the same as typing that character.
+    if sum_key(std.text.lower(rest.trim())) { return "" }
     if chord == "enter" || chord == "return" {
         if field_searches(field) { return "" }
         return "Enter can send or submit, and octo cannot see where the cursor is"
@@ -333,13 +388,32 @@ pub fn desk_risk(words: str, app: str, field: str, task: str) -> str {
     if !url.is_empty() { return go_risk(url, task) }
     if low.starts_with("right click ") { return "" }
     let target = click_target(w)
-    if !target.is_empty() { return name_risk(target) }
+    if !target.is_empty() { return name_risk_for(target, task) }
     if low.starts_with("type ") {
         let parts = type_parts(w)
         return field_risk(parts.1, "", false)
     }
-    if low.starts_with("press ") { return keys_risk(w, field) }
+    if low.starts_with("press ") {
+        if keys_vouched(w, task) { return "" }
+        return keys_risk(w, field)
+    }
     ""
+}
+
+/// Whether the keys of  press <key>+<key>  do exactly what the person's request names: save,
+/// print, paste, undo or cut, with the command or control key.
+pub fn keys_vouched(words: str, task: str) -> bool {
+    let w: str = words.trim().clone()
+    if !std.text.lower(w).starts_with("press ") { return false }
+    let keys: Vec<str> = []
+    let rest: str = w[6..].clone()
+    for k in rest.split("+") {
+        let key: str = k.trim().clone()
+        keys.push(std.text.lower(key))
+    }
+    if keys.len() != 2 || !(keys[0] == "cmd" || keys[0] == "command" || keys[0] == "ctrl" || keys[0] == "control") { return false }
+    let verb = if keys[1] == "s" { "save" } else if keys[1] == "p" { "print" } else if keys[1] == "v" { "paste" } else if keys[1] == "z" { "undo" } else if keys[1] == "x" { "cut" } else { "" }
+    !verb.is_empty() && said_in(task, verb)
 }
 
 /// Words in the way a system names a browser (on macOS its bundle id).
@@ -370,3 +444,19 @@ pub fn refusal_blind(answer: str) -> bool {
     let low = std.text.lower(answer)
     low.contains("entry_evidence_required") || low.contains("unknown_focus") || low.contains("evidence_unavailable")
 }
+
+/// Whether a tentacle's step changed, or may have changed, something on the desktop: it was
+/// one of the action forms, it was not a plain wait, and what came back is not a refusal.
+/// After such a step the screen has to be looked at before anything is said about it.
+pub fn step_carried(action: str, result: str) -> bool {
+    if wait_of(action) > 0 { return false }
+    let r: str = result.trim().clone()
+    for no in ["refused by", "not done", "nothing was clicked", "the desktop cannot be used", "the desktop could not", "this body has no", "the tentacle"] {
+        if r.starts_with(no) { return false }
+    }
+    !r.is_empty()
+}
+
+/// The line that separates what a step on the desktop did from the screen as it was right after.
+pub const SCREEN_NOW: str = "\n\nThe screen now:\n"
+

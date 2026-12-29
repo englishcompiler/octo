@@ -1,0 +1,99 @@
+/// `octo voice` and `octo voice install`: the speech runtime that gives octo a better ear for
+/// English and a mouth, and hands-free mode, which puts them to work together. Installing
+/// happens only after a person says yes; every download is checked before it is used.
+namespace octo.main
+
+/// `octo voice`: what octo hears and speaks with, and what is installed.
+priv fn voice(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, octo.body.Person } {
+    if a.sub == "install" { return voice_install(a) }
+    let rt = octo.spine.speech_rt()
+    let speaks = octo.spine.mouth_voice(cfg)
+    say("voice          one small runtime gives octo a sharper ear for English and a mouth to answer with")
+    say("runtime        sherpa-onnx ${octo.spine.SPEECH_VERSION}, a separate open-source program (Apache-2.0): ${if rt.is_empty() { "not installed" } else { "installed in $rt" }}")
+    say("ear            Peel Listen 1 (Apache-2.0, 46 MB, English): ${if octo.spine.peel_ready() { "installed" } else { "not installed" }}")
+    say("               in use now: ${octo.spine.ear_label(cfg)}")
+    say("mouth          Supertonic (MIT, 85 MB): ${if octo.spine.mouth_model_ready() { "installed" } else { "not installed" }}")
+    say("               speaks now with: ${if speaks.is_empty() { "nothing (no voice on this machine; `octo voice install` adds one)" } else { speaks }}")
+    say("hands-free     /handsfree in a chat, or octo --hands-free: say \"octo\" and what you want; octo answers aloud")
+    if rt.is_empty() || !octo.spine.peel_ready() || !octo.spine.mouth_model_ready() {
+        say("               `octo voice install` fetches what is missing (about 180 MB in all).")
+        return 1
+    }
+    say("               ready")
+    0
+}
+
+/// Fetch the speech runtime at one pinned release, Peel Listen at one pinned commit and the
+/// Supertonic voice, each checked against its checksum before it is put in place. Nothing is
+/// built and nothing is run during the install.
+priv fn voice_install(a: Args) -> u8 needs { std.sys.Process, octo.body.Person } {
+    let os: str = octo.spine.shell("uname -s", "", 10).out.trim().clone()
+    let arch: str = octo.spine.shell("uname -m", "", 10).out.trim().clone()
+    let asset = octo.spine.speech_asset(os, arch)
+    let dir = octo.spine.speech_dir()
+    let have_rt = !octo.spine.speech_rt().is_empty()
+    let have_ear = octo.spine.peel_ready()
+    let have_mouth = octo.spine.mouth_model_ready()
+    if have_rt && have_ear && have_mouth {
+        say("the runtime, Peel Listen and the voice are already installed. `octo voice` shows them.")
+        return 0
+    }
+    if asset.0.is_empty() {
+        say("octo knows the speech runtime's download for macOS and Linux on arm64 and x86_64 only (this is $os $arch).")
+        say("The mouth still works with the system's own voice where there is one, and the ear with TinyASR.")
+        return 1
+    }
+    let lacks: Vec<str> = []
+    for tool in ["curl", "tar", "bzip2"] {
+        if octo.spine.shell("command -v $tool > /dev/null 2>&1", "", 10).code != 0 { lacks.push(tool.clone()) }
+    }
+    if lacks.len() > 0 {
+        say("the install needs these programs first: ${std.text.join(lacks, ", ")}")
+        return 1
+    }
+    say("One small runtime, sherpa-onnx (Apache-2.0), runs both a transcriber and a voice on this machine.")
+    say("octo only runs it, as it runs your test command. octo will:")
+    if !have_rt {
+        say("  - download the runtime ${octo.spine.SPEECH_VERSION} (45 MB) from its own releases, check it, and keep the two")
+        say("    programs octo uses and their library:  ${octo.spine.SPEECH_BASE}/v${octo.spine.SPEECH_VERSION}/${asset.0}")
+    }
+    if !have_ear { say("  - download Peel Listen 1 (Apache-2.0, 46 MB, English speech to text) at one pinned commit, and check it") }
+    if !have_mouth { say("  - download the Supertonic voice (MIT, 85 MB, text to speech), and check it") }
+    say("  - put everything in $dir")
+    say("Nothing else changes. With Peel Listen in place the ear uses it for English; `[ear] engine = \"tinyasr\"` keeps the old one.")
+    if !a.yes {
+        let go = confirm("Install it?", false)
+        if !(go ?? false) {
+            say("nothing was installed.")
+            return 1
+        }
+    }
+    say("downloading ... (a download that was cut off is taken up where it stopped)")
+    let head = r#"set -e; mkdir -p "$d"; cd "$d"; sum() { if command -v sha256sum > /dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }; fetch() { if [ -f "$2" ] && [ "$(sum "$2")" = "$3" ]; then return 0; fi; curl -fsSL --retry 3 -C - -o "$2.part" "$1"; if [ "$(sum "$2.part")" != "$3" ]; then unlink "$2.part"; echo "$2 did not match its checksum and was removed"; exit 1; fi; mv "$2.part" "$2"; }; "#
+    let runtime = r#"if [ ! -x rt/bin/sherpa-onnx-offline ] || [ ! -x rt/bin/sherpa-onnx-offline-tts ]; then fetch "$base/v$ver/$asset" runtime.tar.bz2 "$asset_sum"; mkdir -p rt.new; tar -xjf runtime.tar.bz2 -C rt.new --strip-components 1; find rt.new/bin -type f ! -name sherpa-onnx-offline ! -name sherpa-onnx-offline-tts -delete; if [ -d rt ]; then mv rt rt.old; fi; mv rt.new rt; unlink runtime.tar.bz2; fi; "#
+    let ear = "mkdir -p peel; ${peel_fetches()}"
+    let mouth = r#"if [ ! -f "$folder/voice.bin" ]; then fetch "$base/tts-models/$voice" voice.tar.bz2 "$voice_sum"; tar -xjf voice.tar.bz2; unlink voice.tar.bz2; fi; echo "installed the voice in $d""#
+    let vars = "d=${octo.reflex.ear_word(dir)}; base=${octo.reflex.ear_word(octo.spine.SPEECH_BASE)}; ver=${octo.spine.SPEECH_VERSION}; asset=${octo.reflex.ear_word(asset.0)}; asset_sum=${asset.1}; voice=${octo.spine.MOUTH_FILE}; voice_sum=${octo.spine.MOUTH_SUM}; folder=${octo.spine.MOUTH_FOLDER}; "
+    let r = octo.spine.shell("$vars$head$runtime$ear$mouth", "", 3600)
+    let last: str = octo.reflex.tail(r.out, 1).clone()
+    if r.code != 0 || !last.starts_with("installed ") {
+        say("the install did not finish (run `octo voice install` again to take it up where it stopped): ${octo.reflex.one_line(octo.reflex.tail(r.out, 3), 300)}")
+        return 1
+    }
+    say(last)
+    say("")
+    say("next")
+    say("  1. octo voice           shows what is in place and what octo speaks with")
+    say("  2. octo --hands-free    say \"octo\" and what you want done; octo answers aloud")
+    0
+}
+
+/// The four downloads of Peel Listen, each with its checksum, as one piece of shell.
+priv fn peel_fetches() -> str {
+    let out = ""
+    for i in 0..octo.spine.PEEL_FILES.len() {
+        let f = octo.spine.PEEL_FILES[i]
+        out.push("fetch ${octo.reflex.ear_word("${octo.spine.PEEL_BASE}/$f")} peel/$f ${octo.spine.PEEL_SUMS[i]}; ")
+    }
+    out
+}

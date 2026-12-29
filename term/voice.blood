@@ -92,6 +92,94 @@ pub fn decipher(look: Look, text: str, row: u64, tick: u64, heat: u64, age: u64)
     out
 }
 
+/// How the web moves where none of it is cipher. One motion at a time, each for one state.
+///  - still: nothing moves;
+///  - live: the web waits. One thread's end is drawn in, the thread across from it catches the
+///    light, and both go round the web once in three seconds;
+///  - speak: a ring of light travels from the hub outward, over and over;
+///  - spin: the web is spun from the hub outward (`age` is how far it has got).
+pub const MOVE_STILL: u64 = 0
+pub const MOVE_LIVE: u64 = 1
+pub const MOVE_SPEAK: u64 = 2
+pub const MOVE_SPIN: u64 = 3
+
+/// Which of the web's eight threads a cell lies on or nearest to, counted clockwise from the
+/// one that points up. `ax` and `ay` are how many cells the cell is from the hub, sideways and
+/// up or down; a thread that runs sideways covers two cells for every row a slanted one covers.
+pub fn web_thread(ax: u64, ay: u64, east: bool, south: bool) -> u64 {
+    if ax == 0 || 2 * ax < ay { return if south { 4 } else { 0 } }
+    if ay == 0 || 3 * ay < ax { return if east { 2 } else { 6 } }
+    if east {
+        if south { 3 } else { 1 }
+    } else if south {
+        5
+    } else {
+        7
+    }
+}
+
+priv fn web_ink(look: Look, kind: u64, run: str) -> str {
+    if kind == 1 { return dim(look, white(look, run)) }
+    if kind == 2 { return white(look, run) }
+    accent(look, run)
+}
+
+/// One row of a web of `rows` rows, at this `tick`, with its motion. A cell that is still
+/// cipher (see `decipher`) is cipher whatever the motion. Threads are blood red, what moves is
+/// white, and every cell keeps its width, so the drawing never shifts.
+pub fn web_row(look: Look, text: str, row: u64, rows: u64, tick: u64, heat: u64, age: u64, motion: u64) -> str {
+    let cy = rows / 2
+    let all = glyphs(text)
+    let cx = all.len() / 2
+    let ay = if row >= cy { row - cy } else { cy - row }
+    let short = (tick / 4) % 8
+    let lit = (short + 4) % 8
+    let out = ""
+    let run = ""
+    let kind: u64 = 0
+    let col: u64 = 0
+    for cell in all {
+        let ax = if col >= cx { col - cx } else { cx - col }
+        // How far from the hub, in half steps: a ring is all the cells equally far.
+        let far = std.num.max(2 * ay, ax + ay)
+        let now: u64 = kind
+        let glyph: str = cell.clone()
+        if cell != " " {
+            now = 0
+            let thread = web_thread(ax, ay, col >= cx, row >= cy)
+            if heat != HEAT_STILL && scrambled(row, col, tick, heat, age) {
+                now = 1
+                glyph = CIPHER[noise(row, col, tick) % 16].clone()
+            } else if motion == MOVE_LIVE {
+                if far + 1 >= 2 * cy && thread == short {
+                    glyph = " "
+                    now = kind
+                } else if far == 0 || ((ax == 0 || ay == 0 || ax == ay) && thread == lit) {
+                    now = 2
+                }
+            } else if motion == MOVE_SPEAK {
+                if (far + 1) / 2 == (tick / 2) % (cy + 2) { now = 2 }
+            } else if motion == MOVE_SPIN {
+                if far > age {
+                    glyph = " "
+                    now = kind
+                } else if far + 1 >= age {
+                    now = 2
+                }
+            }
+        }
+        if now != kind && !run.is_empty() {
+            out.push(web_ink(look, kind, run))
+            run = ""
+        }
+        kind = now
+        run.push(glyph)
+        col += 1
+    }
+    if !run.is_empty() { out.push(web_ink(look, kind, run)) }
+    out
+}
+
 /// The ear as the screen shows it while it waits for a spoken instruction.
 pub struct Voice {
     /// The one word the ear's loop keeps about itself: listening, hearing, transcribing, paused, closed.
@@ -130,6 +218,7 @@ priv fn voice_state(look: Look, v: Voice, tick: u64) -> str {
     if v.state == "hearing" { return "${if (tick / 3) % 2 == 0 { accent(look, "●") } else { dim(look, "●") }} ${white(look, bold(look, words))}" }
     if v.state == "transcribing" { return "${accent(look, web_frame(tick))} ${white(look, words)}" }
     if v.state == "listening" { return "${accent(look, "○")} ${white(look, words)}" }
+    if v.state == "muted" { return "${white(look, "◉")} ${white(look, words)}" }
     "${dim(look, "·")} ${dim(look, words)}"
 }
 
@@ -192,6 +281,8 @@ pub fn voice_frame(look: Look, height: u64, v: Voice, status: str, tick: u64) ->
     let small = !big && wide >= 60 && height >= 19
     let rows: Vec<str> = [""]
     let state = voice_state(look, v, tick)
+    // The web waits with the ear, pulses while octo speaks, and is still while a question is open.
+    let motion = if !v.pending.is_empty() { MOVE_STILL } else if v.state == "listening" { MOVE_LIVE } else if v.state == "muted" { MOVE_SPEAK } else { MOVE_STILL }
     let engine = if v.engine.is_empty() { "" } else { "ear  ${v.engine}" }
     let since = if v.since.is_empty() { "" } else { "open since ${v.since}" }
     if big || small {
@@ -213,7 +304,7 @@ pub fn voice_frame(look: Look, height: u64, v: Voice, status: str, tick: u64) ->
             } else {
                 ""
             }
-            rows.push("  ${decipher(look, art, i, tick, heat, v.age)}${if side.is_empty() { "" } else { "   $side" }}")
+            rows.push("  ${web_row(look, art, i, n, tick, heat, v.age, motion)}${if side.is_empty() { "" } else { "   $side" }}")
         }
         rows.push("")
     } else {
@@ -249,6 +340,9 @@ pub fn ear_row(look: Look, state: str, live: str, kept: str) -> str {
         "ear · off while a question is open"
     } else if state == "closed" {
         "ear · closed: the recorder failed"
+    } else if state == "muted" {
+        // While octo speaks the microphone hears nothing, a spoken "stop" included.
+        "ear · off while octo speaks · Esc interrupts"
     } else {
         "ear · ${octo.reflex.ear_state_words(state)} · say \"stop\" to interrupt"
     }

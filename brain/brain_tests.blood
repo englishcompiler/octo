@@ -83,3 +83,42 @@ test "the tentacles' tools are offered only to a brain that was told about them"
     let tools = std.json.Cursor.new(req).field("tools")?
     assert tools.index(7)?.field("function")?.field("name")?.as_str()? == "tentacle_act"
 }
+
+test "old looks at the screen are folded into a line once the conversation is large" {
+    let mind = Mind.new("system", "task")
+    for i in 0..5 {
+        mind.msgs.push(Msg { role: "assistant", content: "", calls: "[]" })
+        mind.see("c$i", "look $i ${std.text.repeat("x", 2000)}")
+        mind.msgs.push(Msg { role: "assistant", content: "", calls: "[]" })
+        mind.feel("d$i", "click $i / done")
+    }
+    // Under the mark nothing is touched.
+    let before = mind.size()
+    assert mind.fold(before + 1, 2) == 0 && mind.size() == before
+    // Over it, the three oldest looks become one line each; the newest two and every other result stay.
+    let saved = mind.fold(5000, 2)
+    assert saved > 5000 && mind.size() == before - saved
+    let whole: u64 = 0
+    let folded: u64 = 0
+    for m in mind.msgs {
+        if m.kind == "look" && m.content == FOLDED { folded += 1 }
+        if m.kind == "look" && m.content.starts_with("look ") { whole += 1 }
+    }
+    assert folded == 3 && whole == 2 && mind.msgs[3].content == FOLDED && mind.msgs[5].content == "click 0 / done"
+    assert mind.msgs[mind.msgs.len() - 3].content.starts_with("look 4 ")
+    // A second pass has nothing left to fold, and a saved chat keeps which results were looks.
+    assert mind.fold(100, 2) == 0
+    if Mind.load(mind.dump()) is .Some(back) { assert back.msgs[3].kind == "look" && back.msgs[5].kind == "" } else { assert false }
+}
+
+test "of a folded step that came back with the screen, what the step did stays" {
+    let mind = Mind.new("system", "task")
+    for i in 0..4 {
+        mind.msgs.push(Msg { role: "assistant", content: "", calls: "[]" })
+        mind.see("c$i", "click \"Save\" $i\ndone on button \"Save\".${octo.reflex.SCREEN_NOW}${std.text.repeat("[1] button \"x\"\n", 100)}")
+    }
+    assert mind.fold(1000, 2) > 2000
+    assert mind.msgs[3].content == "click \"Save\" 0\ndone on button \"Save\".\n$FOLDED" && mind.msgs[5].content.starts_with("click \"Save\" 1\ndone")
+    assert mind.msgs[7].content.contains("[1] button \"x\"") && mind.msgs[9].content.contains("[1] button \"x\"")
+}
+

@@ -1,0 +1,235 @@
+/// Speaking and the other ways of hearing: the command lines of the speech runtime (one small
+/// program that runs both a transcriber and a voice), what of an answer is said aloud, and how a
+/// spoken yes or no is read. Pure text work; nothing here runs or plays anything.
+namespace octo.reflex
+
+/// The awk program that turns Peel Listen's output into ordinary words. The model marks a
+/// capital and a comma as tags on the word they belong to: `open<cap> the list<,> then save<.>`.
+priv const PEEL_TIDY: str = r#"{ out = ""; n = split($0, w, " "); for (i = 1; i <= n; i++) { t = w[i]; cap = (t ~ /<cap>/); gsub(/<cap>/, "", t); p = ""; while (match(t, /<[^>]*>/)) { tag = substr(t, RSTART + 1, RLENGTH - 2); if (length(tag) == 1 && tag !~ /[A-Za-z0-9]/) p = p tag; t = substr(t, 1, RSTART - 1) substr(t, RSTART + RLENGTH) } if (cap) t = toupper(substr(t, 1, 1)) substr(t, 2); if (t != "" || p != "") out = out (out == "" ? "" : " ") t p } if (out != "") print out }"#
+
+/// The part of a transcriber's command line that reads the runtime's answer: the "text" of the
+/// one JSON line it prints.
+priv const TEXT_OF: str = r#"sed -n 's/.*"text": "\(.*\)", "timestamps".*/\1/p'"#
+
+/// Peel Listen's command line: the speech runtime in `rt`, the model's files in `dir`, and
+/// `{wav}` where the recording's path goes. It prints plain words.
+pub fn peel_line(rt: str, dir: str) -> str {
+    "${ear_word("$rt/bin/sherpa-onnx-offline")} --tokens=${ear_word("$dir/tokens.txt")} --encoder=${ear_word("$dir/encoder.int8.onnx")} --decoder=${ear_word("$dir/decoder.int8.onnx")} --joiner=${ear_word("$dir/joiner.int8.onnx")} --decoding-method=modified_beam_search --max-active-paths=4 --num-threads=3 {wav} 2>/dev/null | $TEXT_OF | awk '$PEEL_TIDY'"
+}
+
+/// How a sound file is played, tried in turn: macOS, then the common Linux players.
+priv const PLAY: str = r#"play() { if command -v afplay > /dev/null 2>&1; then afplay "$1"; elif command -v paplay > /dev/null 2>&1; then paplay "$1"; elif command -v aplay > /dev/null 2>&1; then aplay -q "$1"; elif command -v ffplay > /dev/null 2>&1; then ffplay -nodisp -autoexit -loglevel quiet "$1"; fi; }"#
+
+/// Whether a sound file holds speech that can be heard. The voice model starts each clip from
+/// random noise, and a phrase of one to three words comes out silent or mumbled about once in
+/// twenty tries. Measured on 40 clips of one word: at a loudness (root mean square of the
+/// samples) of 216 and more the ear read the word back, at 178 and less it could not, and
+/// ordinary speech sits between 450 and 1500. The line is drawn at 250. Plain shell tools do the
+/// sum. A long clip is taken as heard: only short ones were ever lost.
+priv const LOUD: str = r#"loud() { [ "$(wc -c < "$1")" -gt 400000 ] && return 0; [ "$(od -An -v -t d2 -j 44 "$1" 2> /dev/null | awk '{for(i=1;i<=NF;i++){s+=$i*$i;n++}}END{print (n>0&&s/n>62500)?1:0}')" = 1 ]; }"#
+
+/// The end of the model's line: a silent clip is made again, twice at most; then the sound file
+/// is played and thrown away. A voice that was stopped half-way is not started again.
+priv const PLAY_ONCE: str = r#"ok=1; voice || ok=0; if [ $ok = 1 ] && ! loud "$t"; then voice || ok=0; fi; if [ $ok = 1 ] && ! loud "$t"; then voice || ok=0; fi; [ $ok = 1 ] && play "$t"; unlink "$t" 2>/dev/null"#
+
+/// The digits of `tag`, and "0" when it has none: what marks one octo's sound files.
+priv fn mouth_tag(tag: str) -> str {
+    let out = ""
+    for i in 0..tag.len() {
+        let b: u8 = tag.byte(i)
+        if b >= '0' && b <= '9' { out.push(tag[i..i + 1]) }
+    }
+    if out.is_empty() { "0" } else { out }
+}
+
+/// The mouth's command line for the small voice model in `dir`, run by the speech runtime in
+/// `rt`. `{text}` is where the words go, already quoted for the shell. `tag` is this octo's
+/// process number: it goes into the sound file's name, so that hushing the mouth can tell this
+/// octo's voice from everything else on the machine.
+pub fn mouth_model_line(rt: str, dir: str, tag: str) -> str {
+    let d = dir.clone()
+    let make = "t=\"$$(mktemp \"$${TMPDIR:-/tmp}/octo-say-${mouth_tag(tag)}.XXXXXX\")\""
+    "$PLAY; $LOUD; $make; voice() { ${ear_word("$rt/bin/sherpa-onnx-offline-tts")} --supertonic-duration-predictor=${ear_word("$d/duration_predictor.int8.onnx")} --supertonic-text-encoder=${ear_word("$d/text_encoder.int8.onnx")} --supertonic-vector-estimator=${ear_word("$d/vector_estimator.int8.onnx")} --supertonic-vocoder=${ear_word("$d/vocoder.int8.onnx")} --supertonic-tts-json=${ear_word("$d/tts.json")} --supertonic-unicode-indexer=${ear_word("$d/unicode_indexer.bin")} --supertonic-voice-style=${ear_word("$d/voice.bin")} --lang=en --num-steps=5 --num-threads=2 --output-filename=\"$$t\" {text} > /dev/null 2>&1; }; $PLAY_ONCE"
+}
+
+/// The shell line that stops what the voice model of the octo numbered `tag` is saying, and
+/// throws away the sound file it was working on. It names that octo's files and nothing else:
+/// a line that stopped every process mentioning "octo-say" once stopped a person's own command
+/// that was looking at those files, and another octo's voice.
+pub fn mouth_hush_line(tag: str) -> str {
+    let t = mouth_tag(tag)
+    // The dot is written as [.] in both places: the shell that runs this line must not match
+    // its own search, or it would stop itself before the tidying.
+    "pkill -f '/octo-say-$t[.]' 2> /dev/null; for f in \"$${TMPDIR:-/tmp}\"/octo-say-$t[.]*; do if [ -f \"$$f\" ]; then unlink \"$$f\"; fi; done"
+}
+
+/// The mouth's command line for the system's own voice: macOS, then the common Linux ones.
+pub fn mouth_system_line() -> str {
+    "if command -v say > /dev/null 2>&1; then say {text}; elif command -v espeak-ng > /dev/null 2>&1; then espeak-ng {text}; elif command -v spd-say > /dev/null 2>&1; then spd-say -w {text}; fi"
+}
+
+/// A mouth's command line with the words put in, quoted so that nothing in them is run.
+pub fn mouth_fill(line: str, words: str) -> str {
+    let l: str = line.clone()
+    std.text.replace(l, "{text}", ear_word(words))
+}
+
+/// The text without what is for the eye alone: code blocks and table rows go, the lines are
+/// joined. Marks inside a line stay for now: a word in code marks is still told apart.
+priv fn eye_lines_out(text: str) -> str {
+    let out = ""
+    let code = false
+    for line in text.lines() {
+        let l: str = line.trim().clone()
+        if l.starts_with("```") {
+            code = !code
+            continue
+        }
+        // Code and tables are for the eye, not the ear.
+        if code || l.starts_with("|") || l.is_empty() { continue }
+        let body: str = if l.starts_with("- ") || l.starts_with("* ") { l[2..].clone() } else { l }
+        if !out.is_empty() { out.push(" ") }
+        out.push(body)
+    }
+    out
+}
+
+/// The marks of a formatted line, taken away.
+priv fn strip_marks(text: str) -> str {
+    let plain: str = text.clone()
+    for mark in ["**", "__", "`", "#", "> "] { plain = std.text.replace(plain, mark, "") }
+    plain.trim().clone()
+}
+
+/// Whether one word is for the eye: something in code marks, a path, or an address. Read
+/// aloud, "slash tmp slash list dot t x t" helps nobody.
+pub fn for_the_eye(word: str) -> bool {
+    if word.contains("`") || word.contains("://") { return true }
+    // The marks and the punctuation around a word are not part of it.
+    let from: u64 = 0
+    let to: u64 = word.len()
+    while from < to && (word.byte(from) == '(' || word.byte(from) == '"' || word.byte(from) == '\'' || word.byte(from) == '*') { from += 1 }
+    while to > from && (word.byte(to - 1) == '.' || word.byte(to - 1) == ',' || word.byte(to - 1) == ')' || word.byte(to - 1) == '"' || word.byte(to - 1) == '\'' || word.byte(to - 1) == ':' || word.byte(to - 1) == ';' || word.byte(to - 1) == '?' || word.byte(to - 1) == '!' || word.byte(to - 1) == '*') { to -= 1 }
+    let w: str = word[from..to].clone()
+    if w.len() < 2 { return false }
+    if w.starts_with("/") || w.starts_with("~/") || w.starts_with("./") || w.starts_with("../") { return true }
+    if !w.contains("/") { return false }
+    // "and/or" and "1/2" are words; "src/main.py" and "a/b/c" are places.
+    w.contains(".") || w.split("/").len() >= 3
+}
+
+/// The sentences of `text` that can be said, and whether any was left out as being for the eye.
+priv fn for_the_ear(text: str) -> (str, bool) {
+    let out = ""
+    let dropped = false
+    let from: u64 = 0
+    let i: u64 = 0
+    while i <= text.len() {
+        let end = i == text.len() || ((text.byte(i) == '.' || text.byte(i) == '?' || text.byte(i) == '!') && (i + 1 >= text.len() || text.byte(i + 1) == ' '))
+        if end {
+            let to = std.num.min(i + 1, text.len())
+            let sentence: str = text[from..to].trim().clone()
+            if !sentence.is_empty() {
+                let eye = false
+                for w in sentence.split(" ") {
+                    if for_the_eye(w) { eye = true }
+                }
+                if eye {
+                    dropped = true
+                } else {
+                    if !out.is_empty() { out.push(" ") }
+                    out.push(strip_marks(sentence))
+                }
+            }
+            from = to
+        }
+        i += 1
+    }
+    (out, dropped)
+}
+
+/// What of an answer is said aloud: its first sentences, up to about `most` letters, with the
+/// marks of written text taken out. Longer answers end with a pointer to the screen. Empty for
+/// an answer with nothing to say.
+pub fn spoken(text: str, most: u64) -> str {
+    let kept = for_the_ear(eye_lines_out(text))
+    let all: str = kept.0
+    if all.is_empty() { return if kept.1 { "The answer is on screen." } else { "" } }
+    if all.len() <= most { return if kept.1 { "$all The rest is on screen." } else { all } }
+    // Cut at the last end of a sentence before the limit; failing that, at the last blank.
+    let cut: u64 = 0
+    let blank: u64 = 0
+    for i in 0..std.num.min(all.len(), most) {
+        let b: u8 = all.byte(i)
+        if (b == '.' || b == '?' || b == '!') && (i + 1 >= all.len() || all.byte(i + 1) == ' ') { cut = i + 1 }
+        if b == ' ' { blank = i }
+    }
+    let end = if cut > 0 { cut } else { blank }
+    if end == 0 { return "The answer is on screen." }
+    "${all[0..end].trim()} The rest is on screen."
+}
+
+priv const AGREED: [str; 16] = ["yes", "yeah", "yep", "yes please", "yes do it", "yes go ahead", "go ahead", "do it", "please do", "confirm", "confirmed", "allow", "allow it", "approved", "sure", "sure go ahead"]
+priv const DECLINED: [str; 17] = ["no", "nope", "no thanks", "no thank you", "dont", "do not", "stop", "cancel", "cancel that", "never mind", "nevermind", "deny", "no stop", "no dont", "no cancel", "no cancel that", "no dont do that"]
+
+/// A heard line as the answer to a question octo asked aloud. Only a short, plain yes or no
+/// counts; anything else is no answer at all, and the question stays open.
+pub fn heard_answer(line: str) -> Reply {
+    let flat: str = line.trim().clone()
+    let words = word_list(ear_words(std.text.replace(flat, "'", "")))
+    if words.len() == 0 || words.len() > 4 { return Reply.Other }
+    let plain = std.text.join(words, " ")
+    for w in AGREED {
+        if plain == w { return Reply.Yes }
+    }
+    for w in DECLINED {
+        if plain == w { return Reply.No }
+    }
+    Reply.Other
+}
+
+/// The text after `mark` on a line, without a full stop or a colon at its end.
+priv fn after(line: str, mark: str) -> str {
+    let at: Option<u64> = try line.find(mark)
+    let i = at ?? return ""
+    let rest: str = line[i + mark.len()..].trim().clone()
+    if rest.ends_with(".") || rest.ends_with(":") { rest[0..rest.len() - 1].trim().clone() } else { rest }
+}
+
+/// A question of the gate as a sentence to say aloud, made from what the person was shown.
+/// The step is named, and the reason when there is one; the rest stays on screen.
+pub fn spoken_question(told: str) -> str {
+    let step = ""
+    let place = ""
+    let why = ""
+    let next = false
+    for line in told.lines() {
+        let l: str = line.trim().clone()
+        if l.starts_with("A tentacle wants to act on your desktop") {
+            place = after(l, ", in ")
+            next = true
+            continue
+        }
+        if next && step.is_empty() && !l.is_empty() {
+            step = std.text.replace(l.clone(), "\"", "")
+            next = false
+            continue
+        }
+        if l.starts_with("Asked because ") { why = std.text.replace(after(l, "Asked because "), "\"", "") }
+        if l.starts_with("The hand wants to run:") { step = "run a command. It is on screen" }
+    }
+    if step.is_empty() { return "I need your answer. The question is on screen. Say yes or no." }
+    let whereabouts = if place.is_empty() { "" } else { ", in $place" }
+    let reason = if why.is_empty() { "" } else { " I ask because $why." }
+    "May I $step$whereabouts?$reason Say yes or no."
+}
+
+// Five words or so each, on purpose: the voice model gave a silent clip for "On it." and
+// "Right away." about once in twenty tries, and never for a phrase of this length.
+priv const ACKS: [str; 4] = ["Okay, I am on it.", "Right, I will do that now.", "Sure, working on it now.", "Okay, let me take a look."]
+
+/// A few words to say at once when a task is heard, so the person knows it was taken. `n`
+/// picks one: the count of tasks so far.
+pub fn ack(n: u64) -> str {
+    ACKS[n % 4].clone()
+}

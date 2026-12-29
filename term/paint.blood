@@ -183,13 +183,26 @@ pub fn web_frame(tick: u64) -> str {
     WEB_FRAMES[(tick / 2) % 8].clone()
 }
 
+/// The mark of work in progress: a hub with a thread to each side. The threads reach out and
+/// draw back, and the hub turns an eighth of a turn with every step. Five cells wide in every
+/// frame, so the row beside it never shifts.
+pub const MARK_LEFT: [str; 8] = ["  ", " ╶", "╶─", "──", "──", "╶─", " ╶", "  "]
+pub const MARK_HUB: [str; 8] = ["·", "┼", "╳", "┼", "╳", "┼", "╳", "┼"]
+pub const MARK_RIGHT: [str; 8] = ["  ", "╴ ", "─╴", "──", "──", "─╴", "╴ ", "  "]
+
+/// The mark at this tick: threads blood red, the hub white. It moves at half the screen's pace.
+pub fn mark(look: Look, tick: u64) -> str {
+    let i = (tick / 2) % 8
+    "${accent(look, MARK_LEFT[i])}${white(look, MARK_HUB[i])}${accent(look, MARK_RIGHT[i])}"
+}
+
 /// The row shown while the body works.
 pub fn busy_row(look: Look, tick: u64, what: str, seconds: u64) -> str {
     let took = if seconds >= 60 { "${seconds / 60}m ${seconds % 60}s" } else { "${seconds}s" }
     let tail = " ($took · Esc to interrupt)"
-    let room = std.num.max(look.width, 30) - 2
+    let room = std.num.max(look.width, 30) - 6
     let body = fit(what, if room > cells(tail) { room - cells(tail) } else { 4 })
-    "${accent(look, web_frame(tick))} $body${dim(look, tail)}"
+    "${mark(look, tick)} $body${dim(look, tail)}"
 }
 
 /// A diff with its added and removed lines coloured.
@@ -286,6 +299,11 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
         let model: str = rest[0..(rest.find(" ctx=") ?? rest.len())].trim().clone()
         return Shown { busy: if who == "brain" { "the brain is thinking · $model" } else { "$who is working · $model" } }
     }
+    // A model's server is being started: the busy row says which, and the newest line of its log.
+    if text.starts_with("wakes ") {
+        let rest: str = text[6..].trim().clone()
+        return Shown { busy: if who == "brain" { "waking the brain · $rest" } else { "waking the $who · $rest" } }
+    }
     if who == "brain" {
         let arrow: Option<u64> = try text.find(" -> ")
         if arrow is .Some(at) {
@@ -357,6 +375,43 @@ pub fn note_of(line: str) -> Option<Note> {
     .Some(Note { who, free, text })
 }
 
+/// Where the rest of a line goes when it is too long for one row. A row laid out in columns
+/// ("  hands  neutrino-2     NOT RUNNING: ...") continues under its last column, so the label
+/// and the name stay readable and a command in the text is not split at the left edge. A plain
+/// line continues under its own first letter. Columns are looked for in the first forty cells:
+/// two blanks later in a sentence are only two blanks.
+pub fn hang(line: str) -> u64 {
+    let lead: u64 = 0
+    while lead < line.len() && line.byte(lead) == ' ' { lead += 1 }
+    let at = lead
+    let i = lead
+    while i + 2 < line.len() && i < 40 {
+        if line.byte(i) != ' ' && line.byte(i + 1) == ' ' && line.byte(i + 2) == ' ' {
+            let j = i + 1
+            while j < line.len() && line.byte(j) == ' ' { j += 1 }
+            if j < line.len() && j <= 44 { at = j }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    at
+}
+
+/// One line as rows of at most `wide` cells: the first row as it is, the rest under `hang`.
+pub fn wrap_hung(line: str, wide: u64) -> Vec<str> {
+    let parts = wrap(line, wide)
+    if parts.len() < 2 { return parts }
+    let h = hang(line)
+    // Too little room beside the column: fall back to plain rows.
+    if h == 0 || h + 20 > wide { return parts }
+    let first: str = parts[0].clone()
+    let rest: str = std.text.trim_start(line[first.len()..]).clone()
+    let rows: Vec<str> = [first]
+    for part in wrap(rest, wide - h) { rows.push("${std.text.repeat(" ", h)}$part") }
+    rows
+}
+
 /// Ordinary output as rows that fit the screen. A block that shows a change gets its added and
 /// removed lines coloured.
 pub fn prose(look: Look, text: str) -> Vec<str> {
@@ -367,7 +422,7 @@ pub fn prose(look: Look, text: str) -> Vec<str> {
         if patch && (l.starts_with("+") || l.starts_with("-") || l.starts_with("@@")) {
             rows.push(diff(look, fit(l, wide)))
         } else {
-            for part in wrap(l, wide) { rows.push(part.clone()) }
+            for part in wrap_hung(l, wide) { rows.push(part.clone()) }
         }
     }
     rows
@@ -425,6 +480,12 @@ priv fn padded(s: str, width: u64) -> str {
 /// The opening panel: the web, the name, what this body is made of, and one line of help.
 /// On a screen too narrow for the web the facts stand alone under the plain name.
 pub fn banner(look: Look, version: str, facts: Vec<Fact>, foot: str) -> Vec<str> {
+    banner_at(look, version, facts, foot, 99)
+}
+
+/// The opening panel while its web is being spun: `age` is how far from the hub the threads
+/// have got, in half steps. From 9 on the web is whole.
+pub fn banner_at(look: Look, version: str, facts: Vec<Fact>, foot: str, age: u64) -> Vec<str> {
     let wide = std.num.max(look.width, 30)
     let art = wide >= 72
     let label_w: u64 = 0
@@ -454,9 +515,10 @@ pub fn banner(look: Look, version: str, facts: Vec<Fact>, foot: str) -> Vec<str>
     if !art { rows.push(" ${accent(look, bold(look, "octo"))} ${dim(look, version)}") }
     let n = if art { std.num.max(side.len(), 9) } else { side.len() }
     for i in 0..n {
-        let web = if !art { "  " } else if i < 9 { "${accent(look, WEB[i])}   " } else { std.text.repeat(" ", 20) }
+        let thread = if art && i < 9 { web_row(look, WEB[i], i, 9, 0, HEAT_STILL, age, MOVE_SPIN) } else { "" }
+        let web = if !art { "  " } else if i < 9 { "$thread   " } else { std.text.repeat(" ", 20) }
         let text = if i < side.len() { side[i].clone() } else { "" }
-        rows.push(if text.is_empty() && art { accent(look, if i < 9 { WEB[i] } else { "" }) } else { "$web$text" })
+        rows.push(if text.is_empty() && art { thread } else { "$web$text" })
     }
     if !foot.is_empty() {
         if art { rows.push("") }

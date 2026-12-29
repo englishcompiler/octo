@@ -162,3 +162,62 @@ test "long output keeps its start and its end" {
     assert ends("a\nb\nc", 2, 2) == "a\nb\nc"
     assert ends("1\n2\n3\n4\n5\n6\n7", 2, 1) == "1\n2\n[... 4 lines left out ...]\n7"
 }
+
+test "waking: the program a start line runs, and what a log says went wrong" {
+    assert start_program("splash serve --model a/b --port 8000") == "splash"
+    assert start_program("env OLLAMA_HOST=127.0.0.1:11434 ollama serve") == "ollama"
+    assert start_program("  nohup /opt/homebrew/bin/llama-server -m '/x/y.gguf' --port 8017") == "/opt/homebrew/bin/llama-server"
+    assert start_program("A=1 B=2 fermion serve neutrino-2") == "fermion" && start_program("") == "" && start_program("env A=1") == ""
+    assert program_kind("splash") == "splash" && program_kind("/opt/homebrew/bin/llama-server") == "llama" && program_kind("python3") == "" && program_kind("lms") == "lmstudio"
+    assert start_trouble("E srv start: couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 8021").contains("port")
+    assert start_trouble("nohup: splash: No such file or directory").contains("not installed")
+    assert start_trouble("error: failed to allocate 9.1 GiB").contains("memory")
+    assert start_trouble("error: model file /x/y.gguf does not exist").contains("not on this machine")
+    assert start_trouble("loading weights 41%") == "" && start_trouble("") == ""
+}
+
+test "the mouth: what is said aloud, and how a spoken yes or no is read" {
+    // A short answer is said whole; the marks of written text are left out.
+    assert spoken("**Done.** The note is saved.", 240) == "Done. The note is saved."
+    assert spoken("- milk is on the list\n- the note is saved", 240) == "milk is on the list the note is saved"
+    // Code and tables are for the eye. A long answer is cut at the end of a sentence.
+    assert spoken("Fixed it.\n```\nx = 1\n```\n| a | b |", 240) == "Fixed it."
+    let long = "The first thing is done. The second thing is done too. ${std.text.repeat("And then there is a great deal more to say about it. ", 8)}"
+    let cut = spoken(long, 80)
+    assert cut == "The first thing is done. The second thing is done too. The rest is on screen."
+    assert spoken("", 240) == ""
+    // A path, an address and a word in code marks are for the eye: their sentence is left out, and octo says so.
+    assert spoken("Milk is on the list. The file is at `/tmp/list.txt`.", 240) == "Milk is on the list. The rest is on screen."
+    assert spoken("I changed src/main.py and the tests pass. All 28 pass now.", 240) == "All 28 pass now. The rest is on screen."
+    assert spoken("See https://example.com/a for more.", 240) == "The answer is on screen."
+    assert for_the_eye("~/notes.txt") && for_the_eye("(./run.sh)") && for_the_eye("a/b/c") && for_the_eye("`x`")
+    // Ordinary words with a slash or a dot stay.
+    assert !for_the_eye("and/or") && !for_the_eye("1/2.") && !for_the_eye("3.5") && !for_the_eye("/") && !for_the_eye("report.txt")
+    assert spoken("Half of it, 1/2, is done and/or waiting.", 240) == "Half of it, 1/2, is done and/or waiting."
+    // Only a short, plain yes or no answers a question.
+    assert heard_answer("Yes.") is .Yes && heard_answer("yes, go ahead") is .Yes && heard_answer("Do it") is .Yes && heard_answer("sure") is .Yes
+    assert heard_answer("No, cancel that.") is .No && heard_answer("No") is .No && heard_answer("don't") is .No && heard_answer("Cancel that") is .No && heard_answer("stop") is .No
+    assert heard_answer("yes but first open the browser and look for flights") is .Other && heard_answer("") is .Other && heard_answer("maybe") is .Other
+    // A question is put into a sentence from what the person was shown.
+    let told = "A tentacle wants to act on your desktop, in Browser:\n  click \"Book now\"\n  Asked because \"book\" is on the control."
+    assert spoken_question(told) == "May I click Book now, in Browser? I ask because book is on the control. Say yes or no."
+    assert spoken_question("something else").contains("on screen")
+    // The words go into the command as one quoted piece: nothing in them is run.
+    assert mouth_fill("say {text}", "it's done; rm -rf x") == "say 'it'\\''s done; rm -rf x'"
+    assert peel_line("/r", "/p").contains("'/r/bin/sherpa-onnx-offline'") && peel_line("/r", "/p").contains("{wav}") && peel_line("/r", "/p").contains("awk '")
+    assert mouth_model_line("/r", "/v", "77").contains("{text}") && mouth_model_line("/r", "/v", "77").contains("--supertonic-vocoder='/v/vocoder.int8.onnx'")
+    // A silent clip is made again before anything is played, and the words appear once.
+    let line = mouth_model_line("/r", "/v", "77")
+    // The sound file carries this octo's number, and hushing looks for that number only.
+    assert line.contains("mktemp \"$${TMPDIR:-/tmp}/octo-say-77.XXXXXX\"")
+    assert mouth_hush_line("77").contains("pkill -f '/octo-say-77[.]'") && mouth_hush_line("77").contains("/octo-say-77[.]*; do")
+    // The line never holds the name it looks for, so the shell that runs it is not stopped by it.
+    assert !mouth_hush_line("77").contains("octo-say-77.") && !mouth_hush_line("77").contains("octo-say[.]")
+    // Whatever the number is given as, only digits reach the shell.
+    assert mouth_hush_line("7'; x; '7").contains("'/octo-say-77[.]'") && mouth_hush_line("").contains("octo-say-0[.]")
+    assert line.contains("! loud \"$$t\"; then voice") && line.contains("od -An -v -t d2 -j 44") && line.split("{text}").len() == 2
+    // What octo says at once is long enough for the voice model to say it every time.
+    for n in 0..4 { assert ack(n).split(" ").len() >= 5 }
+    assert ack(0) == "Okay, I am on it." && ack(5) == "Right, I will do that now."
+}
+

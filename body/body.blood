@@ -82,6 +82,10 @@ pub service Voice {
     /// How the model in this slot names a place in a picture: one of `octo.reflex.POINT_FORMS`.
     /// Empty when the slot has no model.
     fn manner(role: Role) -> str;
+    /// Give back the memory of the models that are not at work: every model server octo started
+    /// except the brain's is stopped, and starts again when its slot is next asked. Gives how
+    /// many were stopped.
+    fn shed() -> u64;
 }
 
 /// Looking at the project. Read-only by construction: there is no write here.

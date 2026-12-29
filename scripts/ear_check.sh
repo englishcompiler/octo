@@ -18,10 +18,12 @@ command -v python3 >/dev/null 2>&1 || { echo "ear check: python3 is not installe
 [ -x "$octo" ] || { echo "ear check: no binary at $octo (build it first)"; exit 1; }
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(cd "$(mktemp -d)" && pwd -P)"
+# What octo remembers between chats goes in a folder of this check's own.
+export XDG_STATE_HOME="$work/xdg-state"
 sock="octo-ear-$$"
 brain_pid=""
 t() { tmux -L "$sock" "$@"; }
-trap 't kill-server >/dev/null 2>&1 || true; [ -n "$brain_pid" ] && { kill "$brain_pid" 2>/dev/null; wait "$brain_pid" 2>/dev/null || true; }; rm -rf "$work"' EXIT
+trap 't kill-server >/dev/null 2>&1 || true; [ -n "$brain_pid" ] && { kill "$brain_pid" 2>/dev/null || true; wait "$brain_pid" 2>/dev/null || true; }; rm -rf "$work"' EXIT
 mkdir "$work/proj" "$work/say" "$work/tmp"
 printf 'one\ntwo\n' > "$work/proj/a.txt"
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"

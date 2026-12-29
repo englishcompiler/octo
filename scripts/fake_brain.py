@@ -16,9 +16,10 @@ words are in the latest request that names any of them:
 
 Everything a limb answered is written to a log, one line of plain text per result (a line
 break inside a result is shown as " / "), so a check can read what the brain was told.
-`scripts/desk_check.sh` and `scripts/ear_check.sh` use it.
+The system message goes to LOG.txt.system and the user messages to LOG.txt.user. `scripts/desk_check.sh` and `scripts/ear_check.sh` use it.
 
     fake_brain.py PORT SCRIPT.json LOG.txt        FAKE_BRAIN_DELAY=1.5 makes every answer slow
+                                                  FAKE_BRAIN_STARTS=FILE gets a line at each start
 """
 import json
 import os
@@ -30,20 +31,39 @@ port, script_path, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 with open(script_path) as f:
     SCRIPT = json.load(f)
 DELAY = float(os.environ.get("FAKE_BRAIN_DELAY", "0"))
+# A check that counts how often the brain was started gives a file to add a line to.
+if os.environ.get("FAKE_BRAIN_STARTS"):
+    with open(os.environ["FAKE_BRAIN_STARTS"], "a") as f:
+        f.write("start\n")
+
+
+# How many steps of each task have been given out. octo forgets the oldest turns of a long
+# conversation, so the calls still visible in a request can be fewer than the steps taken: a
+# brain that counted only those would lose its place and repeat itself.
+SERVED = {}
+
+
+def place(key, seen):
+    """Which step comes next for the task `key`, when `seen` calls are visible in the request."""
+    if seen == 0:
+        SERVED[key] = 0          # a task that has just been given
+    made = max(seen, SERVED.get(key, 0))
+    SERVED[key] = made + 1
+    return made
 
 
 def steps_for(msgs):
     """The steps to follow, and how many of them this conversation has already taken."""
     calls = lambda part: sum(len(m.get("tool_calls") or []) for m in part if m.get("role") == "assistant")
     if isinstance(SCRIPT, list):
-        return SCRIPT, calls(msgs)
+        return SCRIPT, place("list", calls(msgs))
     for i in range(len(msgs) - 1, -1, -1):
         if msgs[i].get("role") != "user":
             continue
         said = str(msgs[i].get("content") or "").lower()
-        for task in SCRIPT.get("tasks", []):
+        for n, task in enumerate(SCRIPT.get("tasks", [])):
             if task["when"].lower() in said:
-                return task["steps"], calls(msgs[i + 1:])
+                return task["steps"], place(n, calls(msgs[i + 1:]))
     return [], 0
 
 
@@ -69,6 +89,13 @@ class Brain(BaseHTTPRequestHandler):
         steps, made = steps_for(msgs)
         if DELAY:
             time.sleep(DELAY)
+        # What the brain was given before any work: kept beside the log, for checks that ask
+        # what a conversation starts out knowing.
+        with open(log_path + ".system", "w") as f:
+            f.write("\n".join(str(m.get("content", "")) for m in msgs if m.get("role") == "system"))
+        # What the person's side of the conversation holds, for checks that ask what reached the brain.
+        with open(log_path + ".user", "w") as f:
+            f.write("\n".join(str(m.get("content", "")) for m in msgs if m.get("role") == "user"))
         results = [m.get("content", "") for m in msgs if m.get("role") == "tool"]
         with open(log_path, "w") as f:
             for r in results:

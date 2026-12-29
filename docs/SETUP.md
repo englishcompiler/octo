@@ -1,0 +1,188 @@
+# Install, setup and models
+
+How octo gets onto a machine, how it builds its body from the models it finds there, and how to move from an older version.
+
+[Back to the README](../README.md)
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/englishcompiler/octo/main/install.sh | sh
+```
+
+The installer does three things and nothing else:
+
+1. downloads the ready-made `octo` for your system from the latest release and checks it against
+   its published checksum (it refuses to install a file that does not match);
+2. puts it in `~/.local/bin` (set `OCTO_BIN_DIR` for another folder);
+3. runs `octo setup`, described below. `OCTO_NO_SETUP=1` skips that.
+
+| System | What you get |
+|---|---|
+| macOS 15 or newer on Apple Silicon | The ready-made program. Nothing else is needed. |
+| Anything else | The installer builds octo from source, which needs the [Blood](https://github.com/anomalyco/blood) toolchain, version **0.0.25**. Blood is a young, pre-alpha language; the version is pinned because a newer one may not compile this code. Only macOS on Apple Silicon has been tested. |
+
+**Linux.** Install Blood 0.0.25 first; the installer then builds octo. Models come from
+llama.cpp, Ollama or LM Studio. For computer use, install DeskDive yourself and give octo three
+lines in `[desk]`: how to bring an app to the front (`open`), how to open an address (`go`) and
+how to list the apps (`apps`). Voice needs `ffmpeg` with PulseAudio; `octo voice install` knows
+the speech runtime for x86_64 and arm64. None of this has been run on Linux by the author.
+There is no ready-made Linux program yet: building one on a Mac was tried for x86_64 and arm64
+with Blood 0.0.25 and stops at the link step, so it has to be built on Linux itself.
+
+**Windows.** Use WSL2 and follow the Linux notes: coding work and questions need nothing else.
+A model server on the Windows side works too, by its address in `[models]`. Computer use does
+not work from WSL2, because it cannot see the Windows desktop, and voice needs sound to reach
+WSL2 (WSLg). There is no native Windows build, because Blood has none.
+
+To remove octo: delete `~/.local/bin/octo`, `~/.config/octo` (the config),
+`~/.local/state/octo` (server logs, and the names of apps that opened) and `~/.local/share/octo`
+(the ear, the eye and the speech models),
+plus `~/.local/bin/deskdive` and `~/.local/bin/tinyasr-cli` if you installed computer use or
+voice. Models belong to their runtimes and stay where those keep them.
+
+### Coming from 0.5.0
+
+Nothing you have set up changes, and nothing new is switched on by itself.
+
+- **`octo` wakes the body when the chat opens** and says of each part whether it answers, is
+  waking, sleeps until needed, or cannot start and why. Before, the first task found that out.
+- **`octo voice install`** adds a sharper ear for English (Peel Listen) and a voice
+  (Supertonic), 230 MB together. **`/handsfree`** then puts the tentacles, auto mode, the ear
+  and spoken answers together. See [Voice](VOICE.md).
+- **In auto mode fewer steps ask.** A step your own request names (save, print, paste) goes
+  ahead, and so does a click found by sight on a control the desktop tool lists. Sending,
+  paying, removing and signing in ask as before. `[desk] ask = "always"` brings every question
+  back.
+- **Model servers rest.** After ten minutes unused in a chat, octo stops the servers it started
+  and starts them again on your next request (`[limits] rest_minutes`, `/rest`).
+- The brain is now told the names of the apps on the machine, and octo keeps the names of apps
+  that opened in `~/.local/state/octo/`. Names only.
+
+### Coming from 0.4.0
+
+Nothing you have set up changes. What is new is optional:
+
+- `octo eye install` gives the tentacles [sight](DESKTOP.md#sight-an-eye-for-the-window): a 1.0 GB model
+  that finds buttons an app does not name. Without it they work as before, by name only.
+- A model you put in the `tentacle_see` slot yourself can say how it names a place
+  (`point = "share"`, `"point_2d"` or `"xy"` in its `[models]` table). The default is what
+  0.4.0 expected.
+- octo now waits for a model server that is still loading before it asks the first question.
+
+Three faults are fixed. A command line or a goal with a character longer than one byte (a
+dash, an accented letter, a curly quote) stopped octo outright: the scan of a shell line, the
+reading of a goal and the cleaning of pasted text each cut text inside such a character. A web
+address opened while the tentacles were in an app that is not a browser left them looking at
+that app, not at the browser. And a click on a control without a name could go to a piece of
+text that merely held the same sign (a display reading "17" for the "7" key): by name it now
+goes only to a control that is pressed, or to a name that is exactly the words.
+
+### Coming from 0.3.0
+
+Install 0.4.0 the same way. Three things read differently:
+
+- `/listen` now keeps the ear open, on a screen of its own: the words show as you speak, and a
+  heard task is sent on your yes ("send it", or Enter). The old behaviour, one task into the
+  input line, is `/listen once`.
+- `/desk` in a chat opens the ear too when it is ready (`[ear] with_desk = false` turns that
+  off), and in auto mode the tentacles no longer ask before routine steps.
+- `[desk] ask = true` and `ask = false` are still read: they mean `"always"` and `"never"`.
+
+### Coming from 0.2.0
+
+Until 0.2.0 the project was called dr-octo and kept its files under that name. Install the
+current version the same way as above, then move the three folders (skip any you do not have):
+
+```sh
+mv ~/.config/dr-octo      ~/.config/octo        # the config
+mv ~/.local/state/dr-octo ~/.local/state/octo   # server logs
+mv ~/.local/share/dr-octo ~/.local/share/octo   # the transcriber's files
+```
+
+Or leave them and let the first `octo` build the body again: it asks one question. The old
+address of the repository still leads here.
+
+From a checkout:
+
+```sh
+git clone https://github.com/englishcompiler/octo && cd octo
+blood test                          # the test suite, no models needed
+blood build octo.main.main -o octo  # one small binary
+sh scripts/anatomy.sh               # checks that no part reaches past its limits
+```
+
+## Setup: one question
+
+You do not have to run anything: the first `octo` on a machine notices there is no body yet and
+offers to build one.
+
+<p align="center">
+  <img src="media/setup.png" width="860" alt="Setup in five steps on one thread: install with one line, type octo, it looks at the runtimes, models and memory on the machine, it asks one question, and it proves the brain with one real start before writing the config. A branch from the third step: with no model on the machine, octo names one that fits and asks once more before downloading it.">
+</p>
+
+<p align="center">
+  <img src="media/first-run.png" width="860" alt="The first screen on a new machine: no brain yet, and the question whether to build a body now">
+</p>
+
+Saying yes runs `octo setup` (which is also a command of its own, and `/setup` inside the chat).
+It looks at the machine and writes `~/.config/octo/octo.toml`. It:
+
+1. reads the memory and free disk;
+2. finds the model runtimes that are installed (Splash, Fermion, apfel, Ollama, LM Studio);
+3. finds the models already on disk, with their real sizes, and the servers already answering;
+4. proposes a body from the models that fit the memory, and says why it chose each;
+5. asks **one question**: build this body?
+6. starts the brain's model once to check that it answers, that it can call tools (a brain must),
+   and how wide its context window really is on this machine;
+7. writes the config, keeping any earlier one as a `.bak` copy.
+
+Run it again whenever you add or remove a model: choices you already made are kept while those
+models are still there. `octo setup --yes` does not ask.
+
+```
+proposed body
+  brain: <model> (<runtime>, <size>)
+      the largest model that fits on a runtime that can free memory without restarting
+  hands: <model> (<runtime>, <size>)
+      the largest fitting model on another runtime; octo starts it when a hand works
+  legs: <model> (<runtime>)
+      small enough to stay loaded next to a large model   (or none: reflex only)
+```
+
+The first start of a model can take a while: some runtimes fetch a small helper file of their
+own the first time they serve it. octo shows the runtime's latest line every twenty seconds
+while it waits, so you can see what is happening.
+
+**On a machine with no model that can be a brain**, setup names the model it suggests for that
+much memory, with its download size, and asks one question: get it now? A yes downloads it
+(a line each minute says how far it is), tests it, and writes the config, so the machine goes
+from nothing to a working body in that one run. A no changes nothing. If the runtime itself is
+missing, setup shows the one-line command that installs it and asks before running it.
+`--yes` never downloads a model: only your own yes does, or naming the model with
+`octo setup --get MODEL`. Run that same command again to carry on a download that was cut short.
+
+*Tested so far with a stand-in runtime that imitates a slow download; a real first-time download
+through this path has not been run yet.*
+
+**How "fits" is decided.** A model fits when its weights × 1.15 + 1 GB is at most 70% of the
+machine's memory, and it is *heavy* when that is more than a quarter of the memory. octo never
+has two heavy models loaded at once. `/models` shows the table for your machine.
+
+| Runtime | Models it serves | octo starts it | Tested here |
+|---|---|---|---|
+| Splash | GGUF and MLX models from Hugging Face | yes; it can free memory without stopping | yes |
+| Fermion | the Neutrino models | yes | yes |
+| apfel | the small model built into macOS 26 | yes | yes |
+| Ollama | models pulled with `ollama pull` | yes | **no**: written from its documentation |
+| LM Studio | models downloaded in LM Studio | no: start its server yourself | **no** |
+| anything else | any server with an OpenAI-style `/v1/chat/completions` | no: setup finds it if it is answering on port 8000, 8001, 8080, 1234 or 11434 | |
+
+**You do not have to start anything.** When a task needs a model whose server is not running,
+octo starts it, and stops it again when the task ends. To keep the brain loaded between tasks:
+
+| In the chat | From the shell | What it does |
+|---|---|---|
+| `/up` | `octo up` | Start the body's servers now (large models one at a time: the hands' model waits). |
+| `/ps` | `octo ps` | Which models answer, who started them, how much memory their processes hold. |
+| `/down` | `octo down` | Stop the servers that octo started and left running (by `up`, or by a brain test that was cut off), and only those. |

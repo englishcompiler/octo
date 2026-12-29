@@ -128,6 +128,7 @@ pub fn install_line(kind: str, os: str) -> str {
     if kind == "apfel" && os == "macos" { return "brew install apfel" }
     if kind == "ollama" && os == "macos" { return "brew install ollama" }
     if kind == "ollama" && os == "linux" { return "curl -fsSL https://ollama.com/install.sh | sh" }
+    if kind == "llama" && os == "macos" { return "brew install llama.cpp" }
     ""
 }
 

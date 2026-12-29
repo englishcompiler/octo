@@ -102,7 +102,7 @@ test "no turn starts while memory is short" {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
-        assert out.text == "stopped by the spine: free memory stayed under 15%"
+        assert out.text.starts_with("stopped by the spine: free memory stayed under 15%")
         assert out.turns == 0 && octo.body.ScriptCtrl.asked().len() == 0
     }
 }
@@ -149,3 +149,87 @@ test "a brain that only looks at a project with nothing failing is told to write
         assert octo.body.ScriptCtrl.asked()[1].contains("3 turns remain. If you know one cause, fix it now with hand_write")
     }
 }
+
+test "an answer about the desktop is sent back once when the last step was not looked at" {
+    let screen = "app \"com.example.notes\"\n[0] window \"Notes\"\n  [4] button \"Save\""
+    // A step that was carried out comes back with the screen as it is then: the brain has seen
+    // what it did, and may answer at once.
+    let good: Vec<str> = [
+        calls("tentacle_act", "{\"action\":\"click \\\"Save\\\"\"}"),
+        calls("answer", "{\"text\":\"Saved.\"}"),
+    ]
+    provide { octo.body.Voice.Script(good), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen) } {
+        let mind = octo.brain.Mind.new("you are the brain", "save the note")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.answer == "Saved." && out.turns == 2 && out.pushbacks == 0
+        // What the brain was given holds the step and the screen after it.
+        assert mind.msgs[3].content.contains("click \"Save\"") && mind.msgs[3].content.contains("${octo.reflex.SCREEN_NOW}app \"com.example.notes\"") && mind.msgs[3].kind == "look"
+    }
+    // When the screen could not be read after the step, an answer would be a guess: it is sent
+    // back once, the brain looks, and answers again.
+    let script: Vec<str> = [
+        calls("tentacle_act", "{\"action\":\"press cmd+s\"}"),
+        calls("answer", "{\"text\":\"Saved.\"}"),
+        calls("tentacle_see", "{\"question\":\"\"}"),
+        calls("answer", "{\"text\":\"The note is saved.\"}"),
+    ]
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake("") } {
+        let mind = octo.brain.Mind.new("you are the brain", "save the note")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.done && out.answered && out.answer == "The note is saved." && out.turns == 4 && out.pushbacks == 1
+    }
+    let refused: Vec<str> = [
+        calls("tentacle_act", "{\"action\":\"click \\\"Erase everything\\\"\"}"),
+        calls("answer", "{\"text\":\"It was not allowed.\"}"),
+    ]
+    provide { octo.body.Voice.Script(refused), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen) } {
+        let mind = octo.brain.Mind.new("you are the brain", "erase it")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.answer == "It was not allowed." && out.turns == 2 && out.pushbacks == 0
+    }
+    // The rule that decides it.
+    assert octo.reflex.step_carried("click \"Save\"", "click \"Save\"\ndone on button \"Save\".") && !octo.reflex.step_carried("wait 2", "waited 2 s")
+    assert !octo.reflex.step_carried("click \"X\"", "refused by the gate: the person said no") && !octo.reflex.step_carried("click \"X\"", "nothing was clicked: no control")
+}
+
+test "short memory before the brain's turn: idle models are given back before the spine waits or stops" {
+    // With memory to spare nothing is taken from anyone.
+    provide { octo.body.Voice.Script([calls("answer", "{\"text\":\"ok\"}")]), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake("") } {
+        let mind = octo.brain.Mind.new("you are the brain", "say ok")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.answered && octo.body.ScriptCtrl.sheds() == 0
+    }
+    // Memory that stays short ends the task, and only after the other models were asked to let go.
+    provide { octo.body.Voice.Script([calls("answer", "{\"text\":\"ok\"}")]), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved, octo.body.Desk.Fake("") } {
+        let mind = octo.brain.Mind.new("you are the brain", "say ok")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert !out.done && out.text.starts_with("stopped by the spine: free memory stayed under 15%") && out.text.contains("nothing of octo's left to stop")
+        assert octo.body.ScriptCtrl.sheds() == 1 && out.turns == 0
+    }
+}
+
+test "a control the eye could not find twice is not looked for a third time" {
+    // The screen names no control "0", and this body has no sight: each try ends in "nothing was clicked".
+    let screen = "app \"com.example.keypad\"\n[0] window \"Keypad\"\n(16 more controls have no name: they cannot be clicked by name)"
+    let script: Vec<str> = [
+        calls("tentacle_act", "{\"action\":\"click \\\"0\\\"\"}"),
+        calls("tentacle_act", "{\"action\":\"click \\\"0\\\" 2\"}"),
+        calls("tentacle_act", "{\"action\":\"double click \\\"0\\\"\"}"),
+        calls("answer", "{\"text\":\"The 0 key could not be pressed.\"}"),
+    ]
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen) } {
+        let mind = octo.brain.Mind.new("you are the brain", "press 0")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.answered && out.turns == 4
+        // The first two tries reached the limb; the third was answered by the spine.
+        assert mind.msgs[3].content.starts_with("nothing was clicked: ") && mind.msgs[5].content.starts_with("nothing was clicked: ")
+        assert mind.msgs[7].content.starts_with("nothing was clicked, and it was not looked for again: \"0\" was looked for by sight 2 times") && mind.msgs[7].content.contains("press 0")
+    }
+}
+

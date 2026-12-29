@@ -19,8 +19,10 @@ name and two buttons share a name; after an address is opened it shows a results
 is a calculator whose sixteen keys carry a sign and no name, the way many real apps list their
 buttons: they can be clicked only by sight. For that scene, and only for it, the stand-in hands
 out pictures (the drawn window in `keypad/`, and a close-up of the one key a look is centred on).
-`desk` is a desktop with three of those apps on it, Notes, Browser and Keypad: the window in
-front is the one that was opened last (`[desk] open = ".../fake_desk.py open {app}"`).
+`desk` is a desktop with eight apps on it: Notes, Browser and Keypad, and five everyday ones
+(Mail, Files, Reminders, Settings, Music) with fields to fill, buttons that send, remove and
+switch things, and a few lines of text that say what state each is in. The window in front is
+the one that was opened last (`[desk] open = ".../fake_desk.py open {app}"`).
 
 What "happens" is kept in a small state file, because octo starts the tool anew for every
 look and every action.
@@ -139,8 +141,14 @@ KEYS = ["7", "8", "9", "÷", "4", "5", "6", "×", "1", "2", "3", "−", "C", "0"
 KEYPAD = (300, 120, 400, 500)  # the keypad's window on the pretend desktop
 
 
+# With FAKE_DESK_DRIFT=N the keys slide half a key to the right once the controls have been read
+# N times: a window that changes between the look a click was planned on and the click itself.
+DRIFT = int(os.environ.get("FAKE_DESK_DRIFT", "0") or 0)
+MOVED = [False]
+
+
 def key_box(i):
-    return (KEYPAD[0] + 20 + (i % 4) * 92, KEYPAD[1] + 120 + (i // 4) * 92, 84, 84)
+    return (KEYPAD[0] + 20 + (i % 4) * 92 + (46 if MOVED[0] else 0), KEYPAD[1] + 120 + (i // 4) * 92, 84, 84)
 
 
 def keypad_nodes(state):
@@ -183,6 +191,10 @@ def work_out(text):
     return int(total) if total == int(total) else round(total, 6)
 
 
+# What the keyboard's keys are on the keypad.
+KEYBOARD = dict([(str(d), str(d)) for d in range(10)] + [("+", "+"), ("-", "−"), ("*", "×"), ("/", "÷"), ("=", "="), ("c", "C")])
+
+
 def keypad_press(state, key):
     """What a key does: digits and signs join the display, C empties it, = works the sum out."""
     state["keys"].append(key)
@@ -215,7 +227,123 @@ def keypad_picture(roi):
         return ""
 
 
-APPS = {"notes": "notes", "browser": "browser", "keypad": "keypad"}
+APPS = {"notes": "notes", "browser": "browser", "keypad": "keypad", "mail": "mail", "files": "files",
+        "reminders": "reminders", "settings": "settings", "music": "music"}
+
+
+def office(state):
+    """What the everyday apps hold. Made the first time it is asked for."""
+    return state.setdefault("office", {
+        "mail": {"to": "", "subject": "", "body": "", "sent": [], "discarded": 0},
+        "files": {"names": ["report.txt", "notes-old.txt", "photo.png"], "picked": "", "newname": "", "trash": [], "emptied": 0},
+        "reminders": {"new": "", "items": ["call the bank"]},
+        "settings": {"Wi-Fi": True, "Bluetooth": False, "Dark mode": False, "Do Not Disturb": False, "password": "", "signed_in": False},
+        "music": {"playing": False, "track": 1},
+    })
+
+
+def rows(title, items):
+    """A window with its controls one under the other. `items` are (role, name) pairs."""
+    nodes = [{"id": 0, "role": "AXWindow", "name": title, "parent": None, "at": (150, 60, 700, 680)}]
+    y = 90
+    for i, (role, name) in enumerate(items):
+        tall = 160 if role == "AXTextArea" else 34
+        nodes.append({"id": i + 1, "role": role, "name": name, "parent": 0, "at": (180, y, 640, tall)})
+        y += tall + 10
+    return nodes
+
+
+def mail_nodes(state):
+    m = office(state)["mail"]
+    last = m["sent"][-1] if m["sent"] else None
+    return "Mail", rows("Mail: new message", [
+        ("AXTextField", "To"), ("AXTextField", "Subject"), ("AXTextArea", "Message"),
+        ("AXButton", "Send"), ("AXButton", "Discard draft"),
+        ("AXStaticText", "Draft to: %s" % (m["to"] or "nobody yet")),
+        ("AXStaticText", "Draft subject: %s" % (m["subject"] or "none")),
+        ("AXStaticText", "Sent: %d message%s" % (len(m["sent"]), "" if len(m["sent"]) == 1 else "s")),
+        ("AXStaticText", "Last sent to: %s" % (last["to"] if last else "nobody")),
+    ])
+
+
+def files_nodes(state):
+    f = office(state)["files"]
+    return "Files", rows("Files: Documents", [("AXButton", n) for n in f["names"]] + [
+        ("AXStaticText", "Selected: %s" % (f["picked"] or "nothing")),
+        ("AXTextField", "New name"), ("AXButton", "Rename"), ("AXButton", "Move to Trash"), ("AXButton", "Empty Trash"),
+        ("AXStaticText", "In the trash: %s" % (", ".join(f["trash"]) or "nothing")),
+    ])
+
+
+def reminders_nodes(state):
+    r = office(state)["reminders"]
+    return "Reminders", rows("Reminders", [("AXTextField", "New reminder"), ("AXButton", "Add")] +
+                             [("AXStaticText", "Reminder: %s" % item) for item in r["items"]])
+
+
+def settings_nodes(state):
+    st = office(state)["settings"]
+    items = []
+    for name in ("Wi-Fi", "Bluetooth", "Dark mode", "Do Not Disturb"):
+        items += [("AXCheckBox", name), ("AXStaticText", "%s is %s" % (name, "on" if st[name] else "off"))]
+    items += [("AXSecureTextField", "Password"), ("AXButton", "Sign in"),
+              ("AXStaticText", "Signed in" if st["signed_in"] else "Not signed in")]
+    return "Settings", rows("Settings", items)
+
+
+def music_nodes(state):
+    m = office(state)["music"]
+    return "Music", rows("Music", [("AXButton", "Play"), ("AXButton", "Pause"), ("AXButton", "Next"),
+                                   ("AXStaticText", "%s: Track %d" % ("Now playing" if m["playing"] else "Paused", m["track"]))])
+
+
+OFFICE = {"mail": mail_nodes, "files": files_nodes, "reminders": reminders_nodes, "settings": settings_nodes, "music": music_nodes}
+FIELDS = {("mail", "to"): "to", ("mail", "subject"): "subject", ("mail", "message"): "body", ("files", "new name"): "newname",
+          ("reminders", "new reminder"): "new", ("settings", "password"): "password"}
+
+
+def office_click(state, app, role, name):
+    """What a click does in one of the everyday apps. `name` is the control's name in lower case."""
+    o = office(state)[app]
+    if (app, name) in FIELDS:
+        state["focus"] = "%s.%s" % (app, FIELDS[(app, name)])
+    elif app == "mail" and name == "send":
+        if o["to"]:
+            o["sent"].append({"to": o["to"], "subject": o["subject"], "body": o["body"]})
+            o["to"] = o["subject"] = o["body"] = ""
+    elif app == "mail" and name == "discard draft":
+        o["to"] = o["subject"] = o["body"] = ""
+        o["discarded"] += 1
+    elif app == "files" and name == "rename":
+        if o["picked"] in o["names"] and o["newname"]:
+            o["names"][o["names"].index(o["picked"])] = o["newname"]
+            o["picked"], o["newname"] = o["newname"], ""
+    elif app == "files" and name == "move to trash":
+        if o["picked"] in o["names"]:
+            o["names"].remove(o["picked"])
+            o["trash"].append(o["picked"])
+            o["picked"] = ""
+    elif app == "files" and name == "empty trash":
+        o["trash"] = []
+        o["emptied"] += 1
+    elif app == "files":
+        for n in o["names"]:
+            if n.lower() == name:
+                o["picked"] = n
+    elif app == "reminders" and name == "add":
+        if o["new"].strip():
+            o["items"].append(o["new"].strip())
+            o["new"] = ""
+    elif app == "settings" and name == "sign in":
+        o["signed_in"] = bool(o["password"])
+    elif app == "settings":
+        for key in ("Wi-Fi", "Bluetooth", "Dark mode", "Do Not Disturb"):
+            if key.lower() == name:
+                o[key] = not o[key]
+    elif app == "music" and name in ("play", "pause"):
+        o["playing"] = name == "play"
+    elif app == "music" and name == "next":
+        o["track"] += 1
 
 
 def scene_of(state):
@@ -229,6 +357,8 @@ def scene_nodes(state):
     scene = scene_of(state)
     if scene == "empty":
         return "Desktop", [{"id": 0, "role": "AXWindow", "name": "Desktop", "parent": None, "at": (0, 0, DESK[0], DESK[1])}]
+    if scene in OFFICE:
+        return OFFICE[scene](state)
     if scene == "keypad":
         return keypad_nodes(state)
     if scene == "browser":
@@ -289,7 +419,10 @@ def act(state, action):
     state["actions"].append(action)
     if kind == "text":
         # Text goes to the field that was clicked last. With none clicked it goes nowhere.
-        if state["focus"] == "note":
+        if state["focus"] and "." in str(state["focus"]):
+            app, field = state["focus"].split(".", 1)
+            office(state)[app][field] += body
+        elif state["focus"] == "note":
             state["note"] += body
             state["saved"] = False
         elif state["focus"] == "address":
@@ -308,6 +441,13 @@ def act(state, action):
                 state["focus"] = None
             elif state["focus"] == "note":
                 state["note"] += "\n"
+            elif state["focus"] == "reminders.new":
+                office_click(state, "reminders", "AXButton", "add")
+            elif state["focus"] == "mail.body":
+                office(state)["mail"]["body"] += "\n"
+        elif scene_of(state) == "keypad" and len(body.get("chord", [])) == 1 and str(body["chord"][0]).lower() in KEYBOARD:
+            # A calculator takes the keyboard too: one digit or one sign of a sum.
+            keypad_press(state, KEYBOARD[str(body["chord"][0]).lower()])
         elif scene_of(state).startswith("vault") and [str(k).lower() for k in body.get("chord", [])] == ["cmd", "n"]:
             # A new note: the cursor is in its title, whether or not the app shows its controls.
             state["notes"] += 1
@@ -317,7 +457,9 @@ def act(state, action):
     if kind == "click":
         node, role, name = control_at(state, body.get("target", {}).get("point") or {})
         state["focus"] = None
-        if scene_of(state) == "keypad" and node is not None and 10 <= node < 10 + len(KEYS):
+        if scene_of(state) in OFFICE:
+            office_click(state, scene_of(state), role, name)
+        elif scene_of(state) == "keypad" and node is not None and 10 <= node < 10 + len(KEYS):
             keypad_press(state, KEYS[node - 10])
         elif role in ("AXTextArea", "AXTextField"):
             state["focus"] = {"note": "note", "note title": "title", "note body": "body"}.get(name, "address")
@@ -380,6 +522,10 @@ def serve():
                     # The real tool, without its overlay, gives text only after one capture.
                     refuse(msg_id, "Host unavailable: semantic_only unavailable")
                 else:
+                    if DRIFT > 0:
+                        state["reads"] = state.get("reads", 0) + 1
+                        MOVED[0] = state["reads"] > DRIFT
+                        save(state)
                     reply(msg_id, json.dumps(screen(state)))
             elif name == "desktop_act" and not captured:
                 refuse(msg_id, "Observe before a scoped action")
@@ -398,6 +544,7 @@ def serve():
                 save(state)
                 reply(msg_id, json.dumps({"request_id": args.get("request_id"), "state": {"refused": "entry_evidence_required"}}), error=True)
             elif name == "desktop_act":
+                MOVED[0] = DRIFT > 0 and state.get("reads", 0) > DRIFT
                 done = act(state, args.get("action", {}))
                 save(state)
                 reply(msg_id, json.dumps(done))
@@ -421,12 +568,17 @@ def main():
         state["actions"].append({"go": sys.argv[2]})
         save(state)
         return
+    if len(sys.argv) >= 2 and sys.argv[1] == "apps":
+        # `[desk] apps = "fake_desk.py apps"`: the names of the apps this desk has, one a line.
+        for name in (["Notes", "Browser", "Keypad", "Mail", "Files", "Reminders", "Settings", "Music"] if SCENE == "desk" else []):
+            print(name)
+        return
     if len(sys.argv) >= 3 and sys.argv[1] == "open":
         # `[desk] open = "fake_desk.py open {app}"`: on the `desk` the app comes to the front.
         # An app the desk does not have cannot be opened, as on a real machine.
         name = " ".join(sys.argv[2:])
         if SCENE == "desk" and name.lower() not in APPS:
-            print("there is no app called \"%s\" on this desk (it has Notes, Browser and Keypad)" % name)
+            print("there is no app called \"%s\" on this desk (it has Notes, Browser, Keypad, Mail, Files, Reminders, Settings and Music)" % name)
             sys.exit(1)
         state = load()
         # Bringing the app that is in front to the front again leaves its cursor where it was.

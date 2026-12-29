@@ -1,0 +1,56 @@
+/// Waking the body: what a model's start command runs, and what its log says went wrong, in
+/// words a person can act on. Pure text work; nothing here starts or reads anything.
+namespace octo.reflex
+
+/// The program a start command runs: its first word that is not `env`, not a `NAME=value`
+/// setting and not `nohup`. Empty for an empty command.
+pub fn start_program(start: str) -> str {
+    for w in start.trim().split(" ") {
+        let word: str = w.trim().clone()
+        if word.is_empty() || word == "env" || word == "nohup" || word == "exec" || word.starts_with("-") { continue }
+        // A setting before the program: NAME=value, with no slash before the equals sign.
+        let eq: Option<u64> = try word.find("=")
+        if eq is .Some(at) {
+            if !word[0..at].contains("/") { continue }
+        }
+        return word
+    }
+    ""
+}
+
+/// The runtime a program belongs to, as octo's model manager names it. Empty when unknown.
+pub fn program_kind(program: str) -> str {
+    let base: str = match try program.rfind("/") {
+        .Ok(at) => program[at + 1..].clone(),
+        .Err(_) => program.clone(),
+    }
+    if base == "splash" || base == "fermion" || base == "apfel" || base == "ollama" { return base }
+    if base == "llama-server" { return "llama" }
+    if base == "lms" { return "lmstudio" }
+    ""
+}
+
+/// Why a server did not come up, read from the end of its log. Empty when the log does not say
+/// in a way this knows; the person is then shown the log's last line and where the log is.
+pub fn start_trouble(log_tail: str) -> str {
+    let low = std.text.lower(log_tail)
+    if low.contains("address already in use") || low.contains("couldn't bind") || low.contains("could not bind") || low.contains("eaddrinuse") {
+        return "another program already uses its port. Stop that program, or give this model another port in its url and start line"
+    }
+    if low.contains("command not found") || low.contains("no such file or directory") && low.contains("nohup") {
+        return "the program its start line names is not installed"
+    }
+    if low.contains("out of memory") || low.contains("failed to allocate") || low.contains("cannot allocate") || low.contains("insufficient memory") {
+        return "there was not enough free memory for it. Close other apps, or choose a smaller model with /models"
+    }
+    if low.contains("no such file") || low.contains("does not exist") || low.contains("not found") && low.contains("model") {
+        return "a file or model its start line names is not on this machine"
+    }
+    if low.contains("401") || low.contains("unauthorized") || low.contains("gated") {
+        return "the place its model comes from asked for a sign-in"
+    }
+    if low.contains("network") || low.contains("could not resolve") || low.contains("connection refused") || low.contains("timed out") {
+        return "it could not reach the network, which it needs the first time to fetch its model"
+    }
+    ""
+}

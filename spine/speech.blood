@@ -1,0 +1,118 @@
+/// Speech: the one small runtime that gives octo a better ear for English and a mouth. It is a
+/// separate open-source program (sherpa-onnx, Apache-2.0), fetched on request with
+/// `octo voice install`, pinned to one release and checked against its checksum, together with
+/// two small models: Peel Listen 1 (speech to text) and Supertonic (text to speech).
+/// Nothing here is a part of the body, and no model can call it: the ear is opened and the
+/// mouth is used by the chat only.
+namespace octo.spine
+
+pub const SPEECH_VERSION: str = "2.0.4"
+pub const SPEECH_BASE: str = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+
+/// The runtime's archive for a system, and its checksum. Empty for a system it has none for.
+pub fn speech_asset(os: str, arch: str) -> (str, str) {
+    if os == "Darwin" && arch == "arm64" { return ("sherpa-onnx-v2.0.4-onnxruntime-1.28.2-osx-arm64-shared.tar.bz2", "1d3676c4e28349fa9dd67ebda44f1b34710d4ba41427ef4ce11df4595f177fb2") }
+    if os == "Darwin" && arch == "x86_64" { return ("sherpa-onnx-v2.0.4-osx-x64-shared.tar.bz2", "c4b5c47486516affccd26200e14dd0c4553fee1e8239bce901dac4e9948d7bf5") }
+    if os == "Linux" && arch == "x86_64" { return ("sherpa-onnx-v2.0.4-linux-x64-shared.tar.bz2", "941e4d2617bd6cc7a57c0b5db13d1066cecaf1972c500e885bbfd754d441f4d0") }
+    if os == "Linux" && (arch == "aarch64" || arch == "arm64") { return ("sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2", "e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e") }
+    ("", "")
+}
+
+/// The voice: Supertonic (MIT), 85 MB, in the form the runtime reads.
+pub const MOUTH_FILE: str = "sherpa-onnx-supertonic-tts-int8-2026-03-06.tar.bz2"
+pub const MOUTH_SUM: str = "8c74359f63edd5045d47747f65331f0f6dbcbc91d7e898dd756d631295fe3259"
+pub const MOUTH_FOLDER: str = "sherpa-onnx-supertonic-tts-int8-2026-03-06"
+
+/// The ear for English: Peel Listen 1 (Apache-2.0), 46 MB, at one pinned commit.
+pub const PEEL_BASE: str = "https://huggingface.co/BananaPeelLabs/peel-listen-1/resolve/e0b0d515b74bdc63f7ca8dd63a95493038d35392/46mb"
+pub const PEEL_FILES: [str; 4] = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
+pub const PEEL_SUMS: [str; 4] = ["94665f39ec3bd5b4d25e01e2054250539d0ec85cf265872dc2a5ae8f68b8c9cd", "f53683efaa6e639af378234700859c0d3066d7ed769ca6fab170282b6ed5215d", "da05c1ba57f9959ff00f2460be7afda188c166d40380ffa6e7901536310c46ae", "a238b7a0fa67aa6be998ca13dd129d69c50639970583e32232dd149e5448210a"]
+
+/// Where the runtime and its models live.
+pub fn speech_dir() -> str needs { std.sys.Process } {
+    shell("printf '%s' \"$${OCTO_SPEECH_DIR:-$${XDG_DATA_HOME:-$$HOME/.local/share}/octo/speech}\"", "", 10).out.trim().clone()
+}
+
+priv fn there_all(paths: Vec<str>) -> bool needs { std.sys.Process } {
+    let tests: Vec<str> = []
+    for p in paths { tests.push("[ -e ${octo.reflex.ear_word(p)} ]") }
+    shell(std.text.join(tests, " && "), "", 10).code == 0
+}
+
+/// The runtime's folder when its two programs are there. Empty when it is not installed.
+pub fn speech_rt() -> str needs { std.sys.Process } {
+    let rt = "${speech_dir()}/rt"
+    if there_all(["$rt/bin/sherpa-onnx-offline", "$rt/bin/sherpa-onnx-offline-tts"]) { rt } else { "" }
+}
+
+pub fn peel_dir() -> str needs { std.sys.Process } {
+    "${speech_dir()}/peel"
+}
+
+/// Whether Peel Listen can be used: the runtime and the model's four files are in place.
+pub fn peel_ready() -> bool needs { std.sys.Process } {
+    let d = peel_dir()
+    !speech_rt().is_empty() && there_all(["$d/encoder.int8.onnx", "$d/decoder.int8.onnx", "$d/joiner.int8.onnx", "$d/tokens.txt"])
+}
+
+pub fn mouth_dir() -> str needs { std.sys.Process } {
+    "${speech_dir()}/$MOUTH_FOLDER"
+}
+
+/// Whether the small voice model can be used.
+pub fn mouth_model_ready() -> bool needs { std.sys.Process } {
+    let d = mouth_dir()
+    !speech_rt().is_empty() && there_all(["$d/vocoder.int8.onnx", "$d/text_encoder.int8.onnx", "$d/voice.bin"])
+}
+
+/// What turns sound into words in this body right now: "own" (the person's line), "peel" or
+/// "tinyasr". "auto" takes Peel Listen when it is installed and English is what is expected.
+pub fn ear_engine(cfg: Config) -> str needs { std.sys.Process } {
+    if !cfg.ear_transcribe.trim().is_empty() { return "own" }
+    if cfg.ear_engine == "peel" { return "peel" }
+    if cfg.ear_engine == "tinyasr" { return "tinyasr" }
+    if (cfg.ear_lang.is_empty() || cfg.ear_lang == "en") && peel_ready() { "peel" } else { "tinyasr" }
+}
+
+/// The system's own voice, when it has one.
+priv fn system_voice() -> bool needs { std.sys.Process } {
+    shell("command -v say > /dev/null 2>&1 || command -v espeak-ng > /dev/null 2>&1 || command -v spd-say > /dev/null 2>&1", "", 10).code == 0
+}
+
+/// Which voice the mouth has now, in a few words. Empty when it has none.
+pub fn mouth_voice(cfg: Config) -> str needs { std.sys.Process } {
+    if cfg.mouth == "off" { return "" }
+    if !cfg.mouth_say.trim().is_empty() { return "your own command" }
+    if (cfg.mouth == "auto" || cfg.mouth == "model") && mouth_model_ready() { return "Supertonic, a small voice model on this machine" }
+    if cfg.mouth != "model" && system_voice() { return "the system's own voice" }
+    ""
+}
+
+/// The mouth's command line, with {text} where the words go. Empty when the body cannot speak.
+pub fn mouth_line(cfg: Config) -> str needs { std.sys.Process } {
+    if cfg.mouth == "off" { return "" }
+    if !cfg.mouth_say.trim().is_empty() { return cfg.mouth_say.trim().clone() }
+    if (cfg.mouth == "auto" || cfg.mouth == "model") && mouth_model_ready() { return octo.reflex.mouth_model_line(speech_rt(), mouth_dir(), "${std.sys.Process.pid()}") }
+    if cfg.mouth != "model" && system_voice() { return octo.reflex.mouth_system_line() }
+    ""
+}
+
+/// Say `words` aloud with the line `line` (from `mouth_line`), without waiting for the end.
+/// While it speaks, an open ear (its folder is `ear_dir`) does not listen: octo must not hear
+/// itself. The words are passed as one quoted argument: nothing in them is run.
+pub fn mouth_speak(line: str, ear_dir: str, words: str) needs { std.sys.Process } {
+    let text: str = octo.reflex.one_line(words, 700)
+    if line.trim().is_empty() || text.trim().is_empty() { return }
+    let said = octo.reflex.mouth_fill(line, text)
+    // One thing is said at a time: what was still being said gives way to the newer words.
+    mouth_hush("")
+    let body = if ear_dir.is_empty() { said } else { ": > ${octo.reflex.ear_word("$ear_dir/mute")}; { $said; }; unlink ${octo.reflex.ear_word("$ear_dir/mute")} 2> /dev/null" }
+    let _ = shell("( $body ) > /dev/null 2>&1 &", "", 10)
+}
+
+/// Stop whatever this octo's mouth is saying with the small voice model. Only its own voice:
+/// the sound file carries this process's number, and that is what is looked for.
+pub fn mouth_hush(ear_dir: str) needs { std.sys.Process } {
+    let unmute = if ear_dir.is_empty() { "" } else { "; unlink ${octo.reflex.ear_word("$ear_dir/mute")} 2> /dev/null" }
+    let _ = shell("${octo.reflex.mouth_hush_line("${std.sys.Process.pid()}")}$unmute; true", "", 10)
+}

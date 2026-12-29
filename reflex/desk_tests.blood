@@ -330,3 +330,46 @@ test "a click goes by name only to a control that is pressed, or to a name that 
     assert listed(listing, "8") && listed(listing, "873")
 }
 
+test "a serious step the request itself names is not asked about again; the grave ones always are" {
+    let task = "Open the notes app and add milk to the shopping list, then save it."
+    // The request says "save": pressing Save is what was asked.
+    assert desk_risk("click \"Save\"", "Notes", "", task) == "" && name_risk_for("Save changes", task) == ""
+    assert said_in(task, "save") && said_in("I saved it, now print", "save") && said_in("keep saving", "save") && said_in("apply the filter", "apply")
+    // A request that does not name the step leaves it serious, and so does a word that only looks alike.
+    assert !desk_risk("click \"Save\"", "Notes", "", "add milk to the shopping list").is_empty()
+    assert !said_in("a safe place", "save") && !said_in("rather late", "rate") && !said_in("", "save") && !said_in(task, "")
+    // Sending, paying, removing and signing in wait for a yes whatever the request says.
+    assert !desk_risk("click \"Send\"", "Mail", "", "send the email to Dana").is_empty()
+    assert !desk_risk("click \"Book now\"", "Browser", "", "book the cheapest flight").is_empty()
+    assert !desk_risk("click \"Delete\"", "Notes", "", "delete the old note").is_empty()
+    assert !desk_risk("click \"Sign in\"", "Browser", "", "sign in to the site").is_empty()
+    // The name of a file is a noun, whatever verb it spells: picking report.txt reports nothing.
+    assert name_risk("report.txt") == "" && name_risk("Order.pdf") == "" && desk_risk("click \"report.txt\"", "Files", "", "rename report.txt") == ""
+    assert file_name("notes-old.txt") && file_name("Photo.PNG") && file_name("a.b.csv") && !file_name("report") && !file_name(".txt") && !file_name("pay.now") && !file_name("send.it")
+    // Only that one word is set aside: a verb beside it is still judged, and so is a made-up ending.
+    assert !name_risk("Delete report.txt").is_empty() && !name_risk("Send report.pdf").is_empty() && !name_risk("pay.now").is_empty()
+    // One digit or one sign of a sum is as routine as typing it; a letter, or a key with it, is not.
+    assert keys_risk("press 0", "") == "" && keys_risk("press =", "") == "" && keys_risk("press +", "") == "" && sum_key("7") && !sum_key("12") && !sum_key("e")
+    assert !keys_risk("press e", "").is_empty() && !keys_risk("press cmd+w", "").is_empty() && !keys_risk("press shift+3", "").is_empty()
+    assert action_of("press 0") == "{\"key\":{\"chord\":[\"0\"]}}" && action_of("press +") == "{\"key\":{\"chord\":[\"+\"]}}" && action_of("press =") == "{\"key\":{\"chord\":[\"=\"]}}" && action_of("press cmd+") == ""
+    // So does whatever reaches another person, leaves the machine, removes, or may cost money.
+    assert !desk_risk("click \"Invite\"", "Calendar", "", "invite Dana to the meeting").is_empty()
+    assert !desk_risk("click \"Upload\"", "Browser", "", "upload the report").is_empty()
+    assert !desk_risk("click \"Clear\"", "Reminders", "", "clear the list").is_empty()
+    assert !desk_risk("click \"Upgrade\"", "Music", "", "upgrade my plan").is_empty()
+    // A phrase that discards work is never vouched for by the word inside it.
+    assert !name_risk_for("Don't Save", task).is_empty()
+    // With nothing known of the request, the old answer stands.
+    assert name_risk("Save") == "\"save\" is on the control"
+    // The keys that do what the request names are as routine as the button would be.
+    assert desk_risk("press cmd+s", "Notes", "", task) == "" && keys_vouched("press ctrl+s", task) && desk_risk("press cmd+p", "Notes", "", "print the list") == ""
+    assert !desk_risk("press cmd+s", "Notes", "", "add milk").is_empty() && !desk_risk("press cmd+q", "Notes", "", task).is_empty() && !keys_vouched("press cmd+shift+s", task) && !keys_vouched("click \"Save\"", task)
+}
+
+test "the system's settings, on any system, are an app where every step is asked about" {
+    for app in ["Settings", "System Settings", "Control Panel", "Windows PowerShell", "Konsole", "Registry Editor"] {
+        assert app_guarded(app) && !desk_risk("click \"Wi-Fi\"", app, "", "tidy up").is_empty()
+    }
+    assert !app_guarded("Notes") && !app_guarded("Music") && desk_risk("click \"Play\"", "Music", "", "play something") == ""
+}
+

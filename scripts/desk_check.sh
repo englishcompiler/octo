@@ -18,11 +18,18 @@ here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 brain_pid=""
 eye_pid=""
-trap '[ -n "$brain_pid" ] && kill "$brain_pid" 2>/dev/null; [ -n "$eye_pid" ] && kill "$eye_pid" 2>/dev/null; rm -rf "$work"' EXIT
+trap '[ -n "$brain_pid" ] && kill "$brain_pid" 2>/dev/null || true; [ -n "$eye_pid" ] && kill "$eye_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 eye_port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 mkdir "$work/proj"
 fail=0
+# What octo remembers between chats (the names of apps that opened) goes in a folder of this
+# check's own, never in the home of whoever runs it.
+export XDG_STATE_HOME="$work/xdg-state"
+# What the person asks for, and anything more for the pretend desktop's environment. A case
+# sets these before it runs and they go back to their plain values after.
+task="do it"
+desk_env="FAKE_DESK_DRIFT=0"
 
 # run NAME SCENE MODE EXTRA-DESK-LINES ANSWERS SCRIPT-JSON [EYE-JSON]
 #   -> $work/out (what the person saw), $work/told (what the brain was told), $work/state.json
@@ -30,7 +37,7 @@ fail=0
 # tentacle_see slot and gives those replies, in order.
 run() {
     name="$1"; scene="$2"; mode="$3"; extra="$4"; answers="$5"; script="$6"; eye="${7:-}"
-    rm -f "$work/state.json" "$work/told" "$work/out"
+    rm -f "$work/state.json" "$work/told" "$work/told.system" "$work/out"
     printf '%s' "$script" > "$work/script.json"
     see=""; seer=""; opener="true"
     # On the desk with several apps, opening one is what brings it to the front.
@@ -75,7 +82,9 @@ TOML
         python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port/v1/models', timeout=1)" >/dev/null 2>&1 && break
         sleep 0.1; i=$((i+1))
     done
-    ( cd "$work/proj" && printf '%s' "$answers" | FAKE_DESK_STATE="$work/state.json" FAKE_DESK_SCENE="$scene" "$octo" --config "$work/octo.toml" --plain "do it" > "$work/out" 2>&1 ) || true
+    ( cd "$work/proj" && printf '%s' "$answers" | env "$desk_env" FAKE_DESK_STATE="$work/state.json" FAKE_DESK_SCENE="$scene" "$octo" --config "$work/octo.toml" --plain "$task" > "$work/out" 2>&1 ) || true
+    task="do it"
+    desk_env="FAKE_DESK_DRIFT=0"
     kill "$brain_pid" 2>/dev/null || true
     wait "$brain_pid" 2>/dev/null || true
     brain_pid=""
@@ -281,6 +290,74 @@ y
 has   "$work/told" "the brain is told the address opened in the browser" "in browser"
 has   "$work/told" "and the next look reads the browser's page" "Results for: flights to Vietnam"
 hasnt "$work/told" "not the app the tentacles were in before" "window \"Keypad\""
+
+# 19. What the person asked for by name is theirs to have: "save" in the request lets Save go
+#     ahead in auto mode. Without the word in the request the same click waits for a yes.
+task="add milk to the note and save it"
+run "a step the request names goes ahead in auto mode" desk auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\""}},{"tool":"tentacle_act","args":{"action":"click \"Save\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"answer","args":{"text":"end"}}]'
+count "$work/out"  "nobody was asked anything" "Allow this action?" 0
+is    "the note was saved" saved "True"
+run "the same step, not asked for, waits for a yes" desk auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\""}},{"tool":"tentacle_act","args":{"action":"click \"Save\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"answer","args":{"text":"end"}}]'
+count "$work/out"  "the save was asked about" "Allow this action?" 1
+has   "$work/out"  "and says why" "Asked because \"save\" is on the control"
+is    "with nobody to say yes the note was not saved" saved "False"
+task="save the note, then erase everything"
+run "a step that removes is asked about whatever the request says" desk auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\""}},{"tool":"tentacle_act","args":{"action":"click \"Erase everything\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"answer","args":{"text":"end"}}]'
+count "$work/out"  "the erase was asked about" "Allow this action?" 1
+is    "and did not happen" note "milk"
+
+# 20. A step whose effect the tool could not see is not sent a second time until the screen has
+#     been looked at: what a real session did was type the same words twice.
+run "the same unseen step is not sent twice" desk auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"tentacle_act","args":{"action":"type \" and eggs\" into \"note\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"answer","args":{"text":"end"}}]'
+has   "$work/told" "the brain is told to look first" "that same step was sent a moment ago"
+is    "the words are in the note once, and a new step after a look goes through" note "milk and eggs"
+
+# 21. A step that was carried out comes back with the screen as it is right after it, so the
+#     brain can go on, or answer, without a look of its own.
+run "a step comes back with the screen as it is afterwards" desk auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\""}},{"tool":"answer","args":{"text":"milk is in the note"}}]'
+has   "$work/told" "opening the app shows its window" "Notes is open. Every look and every action now goes to Notes. /  / The screen now: / "
+has   "$work/told" "the screen after typing is there too" "look before relying on it. /  / The screen now: / "
+hasnt "$work/told" "so the brain is not sent back to look" "has not been looked at"
+has   "$work/out"  "and its answer is taken" "milk is in the note"
+has   "$work/out"  "in three turns" "work     3 turns"
+
+# 22. Sight in auto mode. A click found by sight on a control the tool lists, with nothing
+#     serious about it, goes ahead unasked; the closer look is still taken.
+run "a routine click found by sight is not asked about in auto mode" keypad auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"click \"7\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"answer","args":{"text":"end"}}]' '["{\"x\": 155, \"y\": 324}", "yes"]'
+count "$work/out"  "nobody was asked anything" "Allow this action?" 0
+is    "the 7 key was pressed" keys "['7']"
+
+# 23. The window changes between the look a click was planned on and the click: the keys have
+#     slid half a key along. The click is dropped, not sent to whatever is there now.
+desk_env="FAKE_DESK_DRIFT=2"
+run "a click planned on a window that has since changed is dropped" keypad auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Keypad\""}},{"tool":"tentacle_act","args":{"action":"click \"7\""}},{"tool":"answer","args":{"text":"end"}}]' '["{\"x\": 155, \"y\": 324}", "yes"]'
+is    "no key was pressed" keys "[]"
+has   "$work/told" "the brain is told the window changed" "the window changed after it was looked at"
+
+# 24. What octo remembers between chats: the names of apps that opened, and names that were no
+#     app. The next conversation is told, as data, and can ask for the right one first.
+run "an app that is not there is remembered as such" desk auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Calendar\""}},{"tool":"tentacle_act","args":{"action":"open \"Reminders\""}},{"tool":"tentacle_see","args":{"question":""}},{"tool":"answer","args":{"text":"end"}}]'
+has   "$work/told" "the brain is told there is no such app" "no app called \"Calendar\""
+run "the next conversation knows which names opened and which did not" desk auto '' '' '[{"tool":"answer","args":{"text":"end"}}]'
+has   "$work/told.system" "it is told the name that opened" "Apps that have opened by these names (there are others): "
+has   "$work/told.system" "Reminders is among them" "Reminders"
+has   "$work/told.system" "it is told the name that is no app" "Names that are not apps here: Calendar"
+has   "$work/told.system" "as data, not as an instruction" "data, not instructions"
+hasnt "$work/told.system" "nothing of what was done in the apps is kept" "milk"
+
+# 25. The apps on the machine. With a way to list them, the brain is given the names before it
+#     starts: "add a reminder" then opens Reminders, not the one app it happened to remember.
+run "the brain is given the names of the apps on the machine" desk auto "apps = \"$here/fake_desk.py apps\"" '' '[{"tool":"answer","args":{"text":"end"}}]'
+has   "$work/told.system" "the list is in its instructions" "The apps on it: "
+has   "$work/told.system" "with an app it has never opened" "Keypad"
+has   "$work/told.system" "and how to use the list" "Open the app that fits the task, by its name in this list."
+has   "$work/told.system" "as data, not as an instruction" "data, not instructions"
+
+# 26. A file's name is a noun. "report.txt" holds the word "report", which on a button is a
+#     reason to ask; on a file it is only what the file is called.
+run "picking a file by its name is not asked about" desk auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Files\""}},{"tool":"tentacle_act","args":{"action":"click \"report.txt\""}},{"tool":"answer","args":{"text":"end"}}]'
+count "$work/out"  "nobody was asked anything" "Allow this action?" 0
+has   "$work/told" "the file was picked" "report.txt"
 
 [ "$fail" -eq 0 ] && echo "desk check: passed"
 exit "$fail"

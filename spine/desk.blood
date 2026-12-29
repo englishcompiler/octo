@@ -134,6 +134,13 @@ pub struct DeskAim {
     refused: u64 = 0
     /// The field the cursor is known to be in: the one the last `type … into` named.
     field: str = ""
+    /// The last step, word for word, when the tool sent it and could not see what it did.
+    /// The same step is not sent again until a look has shown what happened.
+    unseen: str = ""
+    /// The look the tentacle took by itself after that step has happened.
+    glanced: bool = false
+    /// A step was just sent: the next look waits a moment for the app to redraw.
+    settle: bool = false
 }
 
 /// What the last look kept for the seeing tentacle: a picture of the app's window (a JPEG in
@@ -211,16 +218,38 @@ priv fn aim_set(st: std.sync.Mutex<DeskAim>, name: str, id: str) {
         a.id = id.clone()
         a.field = ""
         a.refused = 0
+        a.unseen = ""
     })
 }
 
-/// After a step: the tool refused it (`again`), or it was carried out and the cursor is in `field`.
-priv fn aim_after(st: std.sync.Mutex<DeskAim>, again: bool, field: str) {
+/// After a step: the tool refused it (`again`), or it was carried out and the cursor is in
+/// `field`. `unseen` is the step's own words when the tool could not see what it did.
+priv fn aim_after(st: std.sync.Mutex<DeskAim>, again: bool, field: str, unseen: str) {
     std.sync.Mutex.with<DeskAim, ()>(st, |mut a: DeskAim| -> () {
         a.refused = if again { a.refused + 1 } else { 0 }
         if !again { a.field = field.clone() }
+        a.unseen = unseen.clone()
+        // A step that was sent is followed by a look of the tentacle's own: the app is given a
+        // moment first, and that one look does not count as the brain having looked.
+        a.settle = !again
+        if !unseen.is_empty() { a.glanced = false }
     })
 }
+
+/// A look has shown the screen: whatever the last step did can be seen now.
+priv fn aim_seen(st: std.sync.Mutex<DeskAim>) {
+    std.sync.Mutex.with<DeskAim, ()>(st, |mut a: DeskAim| -> () {
+        a.settle = false
+        if !a.unseen.is_empty() && !a.glanced {
+            a.glanced = true
+        } else {
+            a.unseen = ""
+        }
+    })
+}
+
+/// What the tool says of a step it sent without being able to see the effect.
+priv const UNSEEN_MARK: str = "could not see whether anything changed"
 
 priv const NO_APP: str = "no app is open for the tentacles yet. They work in one app at a time: first act with  open \"App name\"  (the person is asked), then look"
 
@@ -238,6 +267,51 @@ priv fn desk_bring(id: str) -> bool needs { std.sys.Process } {
     shell("open -b '$id' 2>/dev/null || exit 1; i=0; while [ $$i -lt 40 ]; do [ \"$$($FRONT)\" = '$id' ] && exit 0; sleep 0.15; i=$$((i+1)); done; exit 1", "", 20).code == 0
 }
 
+/// Where octo keeps the names of apps that opened, and of names that turned out to be no app,
+/// from one chat to the next: a small note for the brain, which otherwise asks for the same
+/// missing app again in every conversation. Names only; nothing of what was done in them.
+priv fn apps_file(which: str) -> str {
+    "\"$${XDG_STATE_HOME:-$$HOME/.local/state}/octo/apps-$which.txt\""
+}
+
+priv fn apps_note(which: str, name: str) needs { std.sys.Process } {
+    if !octo.reflex.app_name_ok(name) { return }
+    let _ = shell("mkdir -p \"$${XDG_STATE_HOME:-$$HOME/.local/state}/octo\" && f=${apps_file(which)} && { grep -q -i -x -F -- ${octo.reflex.ear_word(name.trim())} \"$$f\" 2>/dev/null || printf '%s\\n' ${octo.reflex.ear_word(name.trim())} >> \"$$f\"; }", "", 10)
+}
+
+/// The app names that opened before on this machine, and the names that were no app here: two
+/// short lists, newest last, twenty of each at most.
+pub fn apps_known() -> (str, str) needs { std.sys.Process } {
+    let known: str = shell("tail -20 ${apps_file("known")} 2>/dev/null | paste -sd, - | sed 's/,/, /g'", "", 10).out.trim().clone()
+    let missing: str = shell("tail -20 ${apps_file("missing")} 2>/dev/null | paste -sd, - | sed 's/,/, /g'", "", 10).out.trim().clone()
+    (known, missing)
+}
+
+/// The names of the apps on this machine, for the brain to pick from: a brain that has to
+/// guess a name asks for "Browser" on a machine whose browser is called something else, and
+/// puts a reminder in the notes app because that is the one name it has seen work. Names only,
+/// a hundred and twenty at most. With the person's own way of opening apps, only their own
+/// way of listing them is used: the built-in list would be of another world.
+pub fn apps_here(cfg: Config) -> str needs { std.sys.Process } {
+    let listed: str = if !cfg.desk_apps.trim().is_empty() {
+        shell("{ ${cfg.desk_apps}; } 2>/dev/null", "", 15).out.clone()
+    } else if !cfg.desk_open.trim().is_empty() {
+        ""
+    } else if shell("command -v osascript > /dev/null 2>&1 && command -v lsappinfo > /dev/null 2>&1", "", 10).code == 0 {
+        shell("ls /Applications /System/Applications /Applications/Utilities /System/Applications/Utilities 2>/dev/null | sed -n 's/\\.app$$//p' | sort -u", "", 10).out.clone()
+    } else {
+        shell("cat /usr/share/applications/*.desktop \"$$HOME\"/.local/share/applications/*.desktop 2>/dev/null | sed -n 's/^Name=//p' | sort -u", "", 10).out.clone()
+    }
+    let names: Vec<str> = []
+    for row in listed.lines() {
+        let name: str = row.trim().clone()
+        if name.is_empty() || name.len() > 40 || !octo.reflex.app_name_ok(name) || names.any({ x => x == name }) { continue }
+        names.push(name)
+        if names.len() >= 120 { break }
+    }
+    std.text.join(names, ", ")
+}
+
 /// Open the app called `name` and bring it to the front. Gives how the system knows it.
 /// `prev` is the app in front now: the one the person is answering octo in.
 priv fn desk_open(cfg: Config, name: str, prev: str) -> str needs { std.sys.Process } fails { octo.body.Refused } {
@@ -253,7 +327,12 @@ priv fn desk_open(cfg: Config, name: str, prev: str) -> str needs { std.sys.Proc
         fail octo.body.Refused { why: "opening an app by name is built in for macOS only. Elsewhere the person can give their own way in octo.toml: [desk] open = \"a command that brings {app} to the front\"" }
     }
     let id: str = shell("osascript -e 'id of app \"$name\"' 2>/dev/null", "", 10).out.trim().clone()
-    if !octo.reflex.app_id_ok(id) { fail octo.body.Refused { why: "there is no app called \"$name\" on this machine" } }
+    if !octo.reflex.app_id_ok(id) {
+        // The apps whose names hold the first word asked for, so the next try can be the right one.
+        let first: str = name.trim().split(" ")[0].clone()
+        let like: str = if first.len() < 3 { "" } else { shell("ls /Applications /System/Applications /Applications/Utilities /System/Applications/Utilities 2>/dev/null | sed -n 's/\\.app$$//p' | grep -i -F -- ${octo.reflex.ear_word(first)} | sort -u | head -5 | paste -sd, - | sed 's/,/, /g'", "", 10).out.trim().clone() }
+        fail octo.body.Refused { why: "there is no app called \"$name\" on this machine${if like.is_empty() { "" } else { ". Apps with a name like it: $like" }}" }
+    }
     if id == prev { fail octo.body.Refused { why: "\"$name\" is the app octo is running in: the tentacles do not work in their own terminal" } }
     if !desk_bring(id) { fail octo.body.Refused { why: "\"$name\" did not come to the front" } }
     // A window that has only just opened is still being drawn; an app asked to show its
@@ -390,11 +469,14 @@ priv fn desk_look(cfg: Config, st: std.sync.Mutex<DeskAim>, kept: std.sync.Mutex
     if aim.id.is_empty() { fail octo.body.Refused { why: NO_APP } }
     let prev = desk_front()
     if !desk_aim(cfg, aim) { fail octo.body.Refused { why: "${aim.name} could not be brought to the front" } }
+    // Right after a step an app is still redrawing: a look taken at once shows the old screen.
+    if aim.settle { std.sys.Clock.sleep(std.time.millis(250)) }
     let got: Result<DeskView, octo.body.Refused> = try desk_read(cfg, aim, desk_sighted(cfg), .None)
     desk_back(cfg, prev, aim.id)
     match got {
         .Ok(view) => {
             seen_set(kept, view.picture, view.why, view.listed)
+            aim_seen(st)
             view.lines.clone()
         },
         .Err(e) => {
@@ -451,7 +533,7 @@ priv fn desk_send(mut child: std.sys.IoChild, mut pending: str, id: u64, rid: u6
 /// is the app's, find the control the step names, act, and read what the tool answers. `asked`
 /// says the person has already said yes to this step: without it, a step that turns out to be
 /// serious (by the full name of its control, or because the tool wants it confirmed) is held.
-priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bool, sx: u64, sy: u64, asked: bool) -> Step needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
+priv fn desk_step(cfg: Config, aim: DeskAim, task: str, words: str, form: str, by_sight: bool, sx: u64, sy: u64, on_listed: bool, asked: bool) -> Step needs { std.sys.Process, std.sys.Clock, octo.body.Person } {
     let agreed = asked && cfg.desk_review == "octo"
     let child = match wire_open(desk_path(cfg), true, agreed) {
         .Some(c) => c,
@@ -500,6 +582,16 @@ priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bo
     let target = octo.reflex.click_target(words)
     let parts = octo.reflex.type_parts(words)
     if !target.is_empty() && by_sight {
+        // A click that was looked at on a control the tool lists is good for that control only. If
+        // the list no longer has a control there, the window changed while the eye looked or the
+        // person answered, and the click is dropped.
+        if on_listed {
+            let now = octo.reflex.near_controls(seen, sx, sy)
+            if !(now.len() >= 2 && now[0] == sx && now[1] == sy) {
+                wire_shut(move child)
+                return Step.Gate("the window changed after it was looked at, so nothing was clicked. Look again with tentacle_see")
+            }
+        }
         // The place came from a model looking at a picture: it is checked here before it is used.
         match octo.reflex.sighted_point(octo.reflex.tool_text(shot) ?? "", seen, target, sx, sy) {
             .At(point) => {
@@ -515,7 +607,7 @@ priv fn desk_step(cfg: Config, aim: DeskAim, words: str, form: str, by_sight: bo
         match octo.reflex.control_pick(seen, target, octo.reflex.click_pick(words), false) {
             .One(spot) => {
                 // Only now is the control's full name known: a serious one waits for a yes.
-                let risk = if asked || std.text.lower(words.trim()).starts_with("right click ") { "" } else { octo.reflex.name_risk(spot.name) }
+                let risk = if asked || std.text.lower(words.trim()).starts_with("right click ") { "" } else { octo.reflex.name_risk_for(spot.name, task) }
                 if !risk.is_empty() {
                     wire_shut(move child)
                     return Step.Hold("$risk: ${spot.what}")
@@ -683,6 +775,11 @@ priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: str
     if inside && aim.id.is_empty() { fail octo.body.Refused { why: NO_APP } }
     // The person's yes is not asked for a third time when the tool has just refused twice.
     if inside && aim.refused >= 2 { fail octo.body.Refused { why: REFUSED_TWICE } }
+    // A step whose effect is unknown is looked at, never sent a second time: typing the same
+    // words twice is how a search for "flights" becomes "flightsflights".
+    if inside && !aim.unseen.is_empty() && aim.unseen == words.trim() {
+        fail octo.body.Refused { why: "that same step was sent a moment ago and what it did is not known. Look with tentacle_see before sending it again" }
+    }
     // Who is asked. In ask mode, the person, about every action. In auto mode, about the serious
     // ones; `ask = "always"` and `ask = "never"` are the person's own choice for auto mode.
     let every = cfg.mode != "auto" || cfg.desk_ask == "always"
@@ -697,7 +794,15 @@ priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: str
     // The person has just answered in the app that is in front: the keyboard goes back there.
     let prev = desk_front()
     if !app.is_empty() {
-        let id = desk_open(cfg, app, prev)?
+        let opened: Result<str, octo.body.Refused> = try desk_open(cfg, app, prev)
+        let id = match opened {
+            .Ok(i) => i,
+            .Err(e) => {
+                if e.why.contains("no app called") { apps_note("missing", app) }
+                fail octo.body.Refused { why: e.why.clone() }
+            },
+        }
+        apps_note("known", app)
         aim_set(st, app, id)
         desk_back(cfg, prev, id)
         return "$app is open. Every look and every action now goes to $app."
@@ -709,7 +814,7 @@ priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: str
         return "opened $url in ${went.0}. Every look and every action now goes to ${went.0}. The page may still be arriving: look with tentacle_see, and  wait 2  first if it comes back empty."
     }
     if !desk_aim(cfg, aim) { fail octo.body.Refused { why: "${aim.name} could not be brought to the front" } }
-    let got = desk_step(cfg, aim, words, action, false, 0, 0, asked)
+    let got = desk_step(cfg, aim, task, words, action, false, 0, 0, false, asked)
     let held = match got {
         .Hold(w) => w.clone(),
         _ => "",
@@ -719,16 +824,16 @@ priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: str
         desk_back(cfg, prev, aim.id)
         if !desk_yes(place, words, held) { fail octo.body.Refused { why: "the person did not allow it" } }
         if !desk_aim(cfg, aim) { fail octo.body.Refused { why: "${aim.name} could not be brought to the front" } }
-        got = desk_step(cfg, aim, words, action, false, 0, 0, true)
+        got = desk_step(cfg, aim, task, words, action, false, 0, 0, false, true)
     }
     desk_back(cfg, prev, aim.id)
     match got {
         .Did(text) => {
-            aim_after(st, false, octo.reflex.field_after(words, aim.field))
+            aim_after(st, false, octo.reflex.field_after(words, aim.field), if text.contains(UNSEEN_MARK) { words.trim().clone() } else { "" })
             text
         },
         .Tool(why) => {
-            aim_after(st, true, "")
+            aim_after(st, true, "", "")
             fail octo.body.Refused { why }
         },
         // octo's own no (a name nothing carries, two controls of one name) is not the tool's.
@@ -795,7 +900,7 @@ priv fn desk_close_up(cfg: Config, st: std.sync.Mutex<DeskAim>, x: u64, y: u64) 
 }
 
 /// One click at a place the seeing tentacle found in a picture of the app's window.
-priv fn desk_act_at(cfg: Config, st: std.sync.Mutex<DeskAim>, words: str, x: u64, y: u64) -> str needs { std.sys.Process, std.sys.Clock, octo.body.Person } fails { octo.body.Refused } {
+priv fn desk_act_at(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: str, x: u64, y: u64, on_listed: bool) -> str needs { std.sys.Process, std.sys.Clock, octo.body.Person } fails { octo.body.Refused } {
     let why = desk_ready(cfg)
     if !why.is_empty() { fail octo.body.Refused { why } }
     if cfg.mode == "read-only" { fail octo.body.Refused { why: "read-only mode: nothing on the desktop may be changed" } }
@@ -807,9 +912,16 @@ priv fn desk_act_at(cfg: Config, st: std.sync.Mutex<DeskAim>, words: str, x: u64
     let aim = aim_get(st)
     if aim.id.is_empty() { fail octo.body.Refused { why: NO_APP } }
     if aim.refused >= 2 { fail octo.body.Refused { why: REFUSED_TWICE } }
-    // A place found by sight cannot be checked by its name, so it is asked about in auto mode too.
-    if !(cfg.mode == "auto" && cfg.desk_ask == "never") {
-        octo.body.Person.tell("A tentacle wants to act on your desktop, in ${aim.name}:\n  ${words.trim()}\n  No control there has that name, so the place to click was found by sight in a picture of the window (${x / 100}% across, ${y / 100}% down) and looked at again in a close-up. It can still be wrong.")
+    // Who is asked about a click found by sight. In ask mode, the person, always. In auto mode the
+    // click goes ahead when three things hold: the place is the middle of a control the desktop
+    // tool itself lists (not a bare spot a model named), the eye saw the control again in a
+    // close-up of it, and nothing about the words is serious. Anything else waits for a yes.
+    let never = cfg.mode == "auto" && cfg.desk_ask == "never"
+    let risk = octo.reflex.desk_risk(words, aim.name, aim.field, task)
+    let routine = cfg.mode == "auto" && cfg.desk_ask == "serious" && on_listed && risk.is_empty()
+    if !never && !routine {
+        let reason = if !risk.is_empty() { "\n  Asked because ${risk.trim()}." } else if cfg.mode == "auto" && !on_listed { "\n  Asked because the desktop tool lists no control at that place." } else { "" }
+        octo.body.Person.tell("A tentacle wants to act on your desktop, in ${aim.name}:\n  ${words.trim()}\n  No control there has that name, so the place to click was found by sight in a picture of the window (${x / 100}% across, ${y / 100}% down) and looked at again in a close-up. It can still be wrong.$reason")
         let said = octo.body.Person.ask("Allow this action? [y/N]")
         let yes = match said {
             .Some(t) => {
@@ -822,15 +934,15 @@ priv fn desk_act_at(cfg: Config, st: std.sync.Mutex<DeskAim>, words: str, x: u64
     }
     let prev = desk_front()
     if !desk_aim(cfg, aim) { fail octo.body.Refused { why: "${aim.name} could not be brought to the front" } }
-    let got = desk_step(cfg, aim, words, action, true, x, y, true)
+    let got = desk_step(cfg, aim, task, words, action, true, x, y, on_listed, true)
     desk_back(cfg, prev, aim.id)
     match got {
         .Did(text) => {
-            aim_after(st, false, "")
+            aim_after(st, false, "", "")
             text
         },
         .Tool(why) => {
-            aim_after(st, true, "")
+            aim_after(st, true, "", "")
             fail octo.body.Refused { why }
         },
         .Gate(why) => fail octo.body.Refused { why },
@@ -918,7 +1030,10 @@ pub layer Desk.Live(cfg: Config, task: str): octo.body.Desk, DeskCtrl needs { st
     fn close_up(x: u64, y: u64) -> str fails { octo.body.Refused } { desk_close_up(cfg, st, x, y)? }
     fn near(x: u64, y: u64) -> Vec<u64> { octo.reflex.near_controls(seen_get(kept).listed, x, y) }
     fn act_at(action: str, x: u64, y: u64) -> str fails { octo.body.Refused } {
+        // Whether the place is the middle of a control in the list the last look kept.
+        let near = octo.reflex.near_controls(seen_get(kept).listed, x, y)
+        let on_listed = near.len() >= 2 && near[0] == x && near[1] == y
         seen_set(kept, "", "", "")
-        desk_act_at(cfg, st, action, x, y)?
+        desk_act_at(cfg, st, task, action, x, y, on_listed)?
     }
 }

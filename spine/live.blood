@@ -641,6 +641,8 @@ pub struct VoiceState {
     /// The heavy model that holds the machine's memory right now.
     holder: str = ""
     started: Vec<Started> = []
+    /// Whether the servers an earlier task of this chat left running have been taken over.
+    adopted: bool = false
 }
 
 priv fn voice_new() -> std.sync.Mutex<VoiceState> {
@@ -659,7 +661,7 @@ pub fn alive(m: Model) -> bool needs { http.Client } {
 /// Whether a server that answers is still loading its model. llama.cpp's server answers its
 /// list of models at once and says "loading" with status 503 at /health until the model is in
 /// memory; a question sent before that is refused. A server without that address is ready.
-priv fn loading(m: Model) -> bool needs { http.Client } {
+pub fn loading(m: Model) -> bool needs { http.Client } {
     let base: str = if m.url.ends_with("/v1") { m.url[0..m.url.len() - 3].clone() } else { m.url.clone() }
     let got: Option<http.ClientResponse> = try http.Client.get("$base/health", quick())
     match got {
@@ -703,6 +705,76 @@ pub fn stop_pid(pid: u64) needs { std.sys.Process, std.sys.Clock } {
     let _ = try std.sys.Process.kill(pid, 9)
 }
 
+/// Start a model's server for a chat, without waiting for it, and write it down where the
+/// chat's tasks look: they find it running, and the chat's end stops it. Gives its process id
+/// and the path of its log.
+pub fn wake_start(m: Model, state_dir: str) -> Option<(u64, str)> needs { std.sys.Process, std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(state_dir)
+    let log = std.path.join(state_dir, "server-${m.name}.log")
+    let pid = spawn(m.start, log) ?? return .None
+    let had = std.sys.Fs.read_text(pids_file(state_dir)) ?? ""
+    let _ = try std.sys.write_text(pids_file(state_dir), "${had.trim()}${if had.trim().is_empty() { "" } else { "\n" }}$pid\t${m.name}\n")
+    .Some((pid, log))
+}
+
+/// In a chat: take over the servers earlier tasks of the chat started and left running, once.
+/// The large model among them that still runs is the one holding the machine's memory.
+priv fn voice_adopt(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str) needs { std.sys.Process, std.sys.Fs } {
+    let done = std.sync.Mutex.with<VoiceState, bool>(st, |mut s: VoiceState| -> bool {
+        let was = s.adopted
+        s.adopted = true
+        was
+    })
+    if done { return }
+    let text = std.sys.Fs.read_text(pids_file(state_dir)) ?? ""
+    let found: Vec<Started> = []
+    let holder = ""
+    for row in text.lines() {
+        let parts = row.split("\t")
+        if parts.len() != 2 { continue }
+        let id: Option<u64> = try std.num.parse_u64(parts[0])
+        if id is .Some(pid) {
+            if running(pid) {
+                found.push(Started { name: parts[1].clone(), pid })
+                if cfg.model(parts[1]) is .Some(m) {
+                    if m.heavy { holder = m.name.clone() }
+                }
+            }
+        }
+    }
+    std.sync.Mutex.with<VoiceState, ()>(st, |mut s: VoiceState| -> () {
+        for f in found {
+            if !s.started.any({ x => x.pid == f.pid }) { s.started.push(f.clone()) }
+        }
+        if s.holder.is_empty() { s.holder = holder.clone() }
+    })
+}
+
+/// The end of one task. A single run stops every server it started. In a chat the brain's
+/// server and the small ones stay up for the next task; a large model that is not the brain's
+/// (the hands') is stopped, so that its memory is free while the person reads and types.
+priv fn voice_close(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    if !cfg.keep {
+        voice_shutdown(st, state_dir)
+        return
+    }
+    let brain = cfg.slot(.Brain)
+    let stop: Vec<u64> = []
+    std.sync.Mutex.with<VoiceState, ()>(st, |mut s: VoiceState| -> () {
+        let rest: Vec<Started> = []
+        for x in s.started {
+            let large = match cfg.model(x.name) {
+                .Some(m) => m.heavy,
+                .None => false,
+            }
+            if large && x.name != brain { stop.push(x.pid) } else { rest.push(x.clone()) }
+        }
+        s.started = rest
+    })
+    for pid in stop { stop_pid(pid) }
+    save_pids(st, state_dir)
+}
+
 /// Start a model's server and wait until it answers.
 priv fn start_server(st: std.sync.Mutex<VoiceState>, m: Model, state_dir: str) needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { octo.body.Mute } {
     let log = std.path.join(state_dir, "server-${m.name}.log")
@@ -742,6 +814,36 @@ priv fn free_model(st: std.sync.Mutex<VoiceState>, other: Model, state_dir: str)
     octo.body.Ledger.note("spine", "stopped ${other.name} to free its memory")
 }
 
+/// Memory is short before the brain's turn. Every model that is not the brain's is idle then:
+/// a large one that holds the memory gives it back, and the servers octo started for the other
+/// slots (the eye, a leg's model) are stopped. Each starts again when its slot is next asked.
+priv fn voice_shed(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str) -> u64 needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs, octo.body.Ledger } {
+    let brain = cfg.slot(.Brain)
+    let holder = std.sync.Mutex.with<VoiceState, str>(st, |mut s: VoiceState| -> str {
+        let was = s.holder.clone()
+        if was != brain { s.holder = "" }
+        was
+    })
+    let freed: u64 = 0
+    if !holder.is_empty() && holder != brain {
+        if cfg.model(holder) is .Some(other) {
+            free_model(st, other, state_dir)
+            freed += 1
+        }
+    }
+    let stop: Vec<u64> = []
+    std.sync.Mutex.with<VoiceState, ()>(st, |mut s: VoiceState| -> () {
+        let rest: Vec<Started> = []
+        for x in s.started {
+            if x.name != brain { stop.push(x.pid) } else { rest.push(x.clone()) }
+        }
+        s.started = rest
+    })
+    for pid in stop { stop_pid(pid) }
+    if stop.len() > 0 { save_pids(st, state_dir) }
+    freed + stop.len()
+}
+
 priv fn usage(body: str, key: str) -> u64 fails { std.json.Bad } {
     std.json.Cursor.new(body).field("usage")?.u64_or(key, 0)?
 }
@@ -749,6 +851,7 @@ priv fn usage(body: str, key: str) -> u64 fails { std.json.Bad } {
 priv fn voice_ask(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str, role: octo.body.Role, request: str) -> str needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs, octo.body.Ledger, Halt, std.tasks.Tasks } fails { octo.body.Mute } {
     let m = cfg.model_for(role) ?? fail octo.body.Mute { why: "no model in slot ${role.name()}" }
     if Halt.wanted() { fail octo.body.Mute { why: STOPPED } }
+    if cfg.keep { voice_adopt(st, cfg, state_dir) }
     let t0 = std.sys.Clock.now()
     if m.heavy {
         let holder = std.sync.Mutex.with<VoiceState, str>(st, |mut s: VoiceState| -> str {
@@ -828,7 +931,7 @@ priv fn voice_shutdown(st: std.sync.Mutex<VoiceState>, state_dir: str) needs { s
 /// It also keeps the one rule about memory: two heavy models are never loaded at once.
 pub layer Voice.Live(cfg: Config, state_dir: str): octo.body.Voice needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs, octo.body.Ledger, Halt, std.tasks.Tasks } {
     let st: std.sync.Mutex<VoiceState> = voice_new()
-    defer voice_shutdown(st, state_dir)
+    defer voice_close(st, cfg, state_dir)
 
     fn ask(role: octo.body.Role, request: str) -> str fails { octo.body.Mute } {
         voice_ask(st, cfg, state_dir, role, request)?
@@ -841,6 +944,9 @@ pub layer Voice.Live(cfg: Config, state_dir: str): octo.body.Voice needs { http.
             .Some(m) => m.point.clone(),
             .None => "",
         }
+    }
+    fn shed() -> u64 {
+        voice_shed(st, cfg, state_dir)
     }
 }
 

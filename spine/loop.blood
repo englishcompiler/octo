@@ -49,14 +49,28 @@ priv fn recall(seen: Vec<Seen>, key: str) -> Option<str> {
     .None
 }
 
-priv fn enough_memory(min_free: u64) -> bool needs { octo.body.Vitals } {
+priv fn enough_memory(min_free: u64, told: bool) -> (bool, bool) needs { octo.body.Vitals, octo.body.Voice, octo.body.Ledger } {
+    if octo.body.Vitals.free_percent() >= min_free { return (true, told) }
+    // Memory is short, and it is the brain's turn: whatever the other slots hold is idle now.
+    // Taking that back comes before waiting, and long before giving up.
+    let shed = octo.body.Voice.shed()
+    let said = told || shed > 0
+    if shed > 0 {
+        // Said once in a task: on a machine this full it happens after every look by the eye.
+        if !told { octo.body.Ledger.note("spine", "free memory is under $min_free%: stopped $shed model${if shed == 1 { "" } else { "s" }} the brain does not run on. From here on ${if shed == 1 { "it is" } else { "they are" }} stopped after each use and started again when needed") }
+        octo.body.Vitals.rest(1500)
+    }
     let waited: u64 = 0
     while octo.body.Vitals.free_percent() < min_free && waited < 20_000 {
         octo.body.Vitals.rest(2000)
         waited += 2000
     }
-    octo.body.Vitals.free_percent() >= min_free
+    (octo.body.Vitals.free_percent() >= min_free, said)
 }
+
+/// How often one control may be looked for by sight and not be found before the spine stops
+/// spending looks on it. Each such search costs two or three calls to the eye.
+priv const MISS_LIMIT: u64 = 2
 
 /// Move one limb. This is the only place a brain's call turns into an action.
 priv fn limb(c: octo.brain.Call, mut reach: octo.legs.Reach) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Desk, octo.body.Ledger } {
@@ -73,12 +87,24 @@ priv fn limb(c: octo.brain.Call, mut reach: octo.legs.Reach) -> str needs { octo
 pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) -> Outcome needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Desk, octo.body.Ledger, octo.body.Vitals } {
     let out = Outcome {}
     let seen: Vec<Seen> = []
+    // A step was carried out on the desktop and nobody has looked since; and whether the brain
+    // has been sent back once already for answering without that look.
+    let unlooked = false
+    let sent_to_look = false
     let streak: u64 = 0
+    // The controls that were looked for by sight in the app in front and not found.
+    let missed: Vec<str> = []
+    let shed_told = false
     for turn in 1..=plan.turns {
-        if !enough_memory(plan.min_free) {
-            out.text = "stopped by the spine: free memory stayed under ${plan.min_free}%"
+        let room = enough_memory(plan.min_free, shed_told)
+        shed_told = room.1
+        if !room.0 {
+            out.text = "stopped by the spine: free memory stayed under ${plan.min_free}%, with nothing of octo's left to stop. Closing another app, or a smaller model in a slot (/models), gives it room"
             break
         }
+        // A desktop task is mostly looks at the screen, and only the newest are worth their room.
+        let folded = mind.fold(plan.budget_bytes / 2, 2)
+        if folded > 0 { octo.body.Ledger.note("spine", "folded the older looks at the screen: ${folded / 1000}k characters less for the brain to read each turn") }
         mind.fit(plan.budget_bytes)
         let step = match try mind.next() {
             .Ok(t) => t,
@@ -99,7 +125,13 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
             let wrote = false
             for c in step.calls {
                 let key = "${c.name} ${c.args} ${out.writes}"
-                let result = if c.name == "answer" {
+                let result = if c.name == "answer" && unlooked && !sent_to_look {
+                    // What a step did on the desktop is known only from the screen. An answer
+                    // given without looking would be a guess; it is sent back once.
+                    sent_to_look = true
+                    out.pushbacks += 1
+                    "not accepted yet: the last step on the desktop has not been looked at. Look with tentacle_see, then answer from what the screen shows now."
+                } else if c.name == "answer" {
                     // A reply is not a claim that work is done, so the gate has nothing to check.
                     out.done = true
                     out.answered = true
@@ -126,7 +158,23 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                     // An action is never repeated from memory, and it counts as doing something.
                     wrote = true
                     out.acts += 1
-                    limb(c, mut reach)
+                    let wanted = std.text.lower(octo.reflex.click_target(c.arg("action")))
+                    let misses: u64 = 0
+                    for m in missed {
+                        if m == wanted { misses += 1 }
+                    }
+                    if !wanted.is_empty() && misses >= MISS_LIMIT {
+                        // A model that cannot have a control keeps asking for it in other words
+                        // (a number after it, a double click). The answer does not change.
+                        "nothing was clicked, and it was not looked for again: \"${octo.reflex.click_target(c.arg("action"))}\" was looked for by sight $misses times in this window and not found. Take another way (if the app takes the keyboard, press the key: press 0), or answer and say what could not be done."
+                    } else {
+                        let came = limb(c, mut reach)
+                        if came.starts_with("nothing was clicked") && !wanted.is_empty() { missed.push(wanted) }
+                        // Another app or page: what could not be found there says nothing here.
+                        let verb = std.text.lower(c.arg("action").trim())
+                        if (verb.starts_with("open ") || verb.starts_with("go ")) && octo.reflex.step_carried(c.arg("action"), came) { missed = [] }
+                        came
+                    }
                 } else if c.name == "tentacle_see" {
                     // The screen changes by itself: every look is a fresh one.
                     limb(c, mut reach)
@@ -138,6 +186,12 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                     seen.push(Seen { key, result: fresh.clone() })
                     fresh
                 }
+                if c.name == "tentacle_see" {
+                    unlooked = false
+                } else if c.name == "tentacle_act" && octo.reflex.step_carried(c.arg("action"), result) {
+                    // A step that came back with the screen as it is now has been looked at.
+                    unlooked = !result.contains(octo.reflex.SCREEN_NOW)
+                }
                 // What the gate stopped is worth a line of its own in the record.
                 if result.starts_with("refused by") || result.starts_with("UNDONE") || result.starts_with("not done") || result.starts_with("nothing was clicked") {
                     octo.body.Ledger.note("gate", octo.reflex.one_line(result, 150))
@@ -148,7 +202,11 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                     let rows = result.lines()
                     if rows.len() >= 2 { octo.body.Ledger.note("gate", octo.reflex.one_line(rows[1], 150)) }
                 }
-                mind.feel(c.id, octo.reflex.clip(result, 7000))
+                if c.name == "tentacle_see" || result.contains(octo.reflex.SCREEN_NOW) {
+                    mind.see(c.id, octo.reflex.clip(result, 7000))
+                } else {
+                    mind.feel(c.id, octo.reflex.clip(result, 7000))
+                }
             }
             if out.done { break }
             // The brain tends to keep looking: after six look-only turns the spine tells it to act.

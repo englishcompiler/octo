@@ -226,7 +226,7 @@ pub fn act(instruction: str) -> str needs { octo.body.Voice, octo.body.Desk, oct
                         let done = octo.body.Desk.act_at(form, tries[k], tries[k + 1]) catch {
                             octo.body.Refused { why } => return if why.starts_with("not done") { why.clone() } else { "refused by the gate: $why" },
                         }
-                        return "$form\n${octo.reflex.clip(done, 1200)}\nThe screen may have changed: look again with tentacle_see before the next action."
+                        return after(form, done)
                     }
                     k += 2
                 }
@@ -244,5 +244,18 @@ priv fn by_name(form: str) -> str needs { octo.body.Desk } {
         // A step the desktop tool dropped says so itself; anything else is the gate's own no.
         octo.body.Refused { why } => return if why.starts_with("not done") { why.clone() } else { "refused by the gate: $why" },
     }
-    "$form\n${octo.reflex.clip(done, 1200)}\nThe screen may have changed: look again with tentacle_see before the next action."
+    after(form, done)
+}
+
+/// What the brain is told after a step that was carried out: what came of it and, straight
+/// away, the screen as it is then, so that the next step needs no look of its own. A crowded
+/// screen is shown from the top; tentacle_see with a question finds the rest.
+priv fn after(form: str, done: str) -> str needs { octo.body.Desk } {
+    let head = "$form\n${octo.reflex.clip(done, 1200)}"
+    let fresh: Option<str> = try octo.body.Desk.look()
+    let screen = fresh ?? return "$head\nThe screen could not be read after it: look with tentacle_see before the next action."
+    let lines = screen.lines()
+    if lines.len() == 0 { return "$head\nThe screen gave no text after it: look with tentacle_see before the next action." }
+    if lines.len() <= SHOW { return "$head${octo.reflex.SCREEN_NOW}$screen" }
+    "$head${octo.reflex.SCREEN_NOW}${first(lines, SHOW)}\n(${lines.len() - SHOW} more lines: tentacle_see with a question shows the ones that matter)"
 }

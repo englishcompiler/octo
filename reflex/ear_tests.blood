@@ -106,9 +106,12 @@ test "while the person speaks, the words so far are written down, and the ear sa
     assert rec.contains("state hearing") && rec.contains("rm -f \"$$dir/part.wav\"")
     let script = ear_loop("/tmp/octo-ear.abc", rec, "my-words '/tmp/octo-ear.abc/heard.wav'")
     assert script.contains("state listening") && script.contains("state transcribing") && script.contains("state paused") && script.contains("state closed")
-    // The microphone is off for as long as the file "pause" is there, and what was caught meanwhile is not kept.
-    assert script.contains("while [ -e \"$$dir/pause\" ] && ! gone; do sleep 0.2; done")
-    assert script.contains("if [ -e \"$$dir/pause\" ]; then rm -f \"$$wav\"; continue; fi")
+    // The microphone is off for as long as the file "pause" is there (a question is open), or for
+    // the minute at most that a file "mute" is new (octo is speaking); what was caught meanwhile is not kept.
+    assert script.contains("held() { [ -e \"$$dir/pause\" ] || muted; }") && script.contains("find \"$$dir/mute\" -mmin -1")
+    assert script.contains("while held && ! gone; do sleep 0.2; done") && script.contains("state muted")
+    assert script.contains("if held; then rm -f \"$$wav\"; continue; fi")
+    assert ear_state_words("muted").contains("speaking")
     assert ear_state_words("hearing") == "hearing you" && ear_state_words("paused").contains("question") && ear_state_words("") == "opening"
 }
 
@@ -129,3 +132,14 @@ test "a heard instruction is sent on the person's yes, dropped on their no, and 
     // With a wake word, an answer starts with it too.
     assert reply_word(heard_reply("Octo, send it", "octo")) == "yes" && reply_word(heard_reply("send it", "octo")) == "other" && reply_word(heard_reply("octo scrap that", "octo")) == "no"
 }
+
+test "the wake word is known one letter off, and after one stray word" {
+    assert heard_as("Okto Octo, stop listening.", "octo") is .Off && heard_as("octo stop", "octo") is .Stop
+    if heard_as("Okto, open the notes app", "octo") is .Task(t) { assert t == "open the notes app" } else { assert false }
+    if heard_as("uh octo open the notes app", "octo") is .Task(t) { assert t == "open the notes app" } else { assert false }
+    // A different word is not a call, and a short wake word is matched exactly.
+    assert heard_as("auto open the notes app", "octo") is .Nothing && heard_as("doctor, open the notes app", "octo") is .Nothing
+    assert heard_as("open the notes app and call octo", "octo") is .Nothing && heard_as("hi open the notes app", "hey") is .Nothing
+    assert wake_end(["hey", "okto", "open"], "hey octo") == .Some(2) && wake_end(["open"], "") == .Some(0) && wake_end(["open"], "octo") == .None
+}
+
