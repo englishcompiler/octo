@@ -7,7 +7,7 @@ The ear and the mouth: talking to octo, hearing it answer, and working hands-fre
 ## Hands-free: say it, and octo does it and answers
 
 ```sh
-octo voice install    # once: a sharper ear for English and a voice (about 230 MB, see below)
+octo voice install    # once: a sharper ear for English and a voice (180 MB to download, 230 MB on disk)
 octo --hands-free     # or /handsfree inside a chat
 ```
 

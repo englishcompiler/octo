@@ -48,7 +48,7 @@ Nothing you have set up changes, and nothing new is switched on by itself.
 - **`octo` wakes the body when the chat opens** and says of each part whether it answers, is
   waking, sleeps until needed, or cannot start and why. Before, the first task found that out.
 - **`octo voice install`** adds a sharper ear for English (Peel Listen) and a voice
-  (Supertonic), 230 MB together. **`/handsfree`** then puts the tentacles, auto mode, the ear
+  (Supertonic): 180 MB to download, 230 MB on disk. **`/handsfree`** then puts the tentacles, auto mode, the ear
   and spoken answers together. See [Voice](VOICE.md).
 - **In auto mode fewer steps ask.** A step your own request names (save, print, paste) goes
   ahead, and so does a click found by sight on a control the desktop tool lists. Sending,

@@ -59,7 +59,7 @@ Then:
 ## Hands-free
 
 ```sh
-octo voice install    # once: a sharper ear and a voice, about 230 MB
+octo voice install    # once: a sharper ear and a voice (180 MB to download, 230 MB on disk)
 octo --hands-free
 ```
 
