@@ -1,0 +1,230 @@
+namespace octo.reflex
+
+const SAID: str = "Dark mode is now on in Settings."
+const APPS: [str; 5] = ["Calculator", "Notes", "Google Chrome", "Safari", "Terminal"]
+
+priv fn apps() -> Vec<str> {
+    let out: Vec<str> = []
+    for a in APPS { out.push(a.clone()) }
+    out
+}
+
+test "a listener's sound is not an instruction" {
+    assert backchannel("Mm-hmm.") && backchannel("okay") && backchannel("Thank you!") && backchannel("uh huh")
+    assert !backchannel("okay stop") && !backchannel("open the calculator") && !backchannel("")
+    // Four words are a sentence, whatever they are.
+    assert !backchannel("okay okay okay okay")
+}
+
+test "octo's own voice coming back is told from a person" {
+    assert echo_of("okay i am on it", "Okay, I am on it.")
+    assert echo_of("dark mode is now on in", SAID)
+    assert echo_of("mode is", SAID) && !echo_of("mode off", SAID)
+    assert !echo_of("octo stop", SAID)
+    assert !echo_of("open the calculator", "")
+    // Nothing heard is nothing of the person's.
+    assert echo_of("", SAID)
+    // Three words in four are octo's: a recogniser slips on one.
+    assert echo_of("dark mode is now gone", SAID)
+    assert echo_of("dark mode is now", SAID)
+}
+
+test "a sentence that stops on a joining word is not finished" {
+    assert unfinished("open the calculator and") && unfinished("search for flights to") && unfinished("open the notes app,")
+    assert unfinished("write a note for my")
+    assert !unfinished("open the calculator") && !unfinished("turn dark mode on") && !unfinished("sign me in") && !unfinished("open this")
+    // One word is a stray sound or a command, not half a sentence.
+    assert !unfinished("and") && !unfinished("")
+}
+
+test "a spoken request is read as the person settled it" {
+    assert settle("um, open the uh calculator") == "open the calculator"
+    assert settle("open Safari, actually open Notes") == "open Notes"
+    assert settle("open Safari, scratch that, open Notes") == "open Notes"
+    assert settle("open the mail, no wait, open the calendar") == "open the calendar"
+    // "actually" inside a sentence is a word like any other.
+    assert settle("what is actually on my screen") == "what is actually on my screen"
+    // A correction that does not start the request over is the brain's to read.
+    assert settle("search for flights to Hanoi, no wait, Da Nang") == "search for flights to Hanoi, no wait, Da Nang"
+    assert settle("scratch that") == "scratch that"
+    assert settle("") == "" && settle("um uh") == ""
+}
+
+test "what the ear heard is settled before it is read" {
+    assert heard_as("octo, um, stop", "octo") is .Stop
+    match heard_as("Octo, open the mail, actually open the notes.", "octo") {
+        .Task(t) => assert t == "open the notes.",
+        _ => assert false,
+    }
+    match heard_as("um search for uh flights to Vietnam", "") {
+        .Task(t) => assert t == "search for flights to Vietnam",
+        _ => assert false,
+    }
+}
+
+test "octo's own words in front of an interruption are taken off" {
+    assert after_own("dark mode is now on octo open the notes", SAID, "octo") == "octo open the notes"
+    assert after_own("octo open the notes", SAID, "octo") == "octo open the notes"
+    // A sentence that merely names octo is not octo's own words plus a call.
+    assert after_own("tell me what octo is doing", SAID, "octo") == "tell me what octo is doing"
+    // Without a wake word, or with nothing being said, nothing is taken off.
+    assert after_own("dark mode is now on open the notes", SAID, "") == "dark mode is now on open the notes"
+    assert after_own("something octo open the notes", "", "octo") == "something octo open the notes"
+}
+
+test "the name alone cuts in on what octo says" {
+    assert calls_over("okay i am on it octo the voice is installed", "Okay, I am on it. The voice is installed on this machine.", "octo")
+    assert calls_over("octo", SAID, "octo") && calls_over("dark mode is now octo", SAID, "octo")
+    // octo's own voice, a nod, a sentence that only names octo: it goes on speaking.
+    assert !calls_over("dark mode is now on", SAID, "octo") && !calls_over("mm okay", SAID, "octo")
+    assert !calls_over("tell me what octo is doing", SAID, "octo")
+    // When its own sentence holds the name, or there is no wake word, nothing tells the voices apart.
+    assert !calls_over("octo is ready octo", "Octo is ready now.", "octo") && !calls_over("octo stop", SAID, "")
+    assert !calls_over("octo stop", "", "octo")
+}
+
+test "the wake word alone opens a short time in which the next sentence needs none" {
+    assert only_called("Octo.", "octo") && only_called("uh octo", "octo")
+    assert !only_called("octo stop", "octo") && !only_called("okay", "octo") && !only_called("octo", "")
+    let t = Turns {}
+    assert t.take("Octo.", "octo", 1000).len() == 0
+    assert t.note(1500) == "yes? go on"
+    let got = t.take("Open the calculator.", "octo", 4000)
+    assert got.len() == 1 && got[0] == "octo Open the calculator."
+    // The time is used once, and it runs out.
+    assert t.take("Open the notes.", "octo", 5000)[0] == "Open the notes."
+    assert t.take("octo", "octo", 10000).len() == 0
+    assert t.take("Open the notes.", "octo", 10000 + CALLED_MS + 1)[0] == "Open the notes."
+}
+
+test "a sentence that stops mid-thought waits for its rest" {
+    let t = Turns {}
+    assert t.take("octo, search for flights to", "octo", 1000).len() == 0
+    assert t.note(1200) == "waiting for the rest: octo, search for flights to …"
+    assert t.due(1000 + HOLD_MS - 1).len() == 0
+    let got = t.take("Vietnam in March.", "octo", 3000)
+    assert got.len() == 1 && got[0] == "octo, search for flights to Vietnam in March."
+    assert heard_as(got[0], "octo") is .Task(_)
+    assert t.due(99999).len() == 0
+    // With no rest it is sent as it stands when its time is up.
+    assert t.take("octo open the notes and", "octo", 20000).len() == 0
+    let late = t.due(20000 + HOLD_MS)
+    assert late.len() == 1 && late[0] == "octo open the notes and"
+    // A whole sentence, a stop and the ear's own notes are never held.
+    assert t.take("octo open the notes", "octo", 30000).len() == 1
+    assert t.take("octo stop", "octo", 30000).len() == 1
+    assert t.take("!closed the recorder failed", "octo", 30000)[0] == "!closed the recorder failed"
+}
+
+test "octo's own voice in a recording is not the person's" {
+    let t = Turns {}
+    t.speak(SAID)
+    // Its own sentence, heard through the microphone: nothing to act on, with or without a wake word.
+    let own = t.take("dark mode is now on in settings", "octo", 1000)
+    assert own.len() == 1 && heard_as(own[0], "octo") is .Nothing
+    assert t.take("dark mode is now on in settings", "", 1000).len() == 0
+    // The person spoke after it in the same recording.
+    let got = t.take("dark mode is now on in settings octo open the notes", "octo", 1000)
+    assert got.len() == 1 && got[0] == "octo open the notes"
+    // octo's words that ran on under the person's are dropped; what is left is the person's.
+    let mixed = t.take("dark mode is octo now on open the notes instead", "octo", 1000)
+    assert mixed.len() == 1 && mixed[0] == "octo open the notes instead"
+    // Only its own words after the name: the person called it, and is listened to next.
+    assert t.take("dark mode is octo now on in settings", "octo", 1000).len() == 0
+    assert t.note(1500) == "yes? go on"
+    // Long after it spoke, its words are words like any other.
+    t.quiet(2000)
+    let later = t.take("octo is dark mode now on in settings", "octo", 2000 + 15001)
+    assert later.len() == 1 && later[0] == "octo is dark mode now on in settings"
+}
+
+test "without a wake word octo's own words are taken off the front" {
+    let t = Turns {}
+    t.speak(SAID)
+    let got = t.take("dark mode is now on in settings open the calculator please", "", 1000)
+    assert got.len() == 1 && got[0] == "open the calculator please"
+    assert t.take("open the calculator please", "", 1000)[0] == "open the calculator please"
+}
+
+test "the mouth speaks beside an open ear in one of two ways" {
+    // Without cutting in, the ear is switched off for as long as the sentence takes.
+    assert mouth_while("/t/ear", "say hi", "hi there", false) == ": > '/t/ear/mute'; { say hi; }; unlink '/t/ear/mute' 2> /dev/null"
+    // With it, the ear stays open and is told the words; only this sentence's own note is taken away.
+    let open = mouth_while("/t/ear", "say hi", "it's done", true)
+    assert open.starts_with("printf '%s' 'it'\\''s done' > '/t/ear/saying'; { say hi; }; ")
+    assert open.contains("= 'it'\\''s done' ]; then unlink '/t/ear/saying'") && !open.contains("mute")
+}
+
+test "a recorder cannot outlive the ear that started it" {
+    // A recorder that does not leave on being asked is made to, a second later.
+    let mic = ear_utterance("-f avfoundation -i :default", 35, 1000, "")
+    assert mic.contains("kill -INT \"$$rec\"") && mic.contains("kill -KILL \"$$rec\"") && mic.ends_with("rec=\"\"")
+    // The person's own recorder line runs beside the loop, which stops it when octo is gone.
+    let own = ear_own("sh rec.sh '/t/heard.wav'")
+    assert own.contains("{ sh rec.sh '/t/heard.wav' ; } 2> \"$$err\" < /dev/null &") && own.contains("if gone; then pkill -KILL -P \"$$rec\"")
+    // And the loop takes its recorder with it however it ends.
+    let whole = ear_loop("/t/ear", own, "cat x")
+    assert whole.contains("trap '[ -n \"$$rec\" ] && { pkill -KILL -P \"$$rec\" 2>/dev/null; kill -KILL \"$$rec\" 2>/dev/null; }")
+}
+
+test "words said during the work either steer it or wait for it" {
+    assert steers("actually use the other one") && steers("also add eggs") && steers("no, the second one") && steers("wait, not that file")
+    assert steers("make it blue") && steers("don't save it")
+    assert !steers("open the calculator") && !steers("search for flights to Vietnam")
+    // One word steers nothing.
+    assert !steers("no") && !steers("actually")
+    assert steer_note("also add eggs.").contains("\"also add eggs\".") && steer_note("x y").contains("while you work")
+}
+
+test "how is it going is answered without a model" {
+    assert asks_status("How's it going?") && asks_status("status") && asks_status("Are you done yet?") && asks_status("what are you doing")
+    assert !asks_status("open the status page") && !asks_status("what are you")
+    assert status_line("the brain is thinking", 42) == "Still working: the brain is thinking, 42 seconds in."
+    assert status_line("", 130) == "I am still working on it, 2 minutes in." && status_line("", 1) == "I am still working on it, 1 second in."
+}
+
+test "a request that is one routine step needs no thought" {
+    assert instant("open the calculator", apps(), true) == "open \"Calculator\""
+    assert instant("Octo, can you open Google Chrome please", apps(), true) == "open \"Google Chrome\""
+    assert instant("open the notes app", apps(), true) == "open \"Notes\""
+    assert instant("switch to Safari", apps(), true) == "open \"Safari\""
+    assert instant("Google Chrome", apps(), true) == "open \"Google Chrome\""
+    assert instant("open Safari, actually open Notes", apps(), true) == "open \"Notes\""
+    assert instant("search for flights to Vietnam", apps(), true) == "go \"https://www.google.com/search?q=flights+to+vietnam\""
+    assert instant("google the weather in Delhi", apps(), true) == "go \"https://www.google.com/search?q=the+weather+in+delhi\""
+    assert instant("scroll down", apps(), true) == "scroll down 5" && instant("page up", apps(), true) == "scroll up 5"
+    assert instant("go back", apps(), true) == "press cmd+[" && instant("go back", apps(), false) == "press alt+Left"
+    assert instant("new tab", apps(), true) == "press cmd+t" && instant("new tab", apps(), false) == "press ctrl+t"
+    assert instant("reload the page", apps(), true) == "press cmd+r"
+}
+
+test "anything that is more than one routine step is left to the brain" {
+    assert instant("open notes on quantum computing", apps(), true) == ""
+    assert instant("open the calculator and add two and three", apps(), true) == ""
+    assert instant("open Photoshop", apps(), true) == ""
+    assert instant("book me a flight to Hanoi", apps(), true) == ""
+    // A search with something to do after it is two steps, and the second is the brain's.
+    assert instant("search for flights to Vietnam and book one", apps(), true) == ""
+    assert instant("google flights to Vietnam, book the cheapest", apps(), true) == ""
+    assert instant("search the web for how to open a bank account", apps(), true) == ""
+    assert instant("search for a b c d e f g h i", apps(), true) == ""
+    // A search among the person's own things is not a web search.
+    assert instant("search for my tax file", apps(), true) == "" && instant("look up the notes from Monday", apps(), true) == ""
+    assert instant("search for flights to Đà Nẵng", apps(), true) == ""
+    assert instant("", apps(), true) == "" && instant("please", apps(), true) == ""
+    assert instant("open the calculator", [], true) == ""
+}
+
+test "the gate rates an instant step by the same rules as the brain's" {
+    // A search made of the person's own words is routine; a guarded app is asked about.
+    let go = instant("search for flights to Vietnam", apps(), true)
+    assert desk_risk(go, "", "", "search for flights to Vietnam") == ""
+    assert !desk_risk(instant("open Terminal", apps(), true), "", "", "open Terminal").is_empty()
+    assert exact_action(instant("scroll down", apps(), true)) && exact_action(go)
+}
+
+test "an instant step is answered in a sentence long enough to be spoken" {
+    assert instant_said("open \"Calculator\"") == "Okay, Calculator is open now."
+    assert word_list(instant_said("go \"https://www.google.com/search?q=x\"")).len() >= 5
+    assert word_list(instant_said("scroll down 5")).len() >= 5 && word_list(instant_said("press cmd+t")).len() >= 5
+}

@@ -211,6 +211,8 @@ test "ledger notes become readable steps" {
     assert step(look, "brain", "turn 9 -> finish {\"summary\":\"Fixed é and 日本\\nboth\"}").rows == ["● finish  Fixed é and 日本 both"]
     // Colour marks a refusal and an undone edit.
     let c = Look { color: true, width: 80 }
+    // A desktop that cannot be used (a locked screen) is said in the same strong red, under the step.
+    assert step(c, "gate", "the desktop cannot be used: the screen is locked").rows[0].contains("\x1b[1;38;5;160m")
     assert step(c, "gate", "REFUSED: tests/ is protected").rows[0].contains("\x1b[1;38;5;160m") && step(c, "gate", "undone: 3 more tests fail").rows[0].contains("\x1b[38;5;210m")
 }
 

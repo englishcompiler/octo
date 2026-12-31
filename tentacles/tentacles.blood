@@ -113,7 +113,8 @@ priv fn first(lines: Vec<str>, n: u64) -> str {
 /// down to the lines that matter for the question.
 pub fn see(question: str) -> str needs { octo.body.Voice, octo.body.Desk, octo.body.Ledger } {
     let why = octo.body.Desk.ready()
-    if !why.is_empty() { return "the desktop cannot be used: $why" }
+    // The person sees why too, not only the brain: a step with nothing under it explains nothing.
+    if !why.is_empty() { octo.body.Ledger.note("gate", "the desktop cannot be used: $why"); return "the desktop cannot be used: $why" }
     let screen = octo.body.Desk.look() catch {
         octo.body.Refused { why } => return "the desktop could not be read: $why",
     }
@@ -167,7 +168,7 @@ pub fn chosen(reply: str) -> str {
 /// the gate; a wish in plain words is first turned into a form by the tentacle's model.
 pub fn act(instruction: str) -> str needs { octo.body.Voice, octo.body.Desk, octo.body.Ledger } {
     let why = octo.body.Desk.ready()
-    if !why.is_empty() { return "the desktop cannot be used: $why" }
+    if !why.is_empty() { octo.body.Ledger.note("gate", "the desktop cannot be used: $why"); return "the desktop cannot be used: $why" }
     let wish: str = instruction.trim().clone()
     let forms = "Write the action yourself, in exactly one of these forms:\n${octo.reflex.ACTION_FORMS}"
     let form: str = if octo.reflex.exact_action(wish) {

@@ -225,7 +225,7 @@ pub fn ear_close(e: EarOpen) needs { std.sys.Process } {
     if e.dir.is_empty() { return }
     let dir = octo.reflex.ear_word(e.dir)
     if (std.num.parse_u64(e.pid) ?? 0) > 1 {
-        let _ = shell("touch $dir/stop 2>/dev/null; pkill -INT -P ${e.pid} 2>/dev/null; sleep 0.3; pkill -TERM -P ${e.pid} 2>/dev/null; kill ${e.pid} 2>/dev/null; true", "", 10)
+        let _ = shell("touch $dir/stop 2>/dev/null; pkill -INT -P ${e.pid} 2>/dev/null; sleep 0.3; pkill -TERM -P ${e.pid} 2>/dev/null; sleep 0.2; pkill -KILL -P ${e.pid} 2>/dev/null; kill ${e.pid} 2>/dev/null; true", "", 10)
     }
     ear_clean(e.dir)
 }

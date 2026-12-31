@@ -12,11 +12,15 @@ pub shareable service Halt {
     /// False when nobody is at a keyboard, so nothing needs to watch for it.
     fn armed() -> bool;
     fn wanted() -> bool;
+    /// What the person said while the work runs that changes the work: "actually use the
+    /// other one". Empty when nothing was said; what is given is given once.
+    fn aside() -> str;
 }
 
 pub layer Halt.Never: Halt {
     fn armed() -> bool { false }
     fn wanted() -> bool { false }
+    fn aside() -> str { "" }
 }
 
 /// The part of the screen that lives while the body works. `pulse` is called by a second task.
@@ -46,7 +50,7 @@ pub shareable service Stage {
     /// where they go; empty for silence): with it, a question is also asked aloud. `answers`
     /// lets a short spoken yes or no answer a question while the ear is open; without it a
     /// question is answered at the keyboard only, and the microphone is off while it is open.
-    fn voice(line: str, answers: bool);
+    fn voice(line: str, answers: bool, barge: bool);
     /// How many minutes the input line may wait untouched before it hands the chat the line
     /// "/rest idle". 0 never does.
     fn rest(minutes: u64);
@@ -75,9 +79,10 @@ pub layer Stage.None: Stage {
         let _ = confirm
         false
     }
-    fn voice(line: str, answers: bool) {
+    fn voice(line: str, answers: bool, barge: bool) {
         let _ = line
         let _ = answers
+        let _ = barge
     }
     fn rest(minutes: u64) {
         let _ = minutes
@@ -132,6 +137,17 @@ pub struct ScreenState {
     ear_age: u64 = 0
     /// An instruction heard while the body was working: it is the next task.
     queued: str = ""
+    /// What was said while the body was working that changes the work: for the brain's next step.
+    asides: Vec<str> = []
+    /// What the ear remembers between utterances: a sentence waiting for its rest, a call by
+    /// name, octo's own voice.
+    turns: octo.reflex.Turns = octo.reflex.Turns {}
+    /// The ear stays open while octo speaks, so that its name cuts it off.
+    barge: bool = false
+    /// What the ear waits for between sentences: the rest of a sentence, or a request after a call by name.
+    ear_note: str = ""
+    /// One line to say aloud that the screen's own pulse decided on: the answer to "how is it going?".
+    to_say: str = ""
     /// How many rows the terminal has.
     height: u64 = 24
     /// Which model is working, and what the models have used.
@@ -203,7 +219,7 @@ priv fn busy_rows(s: ScreenState, now: u64) -> Vec<str> {
         "  ${octo.term.dim(s.look, octo.term.fit(work_text(s), std.num.max(s.look.width, 20) - 3))}",
     ]
     // The ear stays open while the body works: for "stop", and for what to do next.
-    if !s.ear_dir.is_empty() { rows.push(octo.term.ear_row(s.look, s.ear_state, s.ear_live, if s.queued.starts_with("/") { "" } else { s.queued.clone() })) }
+    if !s.ear_dir.is_empty() { rows.push(octo.term.ear_row(s.look, s.ear_state, if s.ear_state == "listening" { s.ear_note.clone() } else { s.ear_live.clone() }, if s.queued.starts_with("/") { "" } else { s.queued.clone() })) }
     rows
 }
 
@@ -299,16 +315,31 @@ priv fn screen_tell(st: std.sync.Mutex<ScreenState>, text: str) needs { std.sys.
 }
 
 /// What the ear is doing now and the words it has understood so far, read from its folder.
-priv fn ear_now(st: std.sync.Mutex<ScreenState>) needs { std.sys.Fs } {
+/// While octo speaks with the ear open, the words it is saying are there too (the file
+/// "saying"): the person's call by name among the live words stops the mouth at once.
+priv fn ear_now(st: std.sync.Mutex<ScreenState>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let dir = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str { s.ear_dir.clone() })
     if dir.is_empty() { return }
     let state: str = (std.sys.Fs.read_text("$dir/state") ?? "").trim().clone()
     let live: str = octo.reflex.one_line(std.sys.Fs.read_text("$dir/live") ?? "", 400)
-    std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {
+    let saying: str = octo.reflex.one_line(std.sys.Fs.read_text("$dir/saying") ?? "", 700)
+    let now = std.sys.Clock.now() / 1_000_000
+    let cut = std.sync.Mutex.with<ScreenState, bool>(st, |mut s: ScreenState| -> bool {
         if !state.is_empty() { s.ear_state = state.clone() }
-        // Words belong to the sentence being spoken: between sentences there are none.
+        if saying.is_empty() { s.turns.quiet(now) } else { s.turns.speak(saying) }
+        let cut = !saying.is_empty() && octo.reflex.calls_over(live, saying, s.ear_wake)
+        if cut {
+            s.turns.quiet(now)
+            s.turns.called(now)
+        }
+        if s.turns.speaking && s.ear_state != "paused" && s.ear_state != "closed" && s.ear_state != "muted" { s.ear_state = "speaking" }
+        // Words belong to the sentence being spoken: between sentences there are none, unless
+        // a sentence waits for its rest or octo was called and waits for the request.
+        s.ear_note = s.turns.note(now)
         s.ear_live = if s.ear_state == "hearing" || s.ear_state == "transcribing" { live.clone() } else { "" }
+        cut
     })
+    if cut { octo.spine.mouth_hush(dir) }
 }
 
 /// Switch the microphone off while a question is open, and on again after it: the ear's loop
@@ -323,8 +354,24 @@ priv fn ear_pause(st: std.sync.Mutex<ScreenState>, on: bool) needs { std.sys.Fs 
     }
 }
 
-/// What the ear has written since it was last read: one line per utterance.
-priv fn ear_fresh(st: std.sync.Mutex<ScreenState>) -> Vec<str> needs { std.sys.Fs } {
+/// What the ear has written since it was last read, read in the light of what came before: a
+/// sentence that stopped mid-thought waits for its rest, octo's own voice is taken out, and
+/// after a call by name the next sentence needs no wake word.
+priv fn ear_fresh(st: std.sync.Mutex<ScreenState>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let lines = ear_raw(st)
+    let now = std.sys.Clock.now() / 1_000_000
+    std.sync.Mutex.with<ScreenState, Vec<str>>(st, |mut s: ScreenState| -> Vec<str> {
+        let out: Vec<str> = []
+        for l in lines {
+            for a in s.turns.take(l, s.ear_wake, now) { out.push(a.clone()) }
+        }
+        for a in s.turns.due(now) { out.push(a.clone()) }
+        out
+    })
+}
+
+/// What the ear has written since it was last read, as it wrote it: one line per utterance.
+priv fn ear_raw(st: std.sync.Mutex<ScreenState>) -> Vec<str> needs { std.sys.Fs } {
     let dir = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str { s.ear_dir.clone() })
     if dir.is_empty() { return [] }
     let file = "$dir/heard"
@@ -369,7 +416,7 @@ priv fn draw_voice(st: std.sync.Mutex<ScreenState>, note: str) needs { std.sys.S
             pending: s.pending.clone(),
             confirm: s.ear_confirm,
             wake: s.ear_wake.clone(),
-            note: note.clone(),
+            note: if note.is_empty() { s.ear_note.clone() } else { note.clone() },
             age: s.ear_age,
         }
         let rows = octo.term.voice_frame(s.look, s.height, v, status_text(s), s.tick)
@@ -384,7 +431,7 @@ priv fn draw_voice(st: std.sync.Mutex<ScreenState>, note: str) needs { std.sys.S
 /// instruction waits for the person's yes ("send it", or Enter); "scrap that" drops it; more
 /// speech is added to it. Gives the text to hand over as the next task, when there is one,
 /// and a remark for the screen.
-priv fn voice_take(st: std.sync.Mutex<ScreenState>) -> (str, str) needs { std.sys.Fs } {
+priv fn voice_take(st: std.sync.Mutex<ScreenState>) -> (str, str) needs { std.sys.Fs, std.sys.Clock } {
     let lines = ear_fresh(st)
     if lines.len() == 0 { return ("", "") }
     std.sync.Mutex.with<ScreenState, (str, str)>(st, |mut s: ScreenState| -> (str, str) {
@@ -452,7 +499,7 @@ priv fn hand_over(st: std.sync.Mutex<ScreenState>, text: str) -> str needs { std
 /// While an ear is open and nothing is being typed, there is no input line: the ear's own
 /// screen stands in its place. A heard instruction is shown there and goes to the brain on the
 /// person's yes (Enter, or "send it"). Typing anything brings the input line back.
-priv fn edit(st: std.sync.Mutex<ScreenState>, cmds: Vec<octo.term.Cmd>) -> Option<str> needs { std.sys.Stdio, std.sys.Process, std.sys.Fs } {
+priv fn edit(st: std.sync.Mutex<ScreenState>, cmds: Vec<octo.term.Cmd>) -> Option<str> needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     enter(st)
     let voice = std.sync.Mutex.with<ScreenState, bool>(st, |mut s: ScreenState| -> bool { !s.ear_dir.is_empty() })
     // An instruction heard while the body was working comes next: after a yes, when one is wanted.
@@ -618,9 +665,9 @@ priv fn choose(st: std.sync.Mutex<ScreenState>, question: str, always: bool, lab
         s.said = []
         s.voice_answers && !s.ear_dir.is_empty()
     })
-    if voiced { let _ = ear_fresh(st) } else { ear_pause(st, true) }
+    if voiced { let _ = ear_raw(st) } else { ear_pause(st, true) }
     let asked = std.sync.Mutex.with<ScreenState, (str, str, str)>(st, |mut s: ScreenState| -> (str, str, str) { (s.mouth.clone(), s.ear_dir.clone(), s.told.clone()) })
-    if !asked.0.is_empty() { octo.spine.mouth_speak(asked.0, asked.1, octo.reflex.spoken_question(asked.2)) }
+    if !asked.0.is_empty() { octo.spine.mouth_speak(asked.0, asked.1, octo.reflex.spoken_question(asked.2), false) }
     let at: u64 = 0
     let picked = loop {
         let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
@@ -641,7 +688,7 @@ priv fn choose(st: std.sync.Mutex<ScreenState>, question: str, always: bool, lab
                 })
                 let working = std.sync.Mutex.with<ScreenState, bool>(st, |mut s: ScreenState| -> bool { s.working })
                 if !working {
-                    for l in ear_fresh(st) { lines.push(l.clone()) }
+                    for l in ear_raw(st) { lines.push(l.clone()) }
                 }
                 for l in lines {
                     match octo.reflex.heard_answer(l) {
@@ -726,7 +773,7 @@ priv fn screen_begin(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio, std
     put("\x1b[?25l$out")
 }
 
-priv fn screen_pulse(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+priv fn screen_pulse(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let keys = read_keys(st)
     let now = std.sys.Clock.now()
     // About three times a second: has the ear heard something?
@@ -756,8 +803,25 @@ priv fn screen_pulse(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio, std
                     s.queued = ""
                     rows.push("  ${octo.term.dim(s.look, "⎿")} ${octo.term.warn(s.look, "heard \"stop\"")}")
                 },
-                // Kept for when this is done; the ear's row under the busy row shows it.
-                .Task(t) => s.queued = if s.queued.is_empty() || s.queued.starts_with("/") { t.clone() } else { "${s.queued} $t" },
+                .Task(t) => {
+                    if octo.reflex.asks_status(t) {
+                        // "How is it going?" is answered from what the spine knows, and the work goes on.
+                        let step: str = match try s.busy.find(" · ") {
+                            .Ok(at) => s.busy[0..at].clone(),
+                            .Err(_) => s.busy.clone(),
+                        }
+                        let line = octo.reflex.status_line(step, (now - s.t0) / 1_000_000_000)
+                        rows.push("  ${octo.term.dim(s.look, "⎿")} ${octo.term.dim(s.look, "you asked how it is going:")} $line")
+                        s.to_say = line
+                    } else if octo.reflex.steers(t) {
+                        // It changes the work under way: the brain is told before its next step.
+                        s.asides.push(t.clone())
+                        rows.push("  ${octo.term.dim(s.look, "⎿")} ${octo.term.dim(s.look, "heard, and passed to the brain:")} ${octo.reflex.one_line(t, 120)}")
+                    } else {
+                        // Kept for when this is done; the ear's row under the busy row shows it.
+                        s.queued = if s.queued.is_empty() || s.queued.starts_with("/") { t.clone() } else { "${s.queued} $t" }
+                    }
+                },
                 .Off => s.queued = "/listen off",
                 .Closed(why) => s.queued = "/listen closed $why",
                 .Nothing => {},
@@ -772,6 +836,13 @@ priv fn screen_pulse(st: std.sync.Mutex<ScreenState>) needs { std.sys.Stdio, std
         buf
     })
     put(out)
+    // The answer to "how is it going?", aloud when octo has a voice in this chat.
+    let say = std.sync.Mutex.with<ScreenState, (str, str, str, bool)>(st, |mut s: ScreenState| -> (str, str, str, bool) {
+        let line = s.to_say.clone()
+        s.to_say = ""
+        (if s.voice_answers { s.mouth.clone() } else { "" }, s.ear_dir.clone(), line, s.barge)
+    })
+    if !say.0.is_empty() && !say.2.is_empty() { octo.spine.mouth_speak(say.0, say.1, say.2, say.3) }
 }
 
 priv fn screen_panel(st: std.sync.Mutex<ScreenState>, version: str, facts: Vec<octo.term.Fact>, foot: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
@@ -822,6 +893,13 @@ pub layer Person.Screen(cmds: Vec<octo.term.Cmd>, color: bool): octo.body.Person
     fn wanted() -> bool {
         std.sync.Mutex.with<ScreenState, bool>(st, |mut s: ScreenState| -> bool { s.stop })
     }
+    fn aside() -> str {
+        std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+            let all = std.text.join(s.asides, " ")
+            s.asides = []
+            all
+        })
+    }
     fn begin() {
         screen_begin(st)
     }
@@ -850,10 +928,11 @@ pub layer Person.Screen(cmds: Vec<octo.term.Cmd>, color: bool): octo.body.Person
         // The input line is looked at ten times a second.
         std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () { s.rest_ticks = minutes * 600 })
     }
-    fn voice(line: str, answers: bool) {
+    fn voice(line: str, answers: bool, barge: bool) {
         std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {
             s.mouth = line.clone()
             s.voice_answers = answers
+            s.barge = barge
         })
     }
     fn ear(dir: str, wake: str, label: str, since: str, confirm: bool) -> bool {
@@ -869,6 +948,8 @@ pub layer Person.Screen(cmds: Vec<octo.term.Cmd>, color: bool): octo.body.Person
             s.ear_age = 0
             s.pending = ""
             s.queued = ""
+            s.asides = []
+            s.turns = octo.reflex.Turns {}
         })
         true
     }

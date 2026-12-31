@@ -30,6 +30,8 @@ leg_read   = "small"     # or "none": the brain reads whole files itself
 enabled = false          # true switches them on for every run (or use --desk for one run)
 ask = "serious"          # in auto mode: "serious" asks before a step that sends, buys, removes or signs
                          # in; "always" asks before every action; "never" asks nothing
+# instant = false        # send every request to the brain (default: a request that is one routine step,
+                         # such as "open the calculator" or "scroll down", is done by plain code at once)
 # review = "octo"        # who asks about a step the desktop tool wants confirmed: "octo" (one question, in
                          # octo's menu) or "tool" (the tool's own overlay asks as well)
 # go = "xdg-open {url}"  # your own way to open a web address (built in on macOS)
@@ -56,13 +58,14 @@ ask = "serious"          # in auto mode: "serious" asks before a step that sends
 # live = false           # do not show the words while you speak
 # source = "-f avfoundation -i :1"   # another microphone, as ffmpeg options
 # with_desk = false      # do not open the ear when the tentacles are switched on
+# barge_in = false       # do not listen while octo speaks (default: with a wake word set, saying it cuts in)
 # listen = "my-recorder {wav}"       # your own recorder for the open ear: records one sentence, then leaves
 # record = "ffmpeg -f avfoundation -i :default -ar 16000 -ac 1 -y {wav}"   # your own recorder: one command that stops when it reads q
 # transcribe = "whisper-cli -f {wav}"   # your own transcriber: any command that prints the words of {wav}
 
 [mouth]                  # spoken answers; see docs/VOICE.md. Every line here is optional
-# voice = "auto"         # "auto": the voice model when installed, else the system's voice; "model";
-                         # "system"; "off"
+# voice = "auto"         # "auto": atlas-tts when installed, else Supertonic when installed, else the
+                         # system's voice; "atlas"; "model" (Supertonic); "system"; "off"
 # say = "my-tts {text}"  # your own program that says {text} aloud
 # speak = true           # read answers aloud in an ordinary chat too, not only in hands-free mode
 

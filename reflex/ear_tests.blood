@@ -91,7 +91,7 @@ test "the open ear's loop is plain shell, with the person's values in their plac
     assert script.starts_with("dir='/tmp/octo-ear.abc'\n") && !script.contains("@")
     assert script.contains("{ my-words '/tmp/octo-ear.abc/heard.wav' ; } 2>> \"$$err\"")
     // It leaves when octo does, takes its folder with it, and deletes each recording once it is text.
-    assert script.contains("kill -0 \"$$OCTO_PID\"") && script.contains("trap 'rm -rf \"$$dir\"' EXIT") && script.contains("rm -f \"$$wav\"\n")
+    assert script.contains("kill -0 \"$$OCTO_PID\"") && script.contains("; rm -rf \"$$dir\"' EXIT") && script.contains("rm -f \"$$wav\"\n")
     assert script.contains("printf '%s\\n' \"$$words\" >> \"$$dir/heard\"")
     // The microphone is the person's to name.
     assert ear_record_from("-f avfoundation -i :2", 30).contains(" -f avfoundation -i :2 -t 30 ") && ear_source("Linux") == "-f pulse -i default"

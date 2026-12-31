@@ -323,12 +323,15 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
     }
     if who == "spine" {
         if text.starts_with("tests before:") { return Shown { rows: [dim(look, "  ${fit(text, room)}")] } }
+        // A step the spine took by reflex is a step like the brain's, and is shown as one.
+        if text.starts_with("instant: ") { return Shown { rows: ["${warn(look, "●")} ${fit(text, room)}"], busy: "a reflex is working" } }
+        if text.starts_with("the instant step ") { return Shown { rows: ["  ${dim(look, "⎿ ${fit(text, room - 4)}")}"] } }
         return Shown { busy: text.clone() }
     }
     let row = fit(text, room)
     if who == "gate" {
         let low = std.text.lower(text)
-        let shade = if low.contains("refused") || low.contains("not allowed") || low.starts_with("not done") || low.starts_with("nothing was") {
+        let shade = if low.contains("refused") || low.contains("not allowed") || low.starts_with("not done") || low.starts_with("nothing was") || low.starts_with("the desktop cannot be used") {
             bad(look, row)
         } else if low.contains("undone") || low.contains("put back") || low.contains("could not see") {
             warn(look, row)

@@ -32,6 +32,10 @@ pub struct Outcome {
     repeats: u64 = 0
     nudges: u64 = 0
     pushbacks: u64 = 0
+    /// Times the person said something during the work that was handed to the brain.
+    asides: u64 = 0
+    /// The task was one routine step, carried out by reflex with no model asked.
+    instant: bool = false
     writes: u64 = 0
     /// Actions on the desktop.
     acts: u64 = 0
@@ -84,7 +88,7 @@ priv fn limb(c: octo.brain.Call, mut reach: octo.legs.Reach) -> str needs { octo
 }
 
 /// Work on what `mind` was last told, until the brain finishes, a rule stops it, or the turns run out.
-pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) -> Outcome needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Desk, octo.body.Ledger, octo.body.Vitals } {
+pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) -> Outcome needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Desk, octo.body.Ledger, octo.body.Vitals, Halt } {
     let out = Outcome {}
     let seen: Vec<Seen> = []
     // A step was carried out on the desktop and nobody has looked since; and whether the brain
@@ -105,6 +109,14 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
         // A desktop task is mostly looks at the screen, and only the newest are worth their room.
         let folded = mind.fold(plan.budget_bytes / 2, 2)
         if folded > 0 { octo.body.Ledger.note("spine", "folded the older looks at the screen: ${folded / 1000}k characters less for the brain to read each turn") }
+        // What the person said since the last step that changes the work reaches the brain now,
+        // as theirs, before it decides the next step.
+        let aside = Halt.aside()
+        if !aside.trim().is_empty() {
+            mind.hear(octo.reflex.steer_note(aside))
+            octo.body.Ledger.note("spine", "the person, during the work: ${octo.reflex.one_line(aside, 120)}")
+            out.asides += 1
+        }
         mind.fit(plan.budget_bytes)
         let step = match try mind.next() {
             .Ok(t) => t,

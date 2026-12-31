@@ -36,6 +36,10 @@ one with the real brain):
 | You say | What happens |
 |---|---|
 | "octo, " and a task | It is carried out. While octo works, a second task is kept and done next. |
+| "octo" and nothing more | octo shows "yes? go on", and what you say in the next 8 seconds needs no wake word. |
+| "octo" while it is speaking | It stops speaking and listens: the same 8 seconds. |
+| "octo, how is it going?" while it works | One sentence on what it is doing and for how long, from plain code: the brain is not interrupted. |
+| "octo, actually …", "also …", "wait, …", "no, …" while it works | The sentence goes to the brain before its next step and changes the task under way. |
 | "yes", "go ahead", "do it", "sure" · "no", "cancel", "don't" | The answer to a question octo asked aloud. Only a short, plain yes or no counts; anything else leaves the question open, and you can always answer at the keyboard. |
 | "octo, stop" | The work under way stops, as with Esc. |
 | "octo, stop listening" | The ear closes. `/handsfree` ends the mode and puts your earlier mode back. |
@@ -51,8 +55,30 @@ a password manager; and a web address you did not name. One thing is new in 0.6.
 own request names is yours to have. "…and save it" lets Save go ahead; "erase" and "send" are
 never waved through that way.
 
-**While octo speaks the microphone is off**, so it never takes its own voice for an instruction.
-The screen says "not listening: octo is speaking" and the web pulses. Esc cuts it short.
+### Talking over and around octo (0.7.0)
+
+Speech models that listen and speak at once ("full duplex") need tens of gigabytes of memory or
+a graphics card; none of the open ones runs beside a brain in 16 GB. octo keeps its three small
+parts (an ear, a brain, a mouth) and takes the habits that make such a model pleasant, each as
+plain code with a test:
+
+| Habit | How octo does it |
+|---|---|
+| You can cut in. | While octo says an answer the ear stays open. Say "octo": it stops speaking and listens. Only the name cuts in, not a whole sentence, because that is what a small ear reliably hears under another voice ([measured](MEASURED.md#talking-over-and-around-octo-070)). |
+| It does not answer itself. | The mouth tells the ear the words it is saying. Those words are taken off the front of what is heard for 15 seconds, and an utterance that is only their echo is dropped. |
+| It does not jump in mid-sentence. | A task that stops on a joining word ("…and", "…to the", a trailing comma) waits up to 3.5 seconds for its rest and is sent whole. |
+| It hears what you meant. | "um" and "uh" are dropped, and a restart counts once: "open Safari, actually open Notes" is sent as "open Notes". |
+| You can steer it mid-task. | See the table above: a question about progress is answered at once, a correction reaches the brain before its next step, anything else waits its turn. |
+| It answers at once. | The few short sentences octo says when it takes a task are kept as sound clips after their first use, so the acknowledgement starts in a fiftieth of a second, not after the voice model has run. |
+
+**While octo asks a question the microphone is off**, as before: a spoken yes or no must be
+yours, said after the question. The screen says "not listening: octo is speaking". Cutting in
+needs a wake word, so outside hands-free mode (or with `[ear] wake` unset) octo is not listened to
+while it speaks at all; `[ear] barge_in = false` gives that behaviour everywhere. Esc cuts any
+speech short.
+
+With loudspeakers the ear hears octo's own voice; with headphones it does not. Both were tried
+with sound files only: no real microphone or loudspeaker has been in the loop yet.
 
 ### The mouth
 
@@ -60,7 +86,8 @@ The mouth is one command that says a sentence aloud. `octo voice` shows which on
 
 | `[mouth] voice` | What speaks |
 |---|---|
-| `"auto"` (default) | The voice model when `octo voice install` has put it there, else the system's own voice. |
+| `"auto"` (default) | atlas-tts when `octo voice install atlas` has put it there; else Supertonic when `octo voice install` has; else the system's own voice. |
+| `"atlas"` | [atlas-tts](https://huggingface.co/devpatel19/atlas-tts), a very small text-to-speech model (Apache-2.0, 10 MB, English, one voice): one program of its own, no runtime. Apple Silicon Macs and x86_64 Linux; needs Perl. |
 | `"model"` | [Supertonic](https://huggingface.co/Supertone/supertonic), a small text-to-speech model (MIT, 85 MB), through the sherpa-onnx runtime. |
 | `"system"` | `say` on macOS, `espeak-ng` or `spd-say` on Linux. |
 | `"off"` | Nothing: answers stay on screen. |
@@ -76,9 +103,19 @@ spoken and then transcribed again by the ear; fewer wrong words means clearer sp
 | Voice | Size | Words wrong of 48 | Time to make 18 s of speech |
 |---|---|---|---|
 | Supertonic (the default model) | 85 MB | 1 | 1.8 s |
+| atlas-tts (`octo voice install atlas`), on another set: 14 of octo's sentences, 132 words | 10 MB | 0 of 132 (Supertonic: 4 on that set) | 0.015 s for an 11 s clip (Supertonic: 0.41 s) |
 | Piper, a British male voice | 63 MB | 2 | 6.9 s |
 | Kitten nano | 25 MB | 3 | 4.7 s |
 | The macOS system voice | 0 | 3 | 5.6 s |
+
+**The faster voice.** `octo voice install atlas` adds atlas-tts and octo speaks with it from
+then on. It makes any sentence in about a hundredth of a second, where Supertonic takes about a
+third of a second, and it says one-word answers ("Yes.", "Done.") clearly, which Supertonic
+sometimes mumbles. It has one voice, and by its author's own account it is not the most natural
+one: listen, and set `[mouth] voice = "model"` if you prefer Supertonic. What octo downloads is
+its author's ready-made program at one pinned commit, checked against a checksum; built from the
+source published beside it, that program gave the same sound byte for byte
+([measured](MEASURED.md#talking-over-and-around-octo-070)).
 
 ### Two ears
 

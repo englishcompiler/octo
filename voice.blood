@@ -6,6 +6,7 @@ namespace octo.main
 /// `octo voice`: what octo hears and speaks with, and what is installed.
 priv fn voice(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, octo.body.Person } {
     if a.sub == "install" { return voice_install(a) }
+    if a.sub == "install-atlas" { return atlas_install(a) }
     let rt = octo.spine.speech_rt()
     let speaks = octo.spine.mouth_voice(cfg)
     say("voice          one small runtime gives octo a sharper ear for English and a mouth to answer with")
@@ -13,6 +14,7 @@ priv fn voice(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, oc
     say("ear            Peel Listen 1 (Apache-2.0, 46 MB, English): ${if octo.spine.peel_ready() { "installed" } else { "not installed" }}")
     say("               in use now: ${octo.spine.ear_label(cfg)}")
     say("mouth          Supertonic (MIT, 85 MB): ${if octo.spine.mouth_model_ready() { "installed" } else { "not installed" }}")
+    say("fast mouth     atlas-tts (Apache-2.0, 10 MB, English, one voice): ${if octo.spine.atlas_ready() { "installed" } else { "not installed · `octo voice install atlas` adds it" }}")
     say("               speaks now with: ${if speaks.is_empty() { "nothing (no voice on this machine; `octo voice install` adds one)" } else { speaks }}")
     say("hands-free     /handsfree in a chat, or octo --hands-free: say \"octo\" and what you want; octo answers aloud")
     if rt.is_empty() || !octo.spine.peel_ready() || !octo.spine.mouth_model_ready() {
@@ -20,6 +22,69 @@ priv fn voice(a: Args, cfg: octo.spine.Config) -> u8 needs { std.sys.Process, oc
         return 1
     }
     say("               ready")
+    0
+}
+
+/// The start of every install's shell: go to the folder `$d`, and `fetch ADDRESS FILE CHECKSUM`,
+/// which downloads to a side file, takes a cut-off download up where it stopped, and puts the
+/// file in place only when its checksum is right.
+priv const FETCH: str = r#"set -e; mkdir -p "$d"; cd "$d"; sum() { if command -v sha256sum > /dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }; fetch() { if [ -f "$2" ] && [ "$(sum "$2")" = "$3" ]; then return 0; fi; curl -fsSL --retry 3 -C - -o "$2.part" "$1"; if [ "$(sum "$2.part")" != "$3" ]; then unlink "$2.part"; echo "$2 did not match its checksum and was removed"; exit 1; fi; mv "$2.part" "$2"; }; "#
+
+/// Fetch atlas-tts: one ready-made program and its data, at one pinned commit of its author's
+/// repository, each file checked against its checksum before it is put in place. Nothing is
+/// built and nothing is run during the install.
+priv fn atlas_install(a: Args) -> u8 needs { std.sys.Process, octo.body.Person } {
+    let os: str = octo.spine.shell("uname -s", "", 10).out.trim().clone()
+    let arch: str = octo.spine.shell("uname -m", "", 10).out.trim().clone()
+    let asset = octo.spine.atlas_asset(os, arch)
+    let dir = octo.spine.atlas_dir()
+    if octo.spine.atlas_ready() {
+        say("atlas-tts is already installed. `octo voice` shows what octo speaks with.")
+        return 0
+    }
+    if asset.0.is_empty() {
+        say("atlas-tts has a ready-made program for Apple Silicon Macs and for x86_64 Linux only (this is $os $arch).")
+        say("The voice octo has stays as it is.")
+        return 1
+    }
+    let lacks: Vec<str> = []
+    for tool in ["curl", "perl"] {
+        if octo.spine.shell("command -v $tool > /dev/null 2>&1", "", 10).code != 0 { lacks.push(tool.clone()) }
+    }
+    if lacks.len() > 0 {
+        say("the install needs these programs first: ${std.text.join(lacks, ", ")}")
+        return 1
+    }
+    say("atlas-tts (Apache-2.0) is a very small English voice, with one voice. It makes a sentence in about a")
+    say("hundredth of a second, where Supertonic takes about a third of a second. octo will:")
+    say("  - download its ready-made program (1 MB) and its data (9 MB) from its author's repository, at one")
+    say("    pinned commit, and check each file:  ${octo.spine.ATLAS_BASE}")
+    say("  - put them in $dir")
+    say("The program's source is published beside it; octo only runs it, as it runs your test command.")
+    say("From then on octo speaks with it. `[mouth] voice = \"model\"` in octo.toml goes back to Supertonic.")
+    if !a.yes {
+        let go = confirm("Install it?", false)
+        if !(go ?? false) {
+            say("nothing was installed.")
+            return 1
+        }
+    }
+    say("downloading ...")
+    let files = ""
+    for i in 0..octo.spine.ATLAS_FILES.len() {
+        let f = octo.spine.ATLAS_FILES[i]
+        files.push("fetch ${octo.reflex.ear_word("${octo.spine.ATLAS_BASE}/data/$f")} $f ${octo.spine.ATLAS_SUMS[i]}; ")
+    }
+    let body = r#"fetch "$base/$asset" atlas "$asset_sum"; chmod +x atlas; "#
+    let vars = "d=${octo.reflex.ear_word(dir)}; base=${octo.reflex.ear_word(octo.spine.ATLAS_BASE)}; asset=${octo.reflex.ear_word(asset.0)}; asset_sum=${asset.1}; "
+    let r = octo.spine.shell("$vars$FETCH$body${files}echo \"installed the fast voice in $$d\"", "", 1200)
+    let last: str = octo.reflex.tail(r.out, 1).clone()
+    if r.code != 0 || !last.starts_with("installed ") {
+        say("the install did not finish (run `octo voice install atlas` again): ${octo.reflex.one_line(octo.reflex.tail(r.out, 3), 300)}")
+        return 1
+    }
+    say(last)
+    say("octo speaks with it from now on: `octo voice` shows that, and `octo --hands-free` uses it.")
     0
 }
 
@@ -69,12 +134,11 @@ priv fn voice_install(a: Args) -> u8 needs { std.sys.Process, octo.body.Person }
         }
     }
     say("downloading ... (a download that was cut off is taken up where it stopped)")
-    let head = r#"set -e; mkdir -p "$d"; cd "$d"; sum() { if command -v sha256sum > /dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }; fetch() { if [ -f "$2" ] && [ "$(sum "$2")" = "$3" ]; then return 0; fi; curl -fsSL --retry 3 -C - -o "$2.part" "$1"; if [ "$(sum "$2.part")" != "$3" ]; then unlink "$2.part"; echo "$2 did not match its checksum and was removed"; exit 1; fi; mv "$2.part" "$2"; }; "#
     let runtime = r#"if [ ! -x rt/bin/sherpa-onnx-offline ] || [ ! -x rt/bin/sherpa-onnx-offline-tts ]; then fetch "$base/v$ver/$asset" runtime.tar.bz2 "$asset_sum"; mkdir -p rt.new; tar -xjf runtime.tar.bz2 -C rt.new --strip-components 1; find rt.new/bin -type f ! -name sherpa-onnx-offline ! -name sherpa-onnx-offline-tts -delete; if [ -d rt ]; then mv rt rt.old; fi; mv rt.new rt; unlink runtime.tar.bz2; fi; "#
     let ear = "mkdir -p peel; ${peel_fetches()}"
     let mouth = r#"if [ ! -f "$folder/voice.bin" ]; then fetch "$base/tts-models/$voice" voice.tar.bz2 "$voice_sum"; tar -xjf voice.tar.bz2; unlink voice.tar.bz2; fi; echo "installed the voice in $d""#
     let vars = "d=${octo.reflex.ear_word(dir)}; base=${octo.reflex.ear_word(octo.spine.SPEECH_BASE)}; ver=${octo.spine.SPEECH_VERSION}; asset=${octo.reflex.ear_word(asset.0)}; asset_sum=${asset.1}; voice=${octo.spine.MOUTH_FILE}; voice_sum=${octo.spine.MOUTH_SUM}; folder=${octo.spine.MOUTH_FOLDER}; "
-    let r = octo.spine.shell("$vars$head$runtime$ear$mouth", "", 3600)
+    let r = octo.spine.shell("$vars$FETCH$runtime$ear$mouth", "", 3600)
     let last: str = octo.reflex.tail(r.out, 1).clone()
     if r.code != 0 || !last.starts_with("installed ") {
         say("the install did not finish (run `octo voice install` again to take it up where it stopped): ${octo.reflex.one_line(octo.reflex.tail(r.out, 3), 300)}")

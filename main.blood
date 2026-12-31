@@ -2,7 +2,7 @@
 /// it builds the body's services from it and hands each part only what its `needs` row names.
 namespace octo.main
 
-const VERSION: str = "0.6.0"
+const VERSION: str = "0.7.0"
 /// Put under a task when the answer will be said aloud. It is octo's note, not the person's words.
 const HEARD_NOTE: str = "(A note from octo, not from the person: your answer to this will be read aloud. Keep it to one or two short sentences. Put first what was done or found; if you need something from the person, say that in the same breath.)"
 
@@ -230,8 +230,10 @@ pub fn parse_args(argv: Vec<str>) -> Args {
         a.command = "voice"
         if words.len() == 2 && words[1] == "install" {
             a.sub = "install"
+        } else if words.len() == 3 && words[1] == "install" && words[2] == "atlas" {
+            a.sub = "install-atlas"
         } else if words.len() != 1 {
-            a.bad = "voice takes one word, install, or nothing to show its state"
+            a.bad = "voice takes install, install atlas, or nothing to show its state"
             return a
         }
     }
@@ -558,7 +560,40 @@ priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind
                     has_tests: !cfg.suite.is_empty(),
                     budget_bytes: std.num.max(brain_window * 3 / 2, 12_000),
                 }
-                let out = octo.spine.run(plan, mut mind, mut reach)
+                // A request that is exactly one routine step on the desktop is carried out by
+                // reflex: the same action, through the same gate, without a thought. What the gate
+                // turns down or what did not land is the brain's to work out; a no from the
+                // person is a no.
+                let quick = if cfg.desk_on && cfg.desk_instant { octo.reflex.instant(task, octo.spine.apps_here(cfg).split(", "), octo.spine.shell("uname -s", "", 10).out.trim() == "Darwin") } else { "" }
+                let landed = ""
+                let denied = false
+                let shut = ""
+                if !quick.is_empty() {
+                    octo.body.Ledger.note("spine", "instant: $quick (one routine step: no model is asked)")
+                    let r = octo.tentacles.act(quick)
+                    if octo.reflex.step_carried(quick, r) {
+                        landed = r.clone()
+                    } else if r.contains("the person did not allow it") {
+                        denied = true
+                    } else if r.starts_with("the desktop cannot be used: ") {
+                        // A locked screen or a missing tool stops the brain as surely as it stopped
+                        // the reflex: asking a model would only spend time on the same refusal.
+                        shut = r["the desktop cannot be used: ".len()..].clone()
+                    } else {
+                        octo.body.Ledger.note("spine", "the instant step did not land (${octo.reflex.one_line(r, 160)}): the brain takes the task")
+                    }
+                }
+                let out = if !landed.is_empty() {
+                    mind.nudge("This request was one routine step. The spine carried it out by reflex, without you: $quick. It is done.")
+                    octo.spine.Outcome { done: true, answered: true, answer: octo.reflex.instant_said(quick), text: "answered", instant: true }
+                } else if denied {
+                    octo.spine.Outcome { text: "you did not allow the step, so nothing was done" }
+                } else if !shut.is_empty() {
+                    mind.nudge("This request was one routine step ($quick). It was not carried out, because the desktop cannot be used: $shut.")
+                    octo.spine.Outcome { done: true, answered: true, answer: "I did nothing, because ${octo.reflex.one_line(shut, 200)}.", text: "answered", instant: true }
+                } else {
+                    octo.spine.run(plan, mut mind, mut reach)
+                }
                 // After Esc the person wants the prompt back, not one more test run.
                 let halted = octo.spine.Halt.wanted() && !out.done
                 if halted { out.text = "interrupted: nothing more was done. What was changed so far is kept; /undo puts it back." }
@@ -941,7 +976,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
     let spoke: u64 = 0
     if cfg.speak {
         mouth = octo.spine.mouth_line(cfg)
-        octo.spine.Stage.voice(mouth, false)
+        octo.spine.Stage.voice(mouth, false, false)
     }
     octo.spine.Stage.rest(cfg.rest_minutes)
     let queued = if a.hands { "/handsfree on" } else if a.listen { "/listen" } else if cfg.desk_on && screen && cfg.ear_with_desk && cfg.model_for(.Brain) is .Some(_) && octo.spine.ear_open_missing(cfg).len() == 0 { "/listen" } else { "" }
@@ -1058,7 +1093,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             }
         } else if text == "/voice" || text.starts_with("/voice ") {
             let words = text.split(" ")
-            let _ = voice(Args { command: "voice", sub: if words.len() >= 2 && words[1] == "install" { "install" } else { "" } }, cfg)
+            let _ = voice(Args { command: "voice", sub: if words.len() >= 3 && words[1] == "install" && words[2] == "atlas" { "install-atlas" } else if words.len() >= 2 && words[1] == "install" { "install" } else { "" } }, cfg)
         } else if text == "/handsfree" || text.starts_with("/handsfree ") {
             let rest: str = text[10..].trim().clone()
             let want = if rest.is_empty() { !cfg.hands_free } else { rest == "on" }
@@ -1086,7 +1121,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                     minds = []
                     cfg.desk_app = ""
                     cfg.desk_app_id = ""
-                    octo.spine.Stage.voice(mouth, true)
+                    octo.spine.Stage.voice(mouth, true, cfg.ear_barge && !cfg.ear_wake.is_empty())
                     let _ = wake(cfg, root)
                     say("hands-free on · say \"${cfg.ear_wake}\" and what you want done\n  routine steps go ahead; sending, paying, removing and signing in wait for your yes\n  yes and no can be spoken or typed · \"${cfg.ear_wake}, stop\" stops work · /handsfree ends this")
                     if mouth.is_empty() { say("  no voice on this machine, so answers stay on screen · /voice install adds one") }
@@ -1099,7 +1134,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                         let _ = octo.spine.Stage.ear("", "", "", "", true)
                     }
                     queued = "/listen"
-                    octo.spine.mouth_speak(mouth, "", "Hands-free is on. Say ${cfg.ear_wake}, and what you want.")
+                    octo.spine.mouth_speak(mouth, "", "Hands-free is on. Say ${cfg.ear_wake}, and what you want.", false)
                 }
             } else {
                 cfg.hands_free = false
@@ -1110,7 +1145,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                 let _ = try cfg.set_mode(mode_was)
                 mouth = ""
                 minds = []
-                octo.spine.Stage.voice("", false)
+                octo.spine.Stage.voice("", false, false)
                 say("hands-free off: ${cfg.mode} mode, answers on screen, questions at the keyboard. The tentacles stay on (/desk switches them off).")
                 if !heard.dir.is_empty() {
                     octo.spine.ear_close(heard)
@@ -1238,14 +1273,14 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             }
             // With a mouth, a few words at once: the task was taken.
             if cfg.speak && cfg.hands_free {
-                octo.spine.mouth_speak(mouth, heard.dir, octo.reflex.ack(spoke))
+                octo.spine.mouth_speak(mouth, heard.dir, octo.reflex.ack(spoke), cfg.ear_barge && !cfg.ear_wake.is_empty())
                 spoke += 1
             }
             let r = watched(root, cfg, quiet, text, mut mind)
             // And the gist of the answer when it is done; the whole of it is on screen.
             if cfg.speak {
                 let closing: str = if r.out.answer.trim().is_empty() { "I stopped before finishing: ${r.out.text}." } else { r.out.answer.clone() }
-                octo.spine.mouth_speak(mouth, heard.dir, octo.reflex.spoken(closing, 240))
+                octo.spine.mouth_speak(mouth, heard.dir, octo.reflex.spoken(closing, 240), cfg.ear_barge && !cfg.ear_wake.is_empty())
             }
             // The app the tentacles were in stays theirs for the next task of this chat.
             cfg.desk_app = r.desk_app.clone()

@@ -20,7 +20,9 @@ rules: what may change, what you are asked about, what is undone when tests fail
   <img src="docs/media/handsfree.png" width="860" alt="octo in hands-free mode, with the real local brain. The task as the ear heard it: switch dark mode on in settings. Two steps in Settings, each asked about and each answered with a spoken yes. The answer: Dark mode is now on in Settings. Below, a large red web, and beside it: not listening, octo is speaking.">
 </p>
 
-> **Version 0.6.0, and what "works" means here.** The coding work, setup, the model manager and
+> **Version 0.7.0, and what "works" means here.** New in 0.7.0: you can talk to octo while it
+> speaks and while it works ([how](docs/VOICE.md#talking-over-and-around-octo-070)), and a request
+> that is one routine step is done at once, with no model asked. The coding work, setup, the model manager and
 > the screen are tested with real local models. Computer use, voice and hands-free mode are
 > tested end to end on a **stand-in desktop** with the real brain, the real ear and voice
 > models, and synthetic voices; on a real screen only an earlier, smaller version was run (two
@@ -60,6 +62,7 @@ Then:
 
 ```sh
 octo voice install    # once: a sharper ear and a voice (180 MB to download, 230 MB on disk)
+octo voice install atlas   # optional: a much faster voice (10 MB, English, one voice)
 octo --hands-free
 ```
 

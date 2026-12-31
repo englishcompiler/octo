@@ -45,6 +45,70 @@ Small samples, one laptop with 16 GB of memory and no fan, three free local mode
 quantised model as the brain (its server can release memory on request), a code model for both
 hands (started on demand), and the small on-device model for both legs.
 
+### Talking over and around octo (0.7.0)
+
+All with sound files: synthetic voices, no microphone, no loudspeaker.
+
+**What a small ear hears under octo's own voice.** A person's clip mixed over a clip of octo
+speaking, with octo's voice louder or quieter than the person's, read by Peel Listen:
+
+| The person says | octo 6 dB louder | same level | 6 dB quieter | 12 dB quieter |
+|---|---|---|---|---|
+| "Octo, stop." | nothing of it | the name; "stop" lost | the name; "stop" lost | the name; "stop" lost |
+| "Octo, wait, open the notes instead." | nothing of it | nothing of it | the name and "open the notes instead", between octo's words | the whole sentence |
+| "Mm-hmm. Okay." (no name) | no name | no name | no name | no name |
+
+octo's own clip alone never produced the name. So the name survives a mix far more often than
+the words after it, and that is why cutting in is by name: octo stops and listens, and the
+request is said into silence.
+
+| What | Measured |
+|---|---|
+| How soon the name is seen while octo speaks (the words so far are transcribed every 0.6 s; one pass takes 0.32 to 0.39 s) | 0.7 s after "Octo, stop." at all three levels where it was heard; 1.3 to 2.0 s for the longer sentence. |
+| The acknowledgement ("Okay, I am on it." and three like it), from the request to the sound player being started | 0.36 to 0.84 s when the voice model makes the clip; 0.02 s from a kept clip. |
+| A request that is one routine step | No model call at all (the trace holds no brain turn). The time saved against the real brain was not measured. |
+| A recorder that stopped answering, when octo is left (a pretend microphone: a pipe fed from a file, and the recorder frozen) | 0.6.0 left the recorder running; 0.7.0 leaves none. |
+
+**A faster mouth, taken as an option.** atlas-tts (under a million parameters, 10 MB,
+Apache-2.0), one fresh process per sentence, as octo's mouth runs it:
+
+| | Supertonic (the default) | atlas-tts |
+|---|---|---|
+| From starting the command to the whole clip, a sentence of one to nineteen words | 0.25 to 0.39 s | 0.011 to 0.015 s (0.53 s the very first time) |
+| The same for 11 s of speech | 0.41 s | 0.015 s |
+| 14 of octo's own sentences, 132 words, read back by the ear ("12" came back as "twelve" for both, and is not counted) | 4 words wrong: "On it." came out silent, and two words were dropped | every word right |
+| "Yes.", "Done.", "On it." | two clear, one silent (and 12 silent or mumbled in 166 earlier) | clear in all three; the same text always gives the same clip |
+| Hands-free on the stand-in desktop, scripted brain: from the sentence being heard to the sound player being started | not run | 0.24 s for the acknowledgement, 0.37 s for the answer |
+| `octo voice install atlas`, from nothing | | 7 s, four files, each checked |
+
+Its author's ready-made program was run with the network and file writing shut off and compared
+with a build from the published source: the same sound, byte for byte, in 14 of 14 sentences.
+How natural it sounds was not judged here: nothing was played.
+
+**Another ear, tried and not taken.** Kirinki-Global (135 MB, Core ML, Apache-2.0) on the same
+clips:
+
+| | Peel Listen (in use) | Kirinki-Global |
+|---|---|---|
+| Clean speech | every word right | every word right, with capitals and full stops |
+| One sentence, whole command | 0.37 s | 0.63 s (0.05 to 0.10 s once the model is loaded, which needs a program that stays running) |
+| First start | none | 19.5 s to prepare the model, once |
+| The name under octo's voice at the same level, and 6 dB quieter | heard | lost: it wrote octo's sentence only |
+| "Um, open the, uh, notes app. I mean, open the calculator." | every word, fillers included | dropped "uh" and "I mean", kept "um" and both halves |
+
+It is the better ear for dictation and the worse one for being cut in on, which is what octo
+needs it for.
+
+Two faster transcribers were read about and not run: tinyasr.blood (the same TinyASR model on
+the graphics chip: its gain is on long recordings, and octo's sentences are two seconds long)
+and whisper.blood (its authors report 0.13 to 0.17 s for an 11 s clip; it needs an older
+compiler version to build).
+
+**Models that listen and speak at once**, read about and not run, because none fits beside a
+brain in 16 GB: Skydive Duo (a 26.5 GB bridge on a 27-billion-parameter base), AwakenFullDuplex
+(18.9 GB), MiniCPM-o 5.5 (32 GB of memory recommended for its 4-bit form), and LLaDA3.0-Live
+(needs a CUDA graphics card).
+
 ### Daily desktop tasks (0.6.0)
 
 Thirteen requests of the kind a person makes of a computer in one sentence, run in auto mode

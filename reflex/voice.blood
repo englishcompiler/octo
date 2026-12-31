@@ -30,7 +30,14 @@ priv const LOUD: str = r#"loud() { [ "$(wc -c < "$1")" -gt 400000 ] && return 0;
 
 /// The end of the model's line: a silent clip is made again, twice at most; then the sound file
 /// is played and thrown away. A voice that was stopped half-way is not started again.
-priv const PLAY_ONCE: str = r#"ok=1; voice || ok=0; if [ $ok = 1 ] && ! loud "$t"; then voice || ok=0; fi; if [ $ok = 1 ] && ! loud "$t"; then voice || ok=0; fi; [ $ok = 1 ] && play "$t"; unlink "$t" 2>/dev/null"#
+priv const PLAY_ONCE: str = r#"ok=1; voice || ok=0; if [ $ok = 1 ] && ! loud "$t"; then voice || ok=0; fi; if [ $ok = 1 ] && ! loud "$t"; then voice || ok=0; fi; if [ $ok = 1 ] && [ ${#w} -le 60 ] && loud "$t" && mkdir -p "$r" 2> /dev/null && [ "$(ls "$r" | wc -l)" -lt 40 ]; then cp "$t" "$k.part" 2> /dev/null && mv "$k.part" "$k" 2> /dev/null; fi; [ $ok = 1 ] && play "$t"; unlink "$t" 2>/dev/null"#
+
+/// A short sentence that was said before is not made again: its clip was kept (forty at most,
+/// in the folder "ready" beside the voice) and is played at once. What octo says the moment it
+/// takes a task is one of four sentences, so after the first times the answer to "octo, ..."
+/// comes without the second or two the voice model needs. The kept clip is copied to this
+/// octo's own sound file first, so that hushing the mouth still finds it.
+priv const READY: str = r#"k="$r/$(printf '%s' "$w" | cksum | tr -d ' ').wav"; if [ ${#w} -le 60 ] && [ -s "$k" ] && cp "$k" "$t" 2> /dev/null; then play "$t"; unlink "$t" 2>/dev/null; else "#
 
 /// The digits of `tag`, and "0" when it has none: what marks one octo's sound files.
 priv fn mouth_tag(tag: str) -> str {
@@ -49,7 +56,24 @@ priv fn mouth_tag(tag: str) -> str {
 pub fn mouth_model_line(rt: str, dir: str, tag: str) -> str {
     let d = dir.clone()
     let make = "t=\"$$(mktemp \"$${TMPDIR:-/tmp}/octo-say-${mouth_tag(tag)}.XXXXXX\")\""
-    "$PLAY; $LOUD; $make; voice() { ${ear_word("$rt/bin/sherpa-onnx-offline-tts")} --supertonic-duration-predictor=${ear_word("$d/duration_predictor.int8.onnx")} --supertonic-text-encoder=${ear_word("$d/text_encoder.int8.onnx")} --supertonic-vector-estimator=${ear_word("$d/vector_estimator.int8.onnx")} --supertonic-vocoder=${ear_word("$d/vocoder.int8.onnx")} --supertonic-tts-json=${ear_word("$d/tts.json")} --supertonic-unicode-indexer=${ear_word("$d/unicode_indexer.bin")} --supertonic-voice-style=${ear_word("$d/voice.bin")} --lang=en --num-steps=5 --num-threads=2 --output-filename=\"$$t\" {text} > /dev/null 2>&1; }; $PLAY_ONCE"
+    "$PLAY; $LOUD; $make; w={text}; r=${ear_word("$d/ready")}; voice() { ${ear_word("$rt/bin/sherpa-onnx-offline-tts")} --supertonic-duration-predictor=${ear_word("$d/duration_predictor.int8.onnx")} --supertonic-text-encoder=${ear_word("$d/text_encoder.int8.onnx")} --supertonic-vector-estimator=${ear_word("$d/vector_estimator.int8.onnx")} --supertonic-vocoder=${ear_word("$d/vocoder.int8.onnx")} --supertonic-tts-json=${ear_word("$d/tts.json")} --supertonic-unicode-indexer=${ear_word("$d/unicode_indexer.bin")} --supertonic-voice-style=${ear_word("$d/voice.bin")} --lang=en --num-steps=5 --num-threads=2 --output-filename=\"$$t\" \"$$w\" > /dev/null 2>&1; }; $READY$PLAY_ONCE; fi"
+}
+
+/// atlas-tts takes a text on its input as a length (four bytes, low byte first) and the bytes,
+/// and answers with pieces of sound, each a length and then 16-bit samples at 24 kHz, and a
+/// length of nothing at the end. Two short lines of Perl stand at its two ends: one writes the
+/// length before the words, the other joins the pieces and puts a sound file's heading in front.
+priv const ATLAS_IN: str = r#"perl -e 'print pack("V", length($ARGV[0])), $ARGV[0]'"#
+priv const ATLAS_OUT: str = r#"perl -e 'binmode STDIN; binmode STDOUT; my $p = ""; while (read(STDIN, my $h, 4) == 4) { my $n = unpack("V", $h); last if $n == 0; my $b = ""; while (length($b) < $n) { my $got = read(STDIN, $b, $n - length($b), length($b)); last if !$got; } $p .= $b; } exit 1 if length($p) < 2400; print "RIFF", pack("V", 36 + length($p)), "WAVEfmt ", pack("VvvVVvv", 16, 1, 1, 24000, 48000, 2, 16), "data", pack("V", length($p)), $p;'"#
+
+/// The mouth's command line for atlas-tts in the folder `dir`: a very small voice that makes a
+/// sentence in about a hundredth of a second, so nothing is kept ready and nothing is made
+/// twice. The sound file carries this octo's number, as the other voice's does, so hushing
+/// finds it. A clip of less than a twentieth of a second is not played.
+pub fn mouth_atlas_line(dir: str, tag: str) -> str {
+    let d = dir.clone()
+    let make = "t=\"$$(mktemp \"$${TMPDIR:-/tmp}/octo-say-${mouth_tag(tag)}.XXXXXX\")\""
+    "$PLAY; $make; w={text}; $ATLAS_IN \"$$w\" | ${ear_word("$d/atlas")} ${ear_word(d)} ${ear_word("$d/front.bin")} 2> /dev/null | $ATLAS_OUT > \"$$t\"; [ -s \"$$t\" ] && play \"$$t\"; unlink \"$$t\" 2>/dev/null"
 }
 
 /// The shell line that stops what the voice model of the octo numbered `tag` is saying, and
@@ -61,6 +85,23 @@ pub fn mouth_hush_line(tag: str) -> str {
     // The dot is written as [.] in both places: the shell that runs this line must not match
     // its own search, or it would stop itself before the tidying.
     "pkill -f '/octo-say-$t[.]' 2> /dev/null; for f in \"$${TMPDIR:-/tmp}\"/octo-say-$t[.]*; do if [ -f \"$$f\" ]; then unlink \"$$f\"; fi; done"
+}
+
+/// The shell line that says something while an ear is open in the folder `dir`. `said` is the
+/// line that makes the sound. Without `barge` the ear is switched off for as long as it takes
+/// (the file "mute"): octo must not hear itself. With it the ear stays open, and the words
+/// being said are written to the file "saying", so that what the ear hears can be told from
+/// them and the person can cut in by calling octo by name.
+pub fn mouth_while(dir: str, said: str, words: str, barge: bool) -> str {
+    if barge {
+        let f = ear_word("$dir/saying")
+        let w = ear_word(words)
+        // Only its own note is taken away at the end: a sentence that began after this one
+        // has written its own words there, and they must stay until it ends.
+        return "printf '%s' $w > $f; { $said; }; if [ \"$$(cat $f 2> /dev/null)\" = $w ]; then unlink $f 2> /dev/null; fi"
+    }
+    let f = ear_word("$dir/mute")
+    ": > $f; { $said; }; unlink $f 2> /dev/null"
 }
 
 /// The mouth's command line for the system's own voice: macOS, then the common Linux ones.

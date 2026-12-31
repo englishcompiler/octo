@@ -18,6 +18,40 @@ priv fn times(reply: str, n: u64) -> Vec<str> {
     out
 }
 
+/// A person who says one thing while the work runs: it is given once, at the second asking.
+priv layer Halt.Told(words: str): Halt {
+    let n: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+
+    fn armed() -> bool { true }
+    fn wanted() -> bool { false }
+    fn aside() -> str {
+        let at = std.sync.Mutex.with<u64, u64>(n, |mut c: u64| -> u64 {
+            c += 1
+            c
+        })
+        if at == 2 { words.clone() } else { "" }
+    }
+}
+
+test "what the person says during the work reaches the brain before its next step, once" {
+    let script: Vec<str> = [
+        calls("leg_read", "{\"path\":\"a.txt\",\"lines\":\"1\",\"question\":\"q0\"}"),
+        calls("leg_read", "{\"path\":\"a.txt\",\"lines\":\"1\",\"question\":\"q1\"}"),
+        calls("answer", "{\"text\":\"ok\"}"),
+    ]
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Told("actually use the other one") } {
+        let mind = octo.brain.Mind.new("you are the brain", "find x")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        let asked = octo.body.ScriptCtrl.asked()
+        assert out.answered && out.asides == 1 && asked.len() == 3
+        // Not before it was said, then as the person's own words, and it stays in the conversation.
+        assert !asked[0].contains("actually use the other one")
+        assert asked[1].contains("The person said this while you work: \\\"actually use the other one\\\"")
+        assert asked[2].contains("actually use the other one")
+    }
+}
+
 /// Memory is short and stays short.
 priv layer Vitals.Starved: octo.body.Vitals {
     fn free_percent() -> u64 { 5 }
@@ -34,7 +68,7 @@ test "a whole task: look, read, fix, and a finish the gate agrees with" {
         says(FIX),
         calls("finish", "{\"summary\":\"fixed available\"}"),
     ]
-    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "fix the failing test")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -51,7 +85,7 @@ test "a whole task: look, read, fix, and a finish the gate agrees with" {
 
 test "finish is not believed while tests fail" {
     let done = calls("finish", "{\"summary\":\"all good\"}")
-    provide { octo.body.Voice.Script(times(done, 3)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script(times(done, 3)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -63,7 +97,7 @@ test "finish is not believed while tests fail" {
 
 test "a brain that repeats itself is stopped" {
     let same = calls("leg_find", "{\"what\":\"available\"}")
-    provide { octo.body.Voice.Script(times(same, 8)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script(times(same, 8)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -75,7 +109,7 @@ test "a brain that repeats itself is stopped" {
 test "after six look-only turns the spine tells the brain to act" {
     let script: Vec<str> = []
     for i in 0..7 { script.push(calls("leg_read", "{\"path\":\"inv.py\",\"lines\":\"1\",\"question\":\"q$i\"}")) }
-    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -88,7 +122,7 @@ test "after six look-only turns the spine tells the brain to act" {
 }
 
 test "a reply without a limb call is sent back" {
-    provide { octo.body.Voice.Script([says("I think the bug is in available."), calls("finish", "{\"summary\":\"x\"}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script([says("I think the bug is in available."), calls("finish", "{\"summary\":\"x\"}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -98,7 +132,7 @@ test "a reply without a limb call is sent back" {
 }
 
 test "no turn starts while memory is short" {
-    provide { octo.body.Voice.Script([calls("finish", "{}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script([calls("finish", "{}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -108,7 +142,7 @@ test "no turn starts while memory is short" {
 }
 
 test "a mute brain ends the task with the reason" {
-    provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -121,7 +155,7 @@ test "answer ends the task with the brain's own words, and the gate has nothing 
         calls("leg_read", "{\"path\":\"inv.py\",\"lines\":\"1-1\"}"),
         calls("answer", "{\"text\":\"RATE is 5.\"}"),
     ]
-    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "what is RATE?")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -134,14 +168,14 @@ test "a brain that only looks at a project with nothing failing is told to write
     let look = calls("leg_find", "{\"what\":\"RATE\"}")
     let script: Vec<str> = [calls("hand_write", "{\"path\":\"inv.py\",\"instruction\":\"subtract reserved\"}"), says(FIX)]
     script.append_move(move times(look, 3))
-    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         // After the write nothing fails and something was changed: looking on is not being stuck.
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan { turns: 4 }, mut mind, mut reach)
         assert out.writes == 1 && out.nudges == 0
     }
-    provide { octo.body.Voice.Script(times(calls("hand_run", "{\"goal\":\"run the tests\"}"), 2)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off } {
+    provide { octo.body.Voice.Script(times(calls("hand_run", "{\"goal\":\"run the tests\"}"), 2)), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
         let out = run(Plan { turns: 4 }, mut mind, mut reach)
@@ -158,7 +192,7 @@ test "an answer about the desktop is sent back once when the last step was not l
         calls("tentacle_act", "{\"action\":\"click \\\"Save\\\"\"}"),
         calls("answer", "{\"text\":\"Saved.\"}"),
     ]
-    provide { octo.body.Voice.Script(good), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen) } {
+    provide { octo.body.Voice.Script(good), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen), Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "save the note")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -174,7 +208,7 @@ test "an answer about the desktop is sent back once when the last step was not l
         calls("tentacle_see", "{\"question\":\"\"}"),
         calls("answer", "{\"text\":\"The note is saved.\"}"),
     ]
-    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake("") } {
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(""), Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "save the note")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -184,7 +218,7 @@ test "an answer about the desktop is sent back once when the last step was not l
         calls("tentacle_act", "{\"action\":\"click \\\"Erase everything\\\"\"}"),
         calls("answer", "{\"text\":\"It was not allowed.\"}"),
     ]
-    provide { octo.body.Voice.Script(refused), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen) } {
+    provide { octo.body.Voice.Script(refused), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen), Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "erase it")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -197,14 +231,14 @@ test "an answer about the desktop is sent back once when the last step was not l
 
 test "short memory before the brain's turn: idle models are given back before the spine waits or stops" {
     // With memory to spare nothing is taken from anyone.
-    provide { octo.body.Voice.Script([calls("answer", "{\"text\":\"ok\"}")]), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake("") } {
+    provide { octo.body.Voice.Script([calls("answer", "{\"text\":\"ok\"}")]), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(""), Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "say ok")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
         assert out.answered && octo.body.ScriptCtrl.sheds() == 0
     }
     // Memory that stays short ends the task, and only after the other models were asked to let go.
-    provide { octo.body.Voice.Script([calls("answer", "{\"text\":\"ok\"}")]), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved, octo.body.Desk.Fake("") } {
+    provide { octo.body.Voice.Script([calls("answer", "{\"text\":\"ok\"}")]), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved, octo.body.Desk.Fake(""), Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "say ok")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)
@@ -222,7 +256,7 @@ test "a control the eye could not find twice is not looked for a third time" {
         calls("tentacle_act", "{\"action\":\"double click \\\"0\\\"\"}"),
         calls("answer", "{\"text\":\"The 0 key could not be pressed.\"}"),
     ]
-    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen) } {
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(screen), Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "press 0")
         let reach = octo.legs.Reach {}
         let out = run(Plan {}, mut mind, mut reach)

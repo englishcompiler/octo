@@ -43,7 +43,7 @@ WORDS
 # The stand-in mouth: what octo would say aloud is written down, and takes a moment to "say".
 cat > "$work/mouth.sh" <<'MOUTH'
 printf '%s\n' "$2" >> "$1"
-sleep 1.2
+case "$2" in *"long story"*) sleep 8 ;; *) sleep 1.2 ;; esac
 MOUTH
 : > "$work/spoken"
 # One utterance at a time: the next is "said" only when the recorder has taken the last one.
@@ -82,6 +82,8 @@ cat > "$work/script.json" <<'JSON'
  {"when": "add milk", "steps": [{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\""}},{"tool":"tentacle_act","args":{"action":"click \"Save\""}},{"tool":"answer","args":{"text":"Milk is on the shopping list, and the note is saved. The file is at `/tmp/list.txt`."}}]},
  {"when": "book one", "steps": [{"tool":"tentacle_act","args":{"action":"go \"https://www.google.com/search?q=flights+to+Vietnam\""}},{"tool":"tentacle_act","args":{"action":"click \"Book now\""}},{"tool":"answer","args":{"text":"I found flights to Vietnam. Nothing was booked."}}]},
  {"when": "send the mail", "steps": [{"tool":"tentacle_act","args":{"action":"open \"Mail\""}},{"tool":"tentacle_act","args":{"action":"type \"dana@example.com\" into \"To\""}},{"tool":"tentacle_act","args":{"action":"click \"Send\""}},{"tool":"answer","args":{"text":"The mail to Dana is sent."}}]},
+ {"when": "long job", "steps": [{"tool":"tentacle_act","args":{"action":"wait 3"}},{"tool":"tentacle_act","args":{"action":"wait 3"}},{"tool":"answer","args":{"text":"The long job is done."}}]},
+ {"when": "a story", "steps": [{"tool":"answer","args":{"text":"This is a long story about a spider and its web."}}]},
  {"when": "nice day", "steps": [{"tool":"answer","args":{"text":"THE BRAIN WAS ASKED"}}]}
 ]}
 JSON
@@ -181,6 +183,62 @@ speak "Yes."
 expect "a spoken yes answers it"                       "done on button \"Send\"" 10
 desk   "the mail is sent"                              'len(o.get("mail", {}).get("sent", []))' "1"
 said   "and octo says so"                              "The mail to Dana is sent." 10
+
+echo "one routine step needs no thought"
+sleep 1.5
+speak "Octo, open the music app."
+expect "it is carried out by reflex, through the gate"  "instant: open \"Music\"" 10
+said   "octo says what it did"                         "Okay, Music is open now." 10
+if grep -q -i "music app" "$work/told.user"; then echo "  FAIL  no model was asked"; fail=1; else echo "  ok    no model was asked"; fi
+
+echo "the wake word alone, then the request"
+sleep 1.5
+speak "Octo."
+expect "octo waits for the request"                    "yes? go on" 6
+speak "Scroll down."
+expect "the next sentence needs no wake word"          "instant: scroll down 5" 10
+sleep 2
+speak "Scroll down."
+sleep 2.5
+if [ "$(shown | grep -c -F 'instant: scroll down 5')" = "1" ]; then echo "  ok    and only that one sentence"; else echo "  FAIL  and only that one sentence"; fail=1; fi
+
+echo "a sentence that stops mid-thought waits for its rest"
+sleep 1.5
+speak "Octo, search for flights to"
+expect "it is kept, not sent"                          "search for flights to …" 6
+speak "Vietnam."
+expect "and is sent whole when the rest comes"         "instant: go \"https://www.google.com/search?q=flights+to+vietnam\"" 10
+if grep -q -i "flights to vietnam\." "$work/told.user"; then echo "  FAIL  again with no model asked"; fail=1; else echo "  ok    again with no model asked"; fi
+
+echo "talking to octo while it works"
+sleep 2
+speak "Octo, do the long job."
+expect "the job starts"                                "heard by the ear" 10
+sleep 1.5
+speak "Octo, how is it going?"
+expect "a question about the work is answered by rule" "you asked how it is going: Still working" 6
+said   "and aloud"                                     "Still working" 6
+speak "Octo, actually make it shorter."
+expect "a change to the work is passed on"             "heard, and passed to the brain: actually make it shorter" 8
+said   "the job still ends"                            "The long job is done." 20
+if grep -q "The person said this while you work: \"actually make it shorter\"\\." "$work/told.user"; then echo "  ok    the brain was told, as the person's words"; else echo "  FAIL  the brain was told, as the person's words"; fail=1; fi
+absent "and it was not kept as a second task"          "kept for when this is done"
+
+echo "calling octo by name while it speaks"
+sleep 1.5
+speak "Octo, tell me a story."
+said   "octo starts a long answer"                     "long story" 15
+sleep 1
+earf=""
+for d in "$work/tmp"/octo-ear.*; do earf="$d"; done
+if [ -s "$earf/saying" ]; then echo "  ok    the ear is open and knows what octo is saying"; else echo "  FAIL  the ear is open and knows what octo is saying"; fail=1; fi
+printf 'this is a long story octo' > "$earf/live"
+i=0; while [ -e "$earf/saying" ] && [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
+if [ -e "$earf/saying" ]; then echo "  FAIL  its name among the live words stops the mouth at once"; fail=1; else echo "  ok    its name among the live words stops the mouth at once"; fi
+expect "and octo listens"                              "yes? go on" 4
+: > "$earf/live"
+speak "Open the notes app."
+expect "what is said next needs no wake word"          "instant: open \"Notes\"" 10
 
 echo "leaving the mode"
 sleep 1.5

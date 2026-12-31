@@ -218,7 +218,7 @@ priv fn voice_state(look: Look, v: Voice, tick: u64) -> str {
     if v.state == "hearing" { return "${if (tick / 3) % 2 == 0 { accent(look, "●") } else { dim(look, "●") }} ${white(look, bold(look, words))}" }
     if v.state == "transcribing" { return "${accent(look, web_frame(tick))} ${white(look, words)}" }
     if v.state == "listening" { return "${accent(look, "○")} ${white(look, words)}" }
-    if v.state == "muted" { return "${white(look, "◉")} ${white(look, words)}" }
+    if v.state == "muted" || v.state == "speaking" { return "${white(look, "◉")} ${white(look, words)}" }
     "${dim(look, "·")} ${dim(look, words)}"
 }
 
@@ -282,7 +282,7 @@ pub fn voice_frame(look: Look, height: u64, v: Voice, status: str, tick: u64) ->
     let rows: Vec<str> = [""]
     let state = voice_state(look, v, tick)
     // The web waits with the ear, pulses while octo speaks, and is still while a question is open.
-    let motion = if !v.pending.is_empty() { MOVE_STILL } else if v.state == "listening" { MOVE_LIVE } else if v.state == "muted" { MOVE_SPEAK } else { MOVE_STILL }
+    let motion = if !v.pending.is_empty() { MOVE_STILL } else if v.state == "listening" { MOVE_LIVE } else if v.state == "muted" || v.state == "speaking" { MOVE_SPEAK } else { MOVE_STILL }
     let engine = if v.engine.is_empty() { "" } else { "ear  ${v.engine}" }
     let since = if v.since.is_empty() { "" } else { "open since ${v.since}" }
     if big || small {
@@ -343,6 +343,11 @@ pub fn ear_row(look: Look, state: str, live: str, kept: str) -> str {
     } else if state == "muted" {
         // While octo speaks the microphone hears nothing, a spoken "stop" included.
         "ear · off while octo speaks · Esc interrupts"
+    } else if state == "speaking" {
+        "ear · open while octo speaks · say its name to cut in"
+    } else if state == "listening" && !live.trim().is_empty() {
+        // A sentence that waits for its rest, or a call by name that waits for the request.
+        "ear · ${fit_tail(live.trim(), wide - std.num.min(wide, 12))}"
     } else {
         "ear · ${octo.reflex.ear_state_words(state)} · say \"stop\" to interrupt"
     }

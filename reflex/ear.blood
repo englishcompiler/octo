@@ -112,7 +112,8 @@ gone() { [ ! -d "$dir" ] || [ -e "$dir/stop" ] || ! kill -0 "$OCTO_PID" 2>/dev/n
 state() { printf '%s\n' "$1" > "$dir/state.tmp" 2>/dev/null && mv "$dir/state.tmp" "$dir/state" 2>/dev/null; }
 muted() { [ -e "$dir/mute" ] && [ -n "$(find "$dir/mute" -mmin -1 2>/dev/null)" ]; }
 held() { [ -e "$dir/pause" ] || muted; }
-trap 'rm -rf "$dir"' EXIT
+rec=""
+trap '[ -n "$rec" ] && { pkill -KILL -P "$rec" 2>/dev/null; kill -KILL "$rec" 2>/dev/null; }; rm -rf "$dir"' EXIT
 trap 'exit 0' INT TERM HUP
 while ! gone; do
   if held; then
@@ -166,7 +167,10 @@ const EAR_UTTERANCE: str = r#"  raw="$dir/heard.raw"; rm -f "$raw"
     if [ "$i" -ge 300 ]; then spoke=1; break; fi
   done
   if kill -0 "$rec" 2>/dev/null; then
-    kill -INT "$rec" 2>/dev/null; wait "$rec" 2>/dev/null
+    # A recorder whose microphone has stalled does not leave on being asked: after a second it is made to.
+    kill -INT "$rec" 2>/dev/null; n=0
+    while kill -0 "$rec" 2>/dev/null && [ $n -lt 10 ]; do sleep 0.1; n=$((n + 1)); done
+    kill -KILL "$rec" 2>/dev/null; wait "$rec" 2>/dev/null
   else
     wait "$rec" 2>/dev/null; rc=$?
     if [ "$spoke" = 0 ]; then
@@ -176,7 +180,7 @@ const EAR_UTTERANCE: str = r#"  raw="$dir/heard.raw"; rm -f "$raw"
   fi
   rm -f "$dir/part.wav"
   if [ "$spoke" = 1 ] && [ -s "$raw" ]; then ffmpeg -hide_banner -loglevel error -nostdin -f s16le -ar 16000 -ac 1 -i "$raw" -c:a pcm_s16le -y "$wav" 2>> "$err" < /dev/null; fi
-  rm -f "$raw""#
+  rm -f "$raw"; rec="""#
 
 /// The words so far, while the person is still speaking: every third look (0.6 s) the samples
 /// recorded up to now are wrapped as a recording and given to the transcriber.
@@ -186,8 +190,17 @@ const EAR_LIVE: str = r#"    if [ "$said" = 1 ] && [ $((i % 3)) = 0 ] && [ -s "$
 
 /// The person's own way of recording one utterance (`[ear] listen`): a line that writes the
 /// recording and leaves by itself when the person has stopped speaking.
-const EAR_OWN: str = r#"  { @LISTEN@ ; } 2> "$err" < /dev/null
-  if [ $? -ne 0 ]; then spoke=2; elif [ -s "$wav" ]; then spoke=1; fi"#
+const EAR_OWN: str = r#"  { @LISTEN@ ; } 2> "$err" < /dev/null &
+  rec=$!
+  # The line runs beside the loop, not in front of it: a recorder that never ends would keep
+  # the loop from ever seeing that octo is gone, and would be left running for good.
+  while kill -0 "$rec" 2>/dev/null; do
+    if gone; then pkill -KILL -P "$rec" 2>/dev/null; kill -KILL "$rec" 2>/dev/null; break; fi
+    sleep 0.2
+  done
+  wait "$rec" 2>/dev/null
+  if [ $? -ne 0 ]; then spoke=2; elif [ -s "$wav" ]; then spoke=1; fi
+  rec="""#
 
 priv fn swap(text: str, mark: str, with: str) -> str {
     let t: str = text.clone()
@@ -270,6 +283,7 @@ pub fn ear_state_words(state: str) -> str {
     if s == "transcribing" { return "turning it into words" }
     if s == "paused" { return "not listening: a question is open" }
     if s == "muted" { return "not listening: octo is speaking" }
+    if s == "speaking" { return "octo is speaking: say its name to cut in" }
     if s == "closed" { return "closed: the recorder failed" }
     if s == "listening" { return "listening" }
     "opening"
@@ -333,7 +347,8 @@ pub fn wake_end(words: Vec<str>, wake: str) -> Option<u64> {
 pub fn heard_as(line: str, wake: str) -> Heard {
     let raw = line.trim()
     if raw.starts_with("!closed") { return Heard.Closed(raw[7..].trim().clone()) }
-    let said: str = ear_words(raw)
+    // What the person settled on: "um" taken out, a sentence they started over read once.
+    let said: str = settle(ear_words(raw))
     // A recogniser's own note, such as [BLANK_AUDIO] or (silence).
     if said.is_empty() || (said.starts_with("[") && said.ends_with("]")) || (said.starts_with("(") && said.ends_with(")")) { return Heard.Nothing }
     let words = word_list(said)
@@ -368,6 +383,7 @@ pub fn heard_as(line: str, wake: str) -> Heard {
         if is_ident_byte(b) || b >= 128 { break }
         at += 1
     }
-    let task: str = shown[at..].trim().clone()
+    // Once more without the wake word in front: "open the mail, actually open the notes".
+    let task: str = settle(shown[at..].trim().clone())
     if task.is_empty() { Heard.Nothing } else { Heard.Task(task) }
 }

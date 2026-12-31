@@ -116,6 +116,18 @@ question is no, so an unattended run in auto mode can look, search and read, and
 (every action, as in ask mode), or `"never"` (no questions at all; say this only for a desktop
 you can afford to lose). `read-only` mode never acts, whatever `ask` says.
 
+**One routine step needs no thought (0.7.0).** A request that is exactly one routine step is
+carried out by plain code, without asking a model: "open the calculator", "search for flights to
+Hanoi", "scroll down", "go back", "new tab", "reload", "undo". The step is the same exact form
+the brain would have written, and it goes through the same gate: what the gate would ask about
+is still asked about, and your no is final. A request with a second part ("…and book one"), a
+search with more than eight words, or anything the reflex is not sure of goes to the brain as
+before, and so does a step that did not land. `[desk] instant = false` switches this off.
+
+**When the desktop cannot be used** (the screen is locked, the tool is missing) every step says
+so under its row, in red, and a one-step request ends at once with that reason instead of
+spending the brain's time on it. octo never acts on a locked screen.
+
 **What a step tells the brain (0.6.0).** Every step that was carried out comes back with the
 window as it is right after it, so the brain goes from one action to the next without a look in
 between. In the daily-task runs this took the notes task from 10 turns and 45 s to 6 turns and

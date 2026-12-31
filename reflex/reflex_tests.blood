@@ -216,6 +216,14 @@ test "the mouth: what is said aloud, and how a spoken yes or no is read" {
     // Whatever the number is given as, only digits reach the shell.
     assert mouth_hush_line("7'; x; '7").contains("'/octo-say-77[.]'") && mouth_hush_line("").contains("octo-say-0[.]")
     assert line.contains("! loud \"$$t\"; then voice") && line.contains("od -An -v -t d2 -j 44") && line.split("{text}").len() == 2
+    // A short sentence said before is played from its kept clip, through this octo's own sound file.
+    assert line.contains("w={text}; r='/v/ready';") && line.contains("cksum") && line.contains("cp \"$$k\" \"$$t\"") && line.contains("-le 60 ]")
+    assert line.contains("--output-filename=\"$$t\" \"$$w\"") && line.ends_with("unlink \"$$t\" 2>/dev/null; fi")
+    // The very small voice: the words go in with their length in front, the pieces come out as one sound file.
+    let fast = mouth_atlas_line("/v/atlas", "77")
+    assert fast.contains("w={text}; perl -e 'print pack(\"V\", length($$ARGV[0])), $$ARGV[0]' \"$$w\" | '/v/atlas/atlas' '/v/atlas' '/v/atlas/front.bin' 2> /dev/null | perl -e '")
+    assert fast.contains("\"WAVEfmt \", pack(\"VvvVVvv\", 16, 1, 1, 24000, 48000, 2, 16)") && fast.contains("> \"$$t\"; [ -s \"$$t\" ] && play \"$$t\"")
+    assert fast.contains("mktemp \"$${TMPDIR:-/tmp}/octo-say-77.XXXXXX\"") && fast.split("{text}").len() == 2
     // What octo says at once is long enough for the voice model to say it every time.
     for n in 0..4 { assert ack(n).split(" ").len() >= 5 }
     assert ack(0) == "Okay, I am on it." && ack(5) == "Right, I will do that now."

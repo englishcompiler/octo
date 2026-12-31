@@ -1,0 +1,499 @@
+/// Talking with octo while it talks and works: what is only a listener's sound, what is octo's
+/// own voice coming back through the microphone, what is a sentence that is not finished yet,
+/// what a person settled on after correcting themselves, what asks how the work is going, and
+/// what can be done without a thought. Pure text work.
+///
+/// The rules come from full-duplex voice models and fast computer-use agents. octo cannot run
+/// those models on a small machine; it is a chain of an ear, a brain and a mouth, and takes the
+/// behaviour, not the weights: tell a nod from an interruption, wait for the end of a thought,
+/// keep talking while the work goes on, and answer the plainest requests by rule.
+namespace octo.reflex
+
+priv const NODS: [str; 30] = ["mm", "mhm", "hm", "hmm", "mm hmm", "mmhmm", "mm hm", "uh huh", "uh", "um", "oh", "ah", "ok", "okay", "yeah", "yep", "right", "sure", "got it", "i see", "thanks", "thank you", "cool", "nice", "good", "great", "alright", "all right", "oh okay", "okay thanks"]
+
+/// Whether what was heard is a listener's sound ("mm-hmm", "okay", "thank you"): a sign that the
+/// person is following, not an instruction and not an interruption.
+pub fn backchannel(text: str) -> bool {
+    let words = word_list(text)
+    if words.len() == 0 || words.len() > 3 { return false }
+    let plain = std.text.join(words, " ")
+    for n in NODS {
+        if plain == n { return true }
+    }
+    false
+}
+
+/// Whether `heard` is octo's own voice coming back: most of its words are words of `said`, what
+/// octo is saying or has just said. A microphone next to a loudspeaker hears the loudspeaker.
+pub fn echo_of(heard: str, said: str) -> bool {
+    let hw = word_list(heard)
+    let sw = word_list(said)
+    if hw.len() == 0 { return true }
+    if sw.len() == 0 { return false }
+    let hits: u64 = 0
+    for h in hw {
+        let found = false
+        for s in sw {
+            if h == s { found = true }
+        }
+        if found { hits += 1 }
+    }
+    // One or two words prove little: all of them must be octo's. From three on, three in four.
+    if hw.len() < 3 { return hits == hw.len() }
+    hits * 4 >= hw.len() * 3
+}
+
+/// Words a request does not end on. "in", "on", "this" and the like are left out on purpose:
+/// "sign me in", "turn it on" and "open this" are whole. A wrong yes here costs a few seconds'
+/// wait, never the sentence.
+priv const JOINERS: [str; 21] = ["and", "or", "but", "to", "the", "a", "an", "of", "at", "with", "for", "from", "then", "also", "because", "if", "into", "my", "your", "um", "uh"]
+
+/// Whether a sentence stops where a person would go on: on a joining word ("... and", "... to
+/// the"), a comma or a dash. An ear that sends such a sentence at the first pause cuts the
+/// person off in the middle of a thought; it should wait a little longer for the rest.
+pub fn unfinished(text: str) -> bool {
+    let t = text.trim()
+    let words = word_list(t)
+    if words.len() < 2 { return false }
+    if t.ends_with(",") || t.ends_with("-") || t.ends_with("…") || t.ends_with("...") { return true }
+    let last = words[words.len() - 1].clone()
+    for j in JOINERS {
+        if last == j { return true }
+    }
+    false
+}
+
+priv const FILLERS: [str; 7] = ["um", "uh", "er", "erm", "uhm", "umm", "uhh"]
+/// Words that take back what was just said. After the first two the sentence starts again
+/// whatever follows; after the others only when it starts with the same word as before, which
+/// is how a person sounds when they start a request over.
+priv const RESTARTS: [str; 2] = ["scratch that", "scrap that"]
+priv const AMENDS: [str; 7] = ["actually", "i mean", "sorry i mean", "no wait", "wait no", "no make that", "or rather"]
+
+priv fn bare(token: str) -> str {
+    std.text.join(word_list(token), " ")
+}
+
+/// A spoken request reduced to what the speaker settled on: "um" and "uh" taken out, and
+/// "open Safari, actually open Notes" read as "open Notes". A sentence is cut only where the
+/// person plainly started over; "what is actually on my screen" stays whole.
+pub fn settle(text: str) -> str {
+    let kept: Vec<str> = []
+    for raw in text.split(" ") {
+        let tok: str = raw.trim().clone()
+        if tok.is_empty() { continue }
+        let b = bare(tok)
+        let filler = false
+        for f in FILLERS {
+            if b == f { filler = true }
+        }
+        if !filler { kept.push(tok) }
+    }
+    if kept.len() == 0 { return "" }
+    let low: Vec<str> = []
+    for k in kept { low.push(bare(k)) }
+    let first = low[0].clone()
+    // The last place where the person started over, and what stands after it.
+    let cut: u64 = 0
+    for i in 1..kept.len() {
+        for m in RESTARTS {
+            let parts = word_list(m)
+            if i + parts.len() + 2 > kept.len() { continue }
+            let all = true
+            for j in 0..parts.len() {
+                if low[i + j] != parts[j] { all = false }
+            }
+            if all { cut = i + parts.len() }
+        }
+        for m in AMENDS {
+            let parts = word_list(m)
+            if i + parts.len() + 2 > kept.len() { continue }
+            let all = true
+            for j in 0..parts.len() {
+                if low[i + j] != parts[j] { all = false }
+            }
+            if all && low[i + parts.len()] == first { cut = i + parts.len() }
+        }
+    }
+    let out: Vec<str> = []
+    for i in cut..kept.len() { out.push(kept[i].clone()) }
+    std.text.join(out, " ")
+}
+
+/// What octo itself is saying, taken off the front of what the ear heard. A microphone hears
+/// the loudspeaker, so a person who talks over octo is recorded after octo's own words:
+/// "dark mode is now on octo open the notes". With a wake word, what counts starts at the last
+/// place the wake word stands; octo's own words before it are dropped. Without one, the heard
+/// words are given back as they are. `said` is what octo is saying or has just said.
+pub fn after_own(heard: str, said: str, wake: str) -> str {
+    let call = word_list(wake)
+    if call.len() == 0 || said.trim().is_empty() { return heard.clone() }
+    let words = word_list(heard)
+    if wake_end(words, wake) is .Some(_) { return heard.clone() }
+    // The last place the wake word stands, word for word.
+    let at: u64 = 0
+    let found = false
+    for i in 0..words.len() {
+        if i + call.len() > words.len() { continue }
+        let all = true
+        for j in 0..call.len() {
+            if words[i + j] != call[j] { all = false }
+        }
+        if all {
+            at = i
+            found = true
+        }
+    }
+    if !found { return heard.clone() }
+    // Only octo's own words may stand before it: anything else is a sentence that merely names octo.
+    let before: Vec<str> = []
+    for i in 0..at { before.push(words[i].clone()) }
+    if !echo_of(std.text.join(before, " "), said) { return heard.clone() }
+    let rest: Vec<str> = []
+    for i in at..words.len() { rest.push(words[i].clone()) }
+    std.text.join(rest, " ")
+}
+
+/// Whether the person called octo by name while it was speaking. `live` is what the ear has
+/// understood so far of the sound it is recording, octo's own voice included. Tests with speech
+/// mixed over octo's voice show that the name survives the mix far more often than the words
+/// after it, so the name alone is what cuts in. Never true when octo's own sentence holds the
+/// name, and never without a wake word: then nothing tells the two voices apart.
+pub fn calls_over(live: str, said: str, wake: str) -> bool {
+    let call = word_list(wake)
+    if call.len() == 0 || said.trim().is_empty() { return false }
+    for w in word_list(said) {
+        if w == call[0] { return false }
+    }
+    let mine = after_own(live, said, wake)
+    wake_end(word_list(mine), wake) is .Some(_)
+}
+
+/// Whether the utterance is the wake word and nothing more: the person called octo and has
+/// not yet said what they want.
+pub fn only_called(line: str, wake: str) -> bool {
+    if word_list(wake).len() == 0 { return false }
+    let words = word_list(ear_words(line.trim()))
+    let skip: u64 = wake_end(words, wake) ?? return false
+    skip >= words.len()
+}
+
+/// `words` without the run of octo's own words at their front, when that run is at least
+/// `least` words long.
+priv fn drop_own_lead(words: Vec<str>, own: Vec<str>, least: u64) -> Vec<str> {
+    let run: u64 = 0
+    while run < words.len() {
+        let mine = false
+        for o in own {
+            if words[run] == o { mine = true }
+        }
+        if !mine { break }
+        run += 1
+    }
+    let from = if run >= least { run } else { 0 }
+    let out: Vec<str> = []
+    for i in from..words.len() { out.push(words[i].clone()) }
+    out
+}
+
+/// How long a sentence that stopped on a joining word waits for its rest, how long after
+/// "octo" alone the next sentence needs no wake word, and how long after octo spoke its own
+/// words are still looked for in what the ear heard. Milliseconds.
+pub const HOLD_MS: u64 = 3500
+pub const CALLED_MS: u64 = 8000
+priv const OWN_MS: u64 = 15000
+
+/// What the ear's side of a conversation remembers from one utterance to the next.
+pub struct Turns {
+    /// A sentence that stopped where a person would go on, and until when it waits for its rest.
+    held: str = ""
+    held_until: u64 = 0
+    /// Until when the next sentence needs no wake word: octo was called by name.
+    called_until: u64 = 0
+    /// What octo is saying or said last, whether it is still saying it, and when it stopped.
+    own: str = ""
+    speaking: bool = false
+    own_until: u64 = 0
+}
+
+/// octo starts to say `said`.
+pub fn Turns.speak(mut t: Turns, said: str) {
+    t.own = said.clone()
+    t.speaking = true
+    t.own_until = 0
+}
+
+/// octo has stopped speaking, at `now`.
+pub fn Turns.quiet(mut t: Turns, now: u64) {
+    if t.speaking {
+        t.speaking = false
+        t.own_until = now
+    }
+}
+
+/// The person called octo by name over its voice, at `now`: what they say next counts.
+pub fn Turns.called(mut t: Turns, now: u64) {
+    t.called_until = now + CALLED_MS
+}
+
+/// One utterance the ear wrote down, at time `now`, read in the light of what came before.
+/// Gives the lines to act on: none when the utterance was octo's own voice, the wake word
+/// alone, or a sentence that waits for its rest; otherwise one line, cleaned of octo's own
+/// words and joined to the sentence it finishes.
+pub fn Turns.take(mut t: Turns, line: str, wake: str, now: u64) -> Vec<str> {
+    let raw: str = line.trim().clone()
+    if raw.starts_with("!closed") { return [raw] }
+    let l: str = raw.clone()
+    let waked = word_list(wake).len() > 0
+    if !t.own.is_empty() && (t.speaking || now < t.own_until + OWN_MS) {
+        let own = word_list(t.own)
+        if waked {
+            l = after_own(ear_words(l), t.own, wake)
+            let words = word_list(l)
+            if wake_end(words, wake) is .Some(skip) {
+                let rest: Vec<str> = []
+                for i in skip..words.len() { rest.push(words[i].clone()) }
+                // octo's words that ran on under the person's are not the person's.
+                let kept = if echo_of(std.text.join(rest, " "), t.own) && rest.len() > 0 { [] } else { drop_own_lead(rest, own, 2) }
+                if kept.len() < rest.len() { l = "$wake ${std.text.join(kept, " ")}".trim().clone() }
+            }
+        } else {
+            let kept = drop_own_lead(word_list(l), own, 3)
+            if kept.len() == 0 || echo_of(std.text.join(kept, " "), t.own) { return [] }
+            if kept.len() < word_list(l).len() { l = std.text.join(kept, " ") }
+        }
+    }
+    if !t.held.is_empty() {
+        // The rest of a sentence that was waiting: the two are read as one, and sent.
+        l = "${t.held} $l"
+        t.held = ""
+        return [l]
+    }
+    if waked {
+        if only_called(l, wake) {
+            t.called_until = now + CALLED_MS
+            return []
+        }
+        if wake_end(word_list(ear_words(l)), wake) is .None && now < t.called_until {
+            l = "$wake $l"
+            t.called_until = 0
+        }
+    }
+    if heard_as(l, wake) is .Task(task) {
+        if unfinished(task) {
+            t.held = l.clone()
+            t.held_until = now + HOLD_MS
+            return []
+        }
+    }
+    [l]
+}
+
+/// A sentence whose wait for its rest has run out at `now`: it is sent as it stands.
+pub fn Turns.due(mut t: Turns, now: u64) -> Vec<str> {
+    if t.held.is_empty() || now < t.held_until { return [] }
+    let out: Vec<str> = [t.held.clone()]
+    t.held = ""
+    out
+}
+
+/// What the ear's row shows beside its state: the sentence that waits for its rest, or that
+/// octo was called and listens. Empty when there is nothing to show.
+pub fn Turns.note(t: Turns, now: u64) -> str {
+    if !t.held.is_empty() { return "waiting for the rest: ${t.held} …" }
+    if now < t.called_until { return "yes? go on" }
+    ""
+}
+
+priv const STEERS: [str; 20] = ["actually", "instead", "also", "and also", "and", "no", "not", "wait", "make it", "make that", "change it to", "change that to", "i meant", "i mean", "but", "don t", "do not", "skip", "use", "only"]
+
+/// Whether something said while octo works changes the work under way ("actually use the
+/// other one", "also add eggs") and is not a new task of its own. Such words go to the brain at
+/// its next step; a new task waits for this one to end.
+pub fn steers(text: str) -> bool {
+    let words = word_list(text)
+    if words.len() < 2 { return false }
+    for s in STEERS {
+        let parts = word_list(s)
+        if words.len() <= parts.len() { continue }
+        let all = true
+        for j in 0..parts.len() {
+            if words[j] != parts[j] { all = false }
+        }
+        if all { return true }
+    }
+    false
+}
+
+/// How words said during the work are put to the brain: plainly marked as the person's, and as
+/// a change to the task under way.
+pub fn steer_note(text: str) -> str {
+    let said: str = one_line(text, 300)
+    // The sentence's own full stop would stand inside the quotes, next to this one's.
+    let bare: str = if said.ends_with(".") || said.ends_with(",") { said[0..said.len() - 1].trim().clone() } else { said }
+    "The person said this while you work: \"$bare\". It changes or adds to the task under way: follow it from here on."
+}
+
+priv const STATUS_ASKS: [str; 24] = ["status", "progress", "how is it going", "how s it going", "hows it going", "what are you doing", "what are you doing now", "what are you up to", "where are you", "where are you at", "how far are you", "how far along are you", "are you done", "are you done yet", "is it done", "is it done yet", "are you still working", "still working", "what is happening", "what s happening", "what is going on", "what s going on", "what step are you on", "how much longer"]
+
+/// Whether the person asks how the work under way is going. That question is answered from
+/// what the spine already knows, in one line, while the work goes on.
+pub fn asks_status(text: str) -> bool {
+    let plain = std.text.join(word_list(text), " ")
+    for a in STATUS_ASKS {
+        if plain == a { return true }
+    }
+    false
+}
+
+/// The one line that answers "how is it going?": the step under way and how long the task has
+/// run. `step` is the busy row's words; `seconds` is the time since the task began.
+pub fn status_line(step: str, seconds: u64) -> str {
+    let what = if step.trim().is_empty() { "I am still working on it" } else { "Still working: ${step.trim()}" }
+    let long = if seconds >= 120 { "${seconds / 60} minutes in" } else if seconds == 1 { "1 second in" } else { "$seconds seconds in" }
+    "$what, $long."
+}
+
+priv const LEADS: [str; 9] = ["please", "can you", "could you", "would you", "will you", "hey", "octo", "now", "just"]
+priv const TAILS: [str; 6] = ["please", "for me", "now", "right now", "thanks", "thank you"]
+
+/// The words of a request without what is only politeness around it.
+priv fn core(words: Vec<str>) -> Vec<str> {
+    let from: u64 = 0
+    let until = words.len()
+    let moved = true
+    while moved {
+        moved = false
+        for l in LEADS {
+            let parts = word_list(l)
+            if from + parts.len() >= until { continue }
+            let all = true
+            for j in 0..parts.len() {
+                if words[from + j] != parts[j] { all = false }
+            }
+            if all {
+                from += parts.len()
+                moved = true
+            }
+        }
+        for t in TAILS {
+            let parts = word_list(t)
+            if from + parts.len() >= until { continue }
+            let all = true
+            for j in 0..parts.len() {
+                if words[until - parts.len() + j] != parts[j] { all = false }
+            }
+            if all {
+                until -= parts.len()
+                moved = true
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for i in from..until { out.push(words[i].clone()) }
+    out
+}
+
+priv const NOT_THE_WEB: [str; 30] = ["my", "file", "files", "folder", "folders", "mail", "email", "emails", "note", "notes", "message", "messages", "photo", "photos", "document", "documents", "app", "apps", "settings", "calendar", "contact", "contacts", "this", "here", "page", "computer", "mac", "desktop", "screen", "window"]
+
+/// Words that show a request goes on after the search: a joining word, or something to do.
+priv const SECOND_STEP: [str; 36] = ["and", "then", "after", "afterwards", "also", "plus", "book", "buy", "order", "purchase", "pay", "send", "email", "message", "post", "reply", "click", "open", "download", "save", "delete", "sign", "log", "tell", "read", "summarize", "summarise", "compare", "pick", "choose", "select", "add", "write", "type", "fill", "show"]
+
+priv fn same(words: Vec<str>, phrase: str) -> bool {
+    std.text.join(words, " ") == phrase
+}
+
+/// Whether `words` begins with the words of `phrase` and goes on after them.
+priv fn begins(words: Vec<str>, phrase: str) -> Option<u64> {
+    let parts = word_list(phrase)
+    if words.len() <= parts.len() { return .None }
+    for j in 0..parts.len() {
+        if words[j] != parts[j] { return .None }
+    }
+    .Some(parts.len())
+}
+
+/// The app in `apps` (names as the machine spells them, one per entry) that `words` names,
+/// with or without "the" before and "app" after. Empty when it is not exactly one of them.
+priv fn app_named(words: Vec<str>, apps: Vec<str>) -> str {
+    let from: u64 = if words.len() > 1 && words[0] == "the" { 1 } else { 0 }
+    let until = if words.len() > from + 1 && (words[words.len() - 1] == "app" || words[words.len() - 1] == "application") { words.len() - 1 } else { words.len() }
+    let want: Vec<str> = []
+    for i in from..until { want.push(words[i].clone()) }
+    if want.len() == 0 { return "" }
+    let plain = std.text.join(want, " ")
+    for a in apps {
+        if std.text.join(word_list(a), " ") == plain && app_name_ok(a.trim()) { return a.trim().clone() }
+    }
+    ""
+}
+
+/// The exact desktop action that IS the request, when the request is one routine step and
+/// nothing else: "open the calculator", "scroll down", "go back", "search for cheap flights".
+/// Such a request needs no thought, so no model is asked: the action goes to the gate as if the
+/// brain had sent it, and the gate asks or refuses exactly as it would for the brain. Empty for
+/// everything else, which is the brain's to work out. `apps` are the apps this machine has;
+/// `mac` says whether its command key is cmd (otherwise ctrl).
+pub fn instant(task: str, apps: Vec<str>, mac: bool) -> str {
+    let w = core(word_list(settle(task)))
+    if w.len() == 0 || w.len() > 12 { return "" }
+    let cmd = if mac { "cmd" } else { "ctrl" }
+    for lead in ["open", "launch", "start", "switch to", "bring up", "show me", "show"] {
+        if begins(w, lead) is .Some(n) {
+            let rest: Vec<str> = []
+            for i in n..w.len() { rest.push(w[i].clone()) }
+            let app = app_named(rest, apps)
+            if !app.is_empty() { return "open \"$app\"" }
+        }
+    }
+    let whole_app = app_named(w, apps)
+    if !whole_app.is_empty() && w.len() > 1 { return "open \"$whole_app\"" }
+    for lead in ["search the web for", "search google for", "do a web search for", "search online for", "google", "search for", "look up"] {
+        if begins(w, lead) is .Some(n) {
+            let terms: Vec<str> = []
+            // "search for" alone may mean a search in an app or among the person's own things:
+            // that is the brain's to work out.
+            let plain = lead == "search for" || lead == "look up"
+            // A search is a handful of words. More than that is a request with more in it.
+            if w.len() - n > 8 { return "" }
+            for i in n..w.len() {
+                // "search for flights and book one" is two steps, and the second is not routine.
+                for more in SECOND_STEP {
+                    if w[i] == more { return "" }
+                }
+                if plain {
+                    for own in NOT_THE_WEB {
+                        if w[i] == own { return "" }
+                    }
+                }
+                // A word outside plain letters and digits would need encoding: left to the brain.
+                for k in 0..w[i].len() {
+                    if w[i].byte(k) >= 128 { return "" }
+                }
+                terms.push(w[i].clone())
+            }
+            return "go \"https://www.google.com/search?q=${std.text.join(terms, "+")}\""
+        }
+    }
+    if same(w, "scroll down") || same(w, "scroll down a bit") || same(w, "page down") { return "scroll down 5" }
+    if same(w, "scroll up") || same(w, "scroll up a bit") || same(w, "page up") { return "scroll up 5" }
+    if same(w, "go back") || same(w, "back") { return if mac { "press cmd+[" } else { "press alt+Left" } }
+    if same(w, "go forward") || same(w, "forward") { return if mac { "press cmd+]" } else { "press alt+Right" } }
+    if same(w, "new tab") || same(w, "open a new tab") || same(w, "open new tab") { return "press $cmd+t" }
+    if same(w, "reload") || same(w, "refresh") || same(w, "reload the page") || same(w, "refresh the page") { return "press $cmd+r" }
+    if same(w, "close tab") || same(w, "close the tab") || same(w, "close this tab") { return "press $cmd+w" }
+    if same(w, "undo") || same(w, "undo that") { return "press $cmd+z" }
+    if same(w, "select all") || same(w, "select everything") { return "press $cmd+a" }
+    if same(w, "press enter") || same(w, "hit enter") || same(w, "press return") { return "press Enter" }
+    if same(w, "press escape") || same(w, "hit escape") { return "press Escape" }
+    ""
+}
+
+/// What octo says when an instant step went through: one short sentence of at least five
+/// words, because the voice model now and then gives a silent clip for a shorter one.
+pub fn instant_said(action: str) -> str {
+    if action.starts_with("open \"") && action.ends_with("\"") { return "Okay, ${action[6..action.len() - 1]} is open now." }
+    if action.starts_with("go \"") { return "Okay, I opened that search for you." }
+    if action.starts_with("scroll ") { return "Okay, I scrolled the page for you." }
+    "Okay, that step is done now."
+}
