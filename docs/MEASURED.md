@@ -99,10 +99,15 @@ clips:
 It is the better ear for dictation and the worse one for being cut in on, which is what octo
 needs it for.
 
-Two faster transcribers were read about and not run: tinyasr.blood (the same TinyASR model on
-the graphics chip: its gain is on long recordings, and octo's sentences are two seconds long)
-and whisper.blood (its authors report 0.13 to 0.17 s for an 11 s clip; it needs an older
-compiler version to build).
+A second one, also tried and not taken: tinyasr.blood, the TinyASR model rebuilt for the
+graphics chip, built here from its source. On the same clips it took 0.22 to 0.28 s for a
+sentence as a whole command (Peel Listen: 0.37 s), the same on the graphics chip as on the
+processor, because a two-second sentence is over before the chip matters; its speed shows on
+long recordings. It wrote "Doctor" for the name in one clean clip of two, and lost the name
+under octo's voice at the same level and 6 dB quieter, where Peel Listen kept it.
+
+Read about and not run: whisper.blood (its authors report 0.13 to 0.17 s for an 11 s clip; it
+needs an older compiler version to build).
 
 **Models that listen and speak at once**, read about and not run, because none fits beside a
 brain in 16 GB: Skydive Duo (a 26.5 GB bridge on a 27-billion-parameter base), AwakenFullDuplex
