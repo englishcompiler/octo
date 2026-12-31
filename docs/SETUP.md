@@ -36,10 +36,25 @@ not work from WSL2, because it cannot see the Windows desktop, and voice needs s
 WSL2 (WSLg). There is no native Windows build, because Blood has none.
 
 To remove octo: delete `~/.local/bin/octo`, `~/.config/octo` (the config),
-`~/.local/state/octo` (server logs, and the names of apps that opened) and `~/.local/share/octo`
+`~/.local/state/octo` (server logs, the names of apps that opened, and the record of servers octo started) and `~/.local/share/octo`
 (the ear, the eye and the speech models),
 plus `~/.local/bin/deskdive` and `~/.local/bin/tinyasr-cli` if you installed computer use or
 voice. Models belong to their runtimes and stay where those keep them.
+
+### Coming from 0.7.0
+
+Nothing you have set up changes. What changes is the end of a session:
+
+- **octo stops what it started, however it ends.** Before, a closed terminal window or a
+  killed octo left its model server running and holding memory. See
+  [octo owns what it starts](#octo-owns-what-it-starts).
+- **`octo up` now warms the body for the next chat.** The chat takes those servers over and
+  stops them when it ends. To keep servers up across sessions, as `octo up` used to, set
+  `[limits] on_exit = "keep"`; `octo down` then stops them.
+- **`octo down` stops every server any octo started**, not only those from `octo up`.
+- **A missing runtime is installed on your yes**, when octo knows the one command for it.
+- A server an older octo left running is found once more and stopped (`octo down`, or the
+  next chat in that project folder).
 
 ### Coming from 0.5.0
 
@@ -178,11 +193,47 @@ has two heavy models loaded at once. `/models` shows the table for your machine.
 | LM Studio | models downloaded in LM Studio | no: start its server yourself | **no** |
 | anything else | any server with an OpenAI-style `/v1/chat/completions` | no: setup finds it if it is answering on port 8000, 8001, 8080, 1234 or 11434 | |
 
-**You do not have to start anything.** When a task needs a model whose server is not running,
-octo starts it, and stops it again when the task ends. To keep the brain loaded between tasks:
+**You do not have to start anything, or stop anything.** A chat starts the brain's server when
+it opens and the other models when their limbs work, and stops them all when it ends. A single
+run (`octo "task"`) does the same for its one task. To have the body warm before a chat, or to
+look at it:
 
 | In the chat | From the shell | What it does |
 |---|---|---|
 | `/up` | `octo up` | Start the body's servers now (large models one at a time: the hands' model waits). |
 | `/ps` | `octo ps` | Which models answer, who started them, how much memory their processes hold. |
-| `/down` | `octo down` | Stop the servers that octo started and left running (by `up`, or by a brain test that was cut off), and only those. |
+| `/down` | `octo down` | Stop every server any octo started, and only those. An octo that is still open starts what it needs again on its next request. |
+
+### octo owns what it starts
+
+A model server holds gigabytes. One that keeps running after octo is gone is memory you cannot
+see and did not ask for. So octo keeps a record of every server it starts, and the rule is:
+**what octo started, octo stops, however octo ends.**
+
+| How octo ends | What happens to the servers it started |
+|---|---|
+| You leave the chat (`Ctrl+D`, `Ctrl+C` twice) | Stopped. octo says which, and what free memory went from and to. |
+| A single run finishes | Stopped, quietly. |
+| The terminal window is closed, octo is killed (`kill`, `kill -9`), or it crashes | Stopped by its watcher, within a second or two. A command octo was in the middle of is ended too, and an open microphone is closed. |
+| The machine loses power, or the watcher itself is killed | Nothing can run. The next octo you open finds the record, says "took over …", and stops them when it ends. `octo down` does it at once. |
+
+**The watcher** is a small shell process that octo starts beside itself. It does one thing: it
+waits until that octo is gone, then runs `octo reap`, which reads the record and stops what is
+on it. It uses no memory to speak of and ends with octo.
+
+**The record** is a folder per running octo under `~/.local/state/octo/owned/`, with one small
+file per server: its process number and the moment it started. Both are checked before
+anything is stopped, because a process number is given out again after a while. A file that
+names a process which is no longer that server is only removed.
+
+What octo does **not** stop, and why:
+
+| | |
+|---|---|
+| A server you started yourself | It is not on the record. `octo ps` shows it as "not octo's", with its process number. If it holds a large model, octo says so when it leaves; if its `[models]` table has a `release` address, octo asks it to give its memory back and leaves it running. |
+| A server another open octo is using | Two chats can share one server: the second waits for the server the first is starting, and never starts a second one. When one chat leaves, the server passes to the other, and the last one out stops it. |
+| Servers you asked to keep | `[limits] on_exit = "keep"` leaves them up when octo ends, for a quick next start. `octo ps` shows them and `octo down` stops them. |
+| Something a hand sent to the background on purpose | A command that ends with `&`, or an editor it opened, is your project's business. |
+
+`octo ps` at any time shows each model, whether it answers, whether octo started it, and how
+much memory its processes hold. `/rest` in a chat stops this chat's servers and keeps the chat.

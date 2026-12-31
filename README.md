@@ -20,9 +20,11 @@ rules: what may change, what you are asked about, what is undone when tests fail
   <img src="docs/media/handsfree.png" width="860" alt="octo in hands-free mode, with the real local brain. The task as the ear heard it: switch dark mode on in settings. Two steps in Settings, each asked about and each answered with a spoken yes. The answer: Dark mode is now on in Settings. Below, a large red web, and beside it: not listening, octo is speaking.">
 </p>
 
-> **Version 0.7.0, and what "works" means here.** New in 0.7.0: you can talk to octo while it
-> speaks and while it works ([how](docs/VOICE.md#talking-over-and-around-octo-070)), and a request
-> that is one routine step is done at once, with no model asked. The coding work, setup, the model manager and
+> **Version 0.8.0, and what "works" means here.** New in 0.8.0: octo owns what it starts. When
+> it ends, however it ends (you leave, the window is closed, it is killed), every model server
+> it started is stopped and its memory is free again, and it tells you so
+> ([how](docs/SETUP.md#octo-owns-what-it-starts)). A missing runtime is installed by octo itself
+> on your yes. The coding work, setup, the model manager and
 > the screen are tested with real local models. Computer use, voice and hands-free mode are
 > tested end to end on a **stand-in desktop** with the real brain, the real ear and voice
 > models, and synthetic voices; on a real screen only an earlier, smaller version was run (two
@@ -44,7 +46,7 @@ to do about it:
 | `brain  MODEL  answering` | Its server was already up. |
 | `waking the brain · MODEL · 12 s` then `ready in 14 s · 31% of memory free` | octo started the model's server itself. A first start can download the model; the newest line of its log shows under the count. |
 | `asleep until its limb works` | A second large model. It and the brain do not fit in memory together, so they take turns. |
-| `NOT RUNNING: its program, NAME, is not installed. Install it with:` | The exact install command for your system, on a row of its own. |
+| `The brain's program, NAME, is not installed. Install it now by running: … ?` | octo knows the one command that installs it and runs it on your yes, then starts the server. On a no the row says `NOT RUNNING` and shows the command on a row of its own. |
 | `DID NOT START: another program already uses its port…` | The reason in plain words (port taken, not enough memory, model missing), and where its log is. |
 | `this body has no brain yet` | A first run. octo offers to look at the models you have and build the body: one question. |
 
@@ -57,6 +59,17 @@ Then:
 | `/handsfree` | Talk to octo and let it work your computer. See below. |
 | `Shift+Tab` | Step through the modes: `read-only`, `ask` (the default: every change waits for your yes), `auto`. |
 | `Esc` · `/undo` | Stop the work · put back every file the last task changed. |
+
+When you leave (`Ctrl+D`), octo stops every model server it started and says what that did:
+
+```
+octo has left and stopped the brain's server (MODEL).
+Free memory went from 18% to 69%.
+```
+
+The same happens when the terminal window is closed or octo is killed: a small watcher
+process clears up after it. Two chats can share one server, and the last one out stops it.
+[What octo owns, and what it leaves alone](docs/SETUP.md#octo-owns-what-it-starts).
 
 ## Hands-free
 
@@ -135,8 +148,9 @@ Everything is a slash command in the chat; each also works from the shell (`octo
 | **Work** | `/mode` · `/undo` · `/runs` · `/resume` · `/new` · `/init` · `/bench DIR` |
 | **Other** | `/help` · `/quit` |
 
-`/rest` stops the model servers octo started and gives their memory back; the next request
-starts what it needs. octo does this by itself after ten minutes unused.
+`/rest` stops the model servers this chat started and gives their memory back; the next request
+starts what it needs. octo does this by itself after ten minutes unused. `/down` stops every
+server any octo started, and leaving the chat does the same for this one.
 
 ## macOS, Linux, Windows
 
@@ -159,7 +173,8 @@ On every system the same three settings adapt octo to a desktop it does not know
 
 - **Memory.** 16 GB runs a 2-bit 9B brain, the hands taking turns with it, a 1 GB eye and the
   speech models. octo never loads two big models at once, stops idle ones when memory runs
-  short, and tells you when a model will not fit (`/models`).
+  short, stops everything it started when it ends, and tells you when a model will not fit
+  (`/models`).
 - **A brain that can call tools.** `octo setup` proposes one from what is on your machine, or a
   download that fits its memory.
 - **Tests, for coding work.** The spine runs them after every edit and undoes an edit that

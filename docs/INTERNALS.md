@@ -139,10 +139,12 @@ hands/    hand_write and hand_run
 tentacles/  tentacle_see and tentacle_act
 reflex/   no-model helpers: quoting lines, outlines, edit blocks, patterns, test reports,
           the screen's text, the ear's command lines, which desktop step is serious,
-          what is said aloud and how a spoken yes is read (voice.blood), start-up trouble (wake.blood)
+          what is said aloud and how a spoken yes is read (voice.blood), start-up trouble (wake.blood),
+          what octo owns and what it says when it leaves (owned.blood)
 spine/    the loop, the config, and the real machine: gate, voice, eyes, ledger, vitals,
           the desktop's gate (desk.blood), the ear (ear.blood), the eye (eye.blood),
-          the speech runtime and the mouth (speech.blood)
+          the speech runtime and the mouth (speech.blood), the record of what octo started and
+          the leaving (owned.blood)
 term/     what the screen shows, as pure functions: keys, the input line, colours, step rows,
           the web and its motions (voice.blood, paint.blood)
 supply/   the model manager: runtime adapters, what fits, proposing a body (not part of the body)
@@ -155,6 +157,7 @@ scripts/      anatomy.sh (the lock), screen_check.sh (the screen in a real termi
               boot_check.sh (waking the body, resting), desk_check.sh (the tentacles' gate, end to end),
               hijack_check.sh (a hostile brain, counted), ear_check.sh (the open ear, end to end),
               handsfree_check.sh (say it, octo does it and answers aloud, end to end),
+              exit_check.sh (octo ended in every way, and what is left running),
               fake_desk.py (a stand-in desktop: eight pretend apps), fake_brain.py (a scripted brain),
               fake_server.py (a stand-in model server), term_shot.py (draws a captured screen as a picture)
 docs/         the pages the README links to, and DESIGN.md, the design language
@@ -162,10 +165,33 @@ docs/media/   the films, the screenshots and the diagrams (src/ draws the diagra
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 12,500 lines of Blood, 2,600 lines of tests (192 of them), one 3.5 MB binary. Each folder
-has its own `*_tests.blood`; `scripts/anatomy.sh` checks the lock, and the five check scripts
-drive start-up, the screen, the tentacles' gate, a hostile brain and the open ear in a real
-terminal with stand-ins: no model, no real screen, no microphone, no sound.
+About 14,100 lines of Blood, 3,000 lines of tests (221 of them), one 3.7 MB binary. Each folder
+has its own `*_tests.blood`; `scripts/anatomy.sh` checks the lock, and the seven check scripts
+drive start-up, the screen, the tentacles' gate, a hostile brain, the open ear, hands-free mode
+and every way of ending octo in a real terminal with stand-ins: no model, no real screen, no
+microphone, no sound.
+
+## What octo owns
+
+Every model server octo starts is written down at the moment it is started, so that it can be
+stopped whatever becomes of octo:
+
+```
+~/.local/state/octo/owned/
+  <octo's process number>/     one folder for each octo that is running
+    octo                       that octo's note about itself: its start, on_exit, its watcher
+    <server's process number>  one file per server: its start time and its model's name
+  kept/                        servers `octo up` started, or kept by on_exit = "keep"
+```
+
+Beside each octo runs a watcher: a shell loop that waits for that octo to be gone and then
+runs `octo reap`, which stops what is in the folder. Leaving, clearing up after a dead octo,
+taking over and `octo down` all work the same way: rename a server's file to a name of your
+own, act on the server, then remove the file. A rename happens whole or not at all, so two
+octos never act on one server and never lose one between them. A process is stopped only when
+its number and its start time both match the file. The rules are the pure functions in
+`reflex/owned.blood`; the files and signals are in `spine/owned.blood`.
+[What this means for you](SETUP.md#octo-owns-what-it-starts).
 
 ## The screen
 

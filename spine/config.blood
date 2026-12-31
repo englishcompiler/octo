@@ -48,6 +48,9 @@ pub struct Config {
     /// Set by a chat, never by a file: the model servers a task starts stay up for the next task
     /// of the chat, and the chat stops them when it ends. A single run stops its own at its end.
     keep: bool = false
+    /// Set by `main`, never by a file: the path of this octo's list of the model servers it
+    /// started (`spine/owned.blood`).
+    owned: str = ""
     /// Whether the eye octo installs takes the `tentacle_see` slot when that slot is empty:
     /// "auto" (it does) or "off".
     desk_eye: str = "auto"
@@ -139,6 +142,9 @@ pub struct Config {
     /// Minutes a chat may sit unused before octo stops the model servers it started, to give
     /// their memory back. They start again with the next request. 0 never rests.
     rest_minutes: u64 = 10
+    /// What becomes of the model servers octo started when it leaves: "stop" (their memory is
+    /// free again) or "keep" (they stay up for a quick next start; `octo down` stops them).
+    on_exit: str = "stop"
     exact_cap: u64 = 60
     exact_budget: u64 = 0
     min_free: u64 = 15
@@ -378,6 +384,11 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
     if doc.get_table("limits") is .Some(l) {
         c.turns = number(l, "turns", c.turns)
         c.rest_minutes = number(l, "rest_minutes", c.rest_minutes)
+        if l.get_str("on_exit") is .Some(which) {
+            let w = std.text.lower(which.trim())
+            if !(w == "stop" || w == "keep") { fail BadConfig { why: "$label: [limits] on_exit must be \"stop\" or \"keep\"" } }
+            c.on_exit = w
+        }
         c.exact_cap = std.num.max(number(l, "exact_cap", c.exact_cap), 1)
         c.exact_budget = number(l, "exact_budget", c.exact_budget)
         c.min_free = number(l, "min_free_percent", c.min_free)
@@ -477,4 +488,5 @@ pub const STARTER: str = """
 [limits]
 # turns = 20                            # brain turns per task
 # min_free_percent = 15                 # below this much free memory the spine waits, then stops
+# on_exit = "stop"                      # when octo leaves: stop the model servers it started ("keep": leave them up)
 """

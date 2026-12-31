@@ -45,6 +45,49 @@ Small samples, one laptop with 16 GB of memory and no fan, three free local mode
 quantised model as the brain (its server can release memory on request), a code model for both
 hands (started on demand), and the small on-device model for both legs.
 
+### Leaving (0.8.0)
+
+What is still running after octo is gone. First with a stand-in model server (a small script
+that answers like one), so that every way of ending could be tried, on 0.7.0 and on 0.8.0:
+
+| How octo was ended | 0.7.0 | 0.8.0 |
+|---|---|---|
+| `Ctrl+D` in the chat | server stopped | stopped, and octo says so |
+| `Ctrl+C` twice | stopped | stopped |
+| A plain `kill` | **left running** | stopped |
+| The terminal window closed | **left running** | stopped |
+| `kill -9` | **left running** | stopped |
+| `kill -9` while a command was running | **the command went on** | the command is ended |
+| A server that keeps its model in a child process, chat left with `Ctrl+D` | **the child left running** | stopped with its child |
+| Left by a killed chat; then a chat in another folder is opened and left | **left running** | taken over, then stopped |
+| Started by `octo up`; then a chat is opened and left | **left running** | taken over, then stopped |
+| Two chats share one server; the first leaves | **stopped under the second chat** | stays; the last one out stops it |
+| Two chats opened 1.5 s apart, the server takes 5 s to load | not tried | one server; the second chat waits for it |
+| One octo is killed and another leaves 0 to 1.6 s later (eight rounds) | not tried | nothing left in any round |
+| Killed 2 s into leaving, with a server that ignores the request to stop | not tried | its watcher finishes: stopped, nothing left |
+| An open microphone (a pretend recorder), `kill -9` | recorder stopped | recorder stopped |
+
+Then with the real brain on this laptop (a 2-bit 9B model; its runtime keeps the model in a
+child process), octo's own record kept in a scratch folder:
+
+| What | Measured |
+|---|---|
+| The chat is left with `Ctrl+D` | "octo has left and stopped the brain's server", "Free memory went from 18% to 69%". Nothing listens on the port afterwards, nothing is left written down, no watcher. |
+| The chat is killed with `kill -9` | The port was free again in under a second in this run (the watcher looks once a second); free memory 18% before, 69% after. |
+| Two chats opened 2 s apart | One server. The second chat's row: "answering: another octo was starting it, 8 s". The second was then killed and the first left 0.8 s later: server stopped, nothing left. |
+
+Not shown by this: a power cut or a killed watcher (by design nothing runs then; the next octo
+takes the servers over, which is tried above), the hands' model and the eye with real models
+(they go through the same code, tried only with the stand-in), and Linux.
+
+**A fault this found in its own first draft.** The first version kept one list file per octo.
+In a real-model run, two octos ended at the same moment and a model server was left running
+that no list named: one octo wrote the server into the other's list just after that octo had
+read and removed it. The record is now a folder with one file per server, and whoever is about
+to hand a server on, keep it or stop it first renames its file to a name of their own. A
+rename happens whole or not at all, so nothing can be lost between two octos, and a file is
+removed only after its server has stopped.
+
 ### Talking over and around octo (0.7.0)
 
 All with sound files: synthetic voices, no microphone, no loudspeaker.

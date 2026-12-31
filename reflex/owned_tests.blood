@@ -1,0 +1,94 @@
+namespace octo.reflex
+
+const BORN: str = "Thu Dec 31 13:22:35 2026"
+
+test "what octo writes about a server and about itself is read back as it was written" {
+    let o = Owned { pid: 4100, born: BORN, name: "big" }
+    assert owned_row(o) == "Thu Dec 31 13:22:35 2026\tbig\n"
+    let back = owned_parse(4100, owned_row(o)) ?? Owned { pid: 0 }
+    assert back.pid == 4100 && back.born == BORN && back.name == "big"
+    // A name with a tab in it cannot break the row in two.
+    assert owned_row(Owned { pid: 9, born: BORN, name: "a\tb" }) == "$BORN\ta b\n"
+    let head = OwnedHead { born: BORN, on_exit: "keep", watch: 4001 }
+    assert owned_head_row(head) == "Thu Dec 31 13:22:35 2026\tkeep\t4001\n"
+    let h = owned_head(owned_head_row(head))
+    assert h.born == BORN && h.on_exit == "keep" && h.watch == 4001
+}
+
+test "a damaged file stops nothing by mistake" {
+    // Cut off mid-write, no start, process 1, an empty file.
+    assert owned_parse(4100, "$BORN") is .None
+    assert owned_parse(4100, "\tbig\n") is .None
+    assert owned_parse(1, "$BORN\tbig\n") is .None
+    assert owned_parse(4100, "") is .None
+    // Anything but "keep" is "stop", and a note that is not three fields is no note.
+    assert owned_head("$BORN\tKEEP!\t0\n").on_exit == "stop"
+    assert owned_head("").born.is_empty() && owned_head("").on_exit == "stop" && owned_head("").watch == 0
+    assert owned_head("$BORN\tstop\n").born.is_empty()
+}
+
+test "a server's file is plain, or claimed by the process dealing with it" {
+    assert claim_name(4100, 5000) == "4100.5000"
+    let plain = owned_entry("4100")
+    assert plain.server == 4100 && plain.by == 0
+    let claimed = owned_entry(claim_name(4100, 5000))
+    assert claimed.server == 4100 && claimed.by == 5000
+    // The octo's own notes and anything else in the folder are no servers.
+    for other in ["octo", "left", "kept", "1", "0", "4100.", ".5000", "4100.x", "4100.5000.6", "x.5000", "4100.1", ""] {
+        assert owned_entry(other).server == 0
+    }
+}
+
+test "leaving: stopped, unless another octo is open or the person asked to keep" {
+    assert leave_choice(0, "stop") == "stop"
+    assert leave_choice(0, "keep") == "keep"
+    // Another octo is open: it inherits the server, whatever this one's setting says.
+    assert leave_choice(5000, "stop") == "hand" && leave_choice(5000, "keep") == "hand"
+    // Process 1 is nobody's octo.
+    assert leave_choice(1, "stop") == "stop"
+}
+
+test "a server is ended with everything under it" {
+    let line = stop_tree_line(4100, 15)
+    // The children are listed before anything is signalled.
+    let kids = line.find("kids=$$(ps -axo pid=,ppid=") ?? 9999
+    let term = line.find("kill -TERM $$r") ?? 0
+    assert line.starts_with("r=4100; ") && kids < term
+    // Asked first, given its time, then made to; and the children after it.
+    assert line.contains("[ $$i -lt 75 ]") && line.contains("kill -KILL $$r") && line.contains("for k in $$kids; do") && line.contains("kill -KILL $$k")
+    assert line.ends_with("; true")
+}
+
+test "the watcher waits for its octo and then has octo clear up" {
+    let line = watch_line(4000, "/opt/a b/octo")
+    assert line == "sh -c 'while kill -0 \"$$1\" 2>/dev/null; do sleep 1; done; exec \"$$2\" reap \"$$1\"' octo-watch 4000 '/opt/a b/octo'"
+    // A path with a quote in it stays one word.
+    assert watch_line(1, "/x/o'c").ends_with("'/x/o'\\''c'")
+}
+
+test "the commands of one octo can be found, and the search does not find itself" {
+    assert run_mark(4000) == ": octo-run-4000;"
+    let line = strays_line(4000)
+    // What is searched for is the mark; what the searching shell carries is not.
+    assert line.contains("pgrep -f 'octo-run-4000[;]'") && !line.contains("octo-run-4000;")
+    // Only the leader of a group is signalled, and then the whole group.
+    assert line.contains("if [ \"$$g\" = \"$$p\" ]; then kill -TERM -$$p") && line.contains("kill -KILL -$$p") && line.ends_with("echo $$n")
+    // Another octo's commands are not this one's.
+    assert !strays_line(400).contains("4000")
+}
+
+test "what octo says as it leaves" {
+    assert and_list([]) == "" && and_list(["a"]) == "a" && and_list(["a", "b"]) == "a and b" && and_list(["a", "b", "c"]) == "a, b and c"
+    let plain = parting_words(Parting { stopped: ["the brain's server (big)"], mic: true, before: 44, after: 81 })
+    assert plain.len() == 2
+    assert plain[0] == "octo has left and stopped the brain's server (big)."
+    assert plain[1] == "The microphone is off. Free memory went from 44% to 81%."
+    let none = parting_words(Parting { before: 60, after: 60 })
+    assert none[0] == "octo has left. No model server it started was running." && none[1] == "60% of memory is free."
+    let shared = parting_words(Parting { handed: ["the brain's server (big)"], heir: 5000, before: 40, after: 40 })
+    assert shared[0] == "octo has left." && shared[1].contains("for the other octo that is open (process 5000). That octo stops it when it leaves.")
+    let kept = parting_words(Parting { kept: ["the brain's server (big)", "the eye's server (see)"], before: 40, after: 41 })
+    assert kept[1] == "Still running, as on_exit = \"keep\" asks: the brain's server (big) and the eye's server (see). `octo down` stops them."
+    let other = parting_words(Parting { released: ["big"], foreign: ["second"], before: 30, after: 55 })
+    assert other[1].starts_with("Asked to give its memory back: big.") && other[2].starts_with("Not octo's to stop, and still holding memory: second.")
+}

@@ -18,7 +18,9 @@ priv fn exit_code(e: std.sys.Exit) -> u64 {
 pub fn shell(line: str, cwd: str, seconds: u64) -> octo.body.Ran needs { std.sys.Process } {
     let c = std.sys.command("/bin/sh")
     c.args.push("-c")
-    c.args.push("exec < /dev/null; $line")
+    // The no-op in front names this octo: the commands it was in the middle of can be found
+    // and ended if it goes without clearing up (`octo.reflex.strays_line`).
+    c.args.push("exec < /dev/null; ${octo.reflex.run_mark(std.sys.Process.pid().to_u64())} $line")
     if !cwd.is_empty() { c.cwd = cwd.clone() }
     c.timeout_ns = seconds * 1_000_000_000
     match try std.sys.Process.run_status(c) {
@@ -635,6 +637,8 @@ pub fn undo_run(root: str, run_dir: str) -> Vec<str> needs { std.sys.Fs } {
 pub struct Started {
     name: str
     pid: u64
+    /// When the server started: with the number, what names this one process.
+    born: str = ""
 }
 
 pub struct VoiceState {
@@ -643,10 +647,17 @@ pub struct VoiceState {
     started: Vec<Started> = []
     /// Whether the servers an earlier task of this chat left running have been taken over.
     adopted: bool = false
+    /// This octo's folder of the servers it started (`spine/owned.blood`). Empty: the older
+    /// file in the project's own folder is used.
+    led: str = ""
 }
 
-priv fn voice_new() -> std.sync.Mutex<VoiceState> {
-    std.sync.Mutex.new<VoiceState>(VoiceState {})
+priv fn voice_new(cfg: Config) -> std.sync.Mutex<VoiceState> {
+    std.sync.Mutex.new<VoiceState>(VoiceState { led: cfg.owned.clone() })
+}
+
+priv fn voice_led(st: std.sync.Mutex<VoiceState>) -> str {
+    std.sync.Mutex.with<VoiceState, str>(st, |mut s: VoiceState| -> str { s.led.clone() })
 }
 
 priv fn quick() -> http.RequestOptions {
@@ -656,6 +667,12 @@ priv fn quick() -> http.RequestOptions {
 /// Whether a model's server answers at all.
 pub fn alive(m: Model) -> bool needs { http.Client } {
     (try http.Client.get("${m.url}/models", quick())).is_ok()
+}
+
+/// Ask a model's server to give its memory back without stopping. True when it answered.
+pub fn release(m: Model) -> bool needs { http.Client } {
+    if m.release.is_empty() { return false }
+    (try http.Client.post(m.release, .Json("{}"), quick())).is_ok()
 }
 
 /// Whether a server that answers is still loading its model. llama.cpp's server answers its
@@ -674,7 +691,17 @@ priv fn pids_file(state_dir: str) -> str {
     std.path.join(state_dir, "started.pids")
 }
 
-priv fn save_pids(st: std.sync.Mutex<VoiceState>, state_dir: str) needs { std.sys.Fs } {
+/// Stop a server this octo started, and take it out of its folder.
+priv fn let_go(st: std.sync.Mutex<VoiceState>, pid: u64) needs { std.sys.Fs, std.sys.Process } {
+    stop_pid(pid)
+    let led = voice_led(st)
+    if !led.is_empty() { owned_drop(led, pid) }
+}
+
+priv fn save_pids(st: std.sync.Mutex<VoiceState>, state_dir: str) needs { std.sys.Fs, std.sys.Process } {
+    // With a folder of its own, each start and each stop is written down as it happens
+    // (`owned_add`, `let_go`): there is no list to write here.
+    if !voice_led(st).is_empty() { return }
     let text = std.sync.Mutex.with<VoiceState, str>(st, |mut s: VoiceState| -> str {
         let rows: Vec<str> = []
         for x in s.started { rows.push("${x.pid}\t${x.name}") }
@@ -695,23 +722,23 @@ pub fn running(pid: u64) -> bool needs { std.sys.Process } {
     (try std.sys.Process.kill(pid, 0)).is_ok()
 }
 
-/// Ask a process to stop, wait up to 15 s, then make it.
-pub fn stop_pid(pid: u64) needs { std.sys.Process, std.sys.Clock } {
-    let _ = try std.sys.Process.kill(pid, 15)
-    for _ in 0..30 {
-        if (try std.sys.Process.kill(pid, 0)).is_err() { return }
-        std.sys.Clock.sleep(std.time.millis(500))
-    }
-    let _ = try std.sys.Process.kill(pid, 9)
+/// Ask a server to stop, wait up to 15 s, then make it, and everything under it with it: a
+/// runtime often keeps the model in a child process, and that child holds the memory.
+pub fn stop_pid(pid: u64) needs { std.sys.Process } {
+    stop_tree(pid)
 }
 
 /// Start a model's server for a chat, without waiting for it, and write it down where the
 /// chat's tasks look: they find it running, and the chat's end stops it. Gives its process id
 /// and the path of its log.
-pub fn wake_start(m: Model, state_dir: str) -> Option<(u64, str)> needs { std.sys.Process, std.sys.Fs } {
+pub fn wake_start(m: Model, state_dir: str, led: str) -> Option<(u64, str)> needs { std.sys.Process, std.sys.Fs } {
     let _ = try std.sys.Fs.make_dir_all(state_dir)
     let log = std.path.join(state_dir, "server-${m.name}.log")
     let pid = spawn(m.start, log) ?? return .None
+    if !led.is_empty() {
+        owned_add(led, pid, m.name)
+        return .Some((pid, log))
+    }
     let had = std.sys.Fs.read_text(pids_file(state_dir)) ?? ""
     let _ = try std.sys.write_text(pids_file(state_dir), "${had.trim()}${if had.trim().is_empty() { "" } else { "\n" }}$pid\t${m.name}\n")
     .Some((pid, log))
@@ -726,9 +753,18 @@ priv fn voice_adopt(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str)
         was
     })
     if done { return }
-    let text = std.sys.Fs.read_text(pids_file(state_dir)) ?? ""
+    let led = voice_led(st)
     let found: Vec<Started> = []
     let holder = ""
+    if !led.is_empty() {
+        for o in owned_read(led) {
+            found.push(Started { name: o.name.clone(), pid: o.pid, born: o.born.clone() })
+            if cfg.model(o.name) is .Some(m) {
+                if m.heavy { holder = m.name.clone() }
+            }
+        }
+    }
+    let text = if led.is_empty() { std.sys.Fs.read_text(pids_file(state_dir)) ?? "" } else { "" }
     for row in text.lines() {
         let parts = row.split("\t")
         if parts.len() != 2 { continue }
@@ -755,7 +791,9 @@ priv fn voice_adopt(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str)
 /// (the hands') is stopped, so that its memory is free while the person reads and types.
 priv fn voice_close(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     if !cfg.keep {
-        voice_shutdown(st, state_dir)
+        // A single run stops what it started. Only when the person asked for servers to stay
+        // (`[limits] on_exit = "keep"`) are they left on the list: the leaving keeps them.
+        if cfg.on_exit == "keep" && !cfg.owned.is_empty() { save_pids(st, state_dir) } else { voice_shutdown(st, state_dir) }
         return
     }
     let brain = cfg.slot(.Brain)
@@ -771,16 +809,30 @@ priv fn voice_close(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str)
         }
         s.started = rest
     })
-    for pid in stop { stop_pid(pid) }
+    for pid in stop { let_go(st, pid) }
     save_pids(st, state_dir)
 }
 
 /// Start a model's server and wait until it answers.
 priv fn start_server(st: std.sync.Mutex<VoiceState>, m: Model, state_dir: str) needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { octo.body.Mute } {
     let log = std.path.join(state_dir, "server-${m.name}.log")
+    // A server for this model that an octo has started and that does not answer yet is waited
+    // for: it is this octo's own from the chat's opening, or another octo's.
+    let theirs = if voice_led(st).is_empty() { 0 } else { owned_serving(std.path.parent(voice_led(st)) ?? "", m.name) }
+    if theirs > 0 {
+        for _ in 0..(m.ready_seconds * 2) {
+            if alive(m) && !loading(m) { return }
+            if !running(theirs) { break }
+            std.sys.Clock.sleep(std.time.millis(500))
+        }
+        if alive(m) && !loading(m) { return }
+        if running(theirs) { fail octo.body.Mute { why: "the server for ${m.name} was started and did not answer within ${m.ready_seconds} s" } }
+    }
     let pid = spawn(m.start, log) ?? fail octo.body.Mute { why: "could not start ${m.name} with: ${octo.reflex.one_line(m.start, 120)}" }
-    std.sync.Mutex.with<VoiceState, ()>(st, |mut s: VoiceState| -> () { s.started.push(Started { name: m.name.clone(), pid }) })
-    save_pids(st, state_dir)
+    let since = born(pid)
+    std.sync.Mutex.with<VoiceState, ()>(st, |mut s: VoiceState| -> () { s.started.push(Started { name: m.name.clone(), pid, born: since.clone() }) })
+    let led = voice_led(st)
+    if led.is_empty() { save_pids(st, state_dir) } else { owned_add(led, pid, m.name) }
     for _ in 0..(m.ready_seconds * 2) {
         if alive(m) && !loading(m) { return }
         if (try std.sys.Process.kill(pid, 0)).is_err() { fail octo.body.Mute { why: "the server for ${m.name} exited while starting; see $log" } }
@@ -809,7 +861,7 @@ priv fn free_model(st: std.sync.Mutex<VoiceState>, other: Model, state_dir: str)
         octo.body.Ledger.note("spine", "cannot free ${other.name}: octo did not start it and it has no release URL")
         return
     }
-    stop_pid(pid)
+    let_go(st, pid)
     save_pids(st, state_dir)
     octo.body.Ledger.note("spine", "stopped ${other.name} to free its memory")
 }
@@ -839,7 +891,7 @@ priv fn voice_shed(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str) 
         }
         s.started = rest
     })
-    for pid in stop { stop_pid(pid) }
+    for pid in stop { let_go(st, pid) }
     if stop.len() > 0 { save_pids(st, state_dir) }
     freed + stop.len()
 }
@@ -851,7 +903,7 @@ priv fn usage(body: str, key: str) -> u64 fails { std.json.Bad } {
 priv fn voice_ask(st: std.sync.Mutex<VoiceState>, cfg: Config, state_dir: str, role: octo.body.Role, request: str) -> str needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs, octo.body.Ledger, Halt, std.tasks.Tasks } fails { octo.body.Mute } {
     let m = cfg.model_for(role) ?? fail octo.body.Mute { why: "no model in slot ${role.name()}" }
     if Halt.wanted() { fail octo.body.Mute { why: STOPPED } }
-    if cfg.keep { voice_adopt(st, cfg, state_dir) }
+    if cfg.keep || !cfg.owned.is_empty() { voice_adopt(st, cfg, state_dir) }
     let t0 = std.sys.Clock.now()
     if m.heavy {
         let holder = std.sync.Mutex.with<VoiceState, str>(st, |mut s: VoiceState| -> str {
@@ -924,13 +976,16 @@ priv fn voice_shutdown(st: std.sync.Mutex<VoiceState>, state_dir: str) needs { s
         out
     })
     for pid in pids { stop_pid(pid) }
-    let _ = try std.sys.Fs.remove(pids_file(state_dir))
+    let led = voice_led(st)
+    // With a folder, everything in it goes: what this run started, and what it took over from
+    // an octo that went without clearing up.
+    if led.is_empty() { let _ = try std.sys.Fs.remove(pids_file(state_dir)) } else { let _ = owned_rest(led) }
 }
 
 /// The voice of every part: one chat request to the model in a slot.
 /// It also keeps the one rule about memory: two heavy models are never loaded at once.
 pub layer Voice.Live(cfg: Config, state_dir: str): octo.body.Voice needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs, octo.body.Ledger, Halt, std.tasks.Tasks } {
-    let st: std.sync.Mutex<VoiceState> = voice_new()
+    let st: std.sync.Mutex<VoiceState> = voice_new(cfg)
     defer voice_close(st, cfg, state_dir)
 
     fn ask(role: octo.body.Role, request: str) -> str fails { octo.body.Mute } {

@@ -101,6 +101,8 @@ check = "python3 -m py_compile {file}"
 turns = 20
 min_free_percent = 15    # below this much free memory the spine first stops idle models, then waits, then stops
 # rest_minutes = 10      # in a chat: stop the model servers octo started after this long unused (0: never)
+# on_exit = "stop"       # when octo leaves: stop the model servers it started and free their memory.
+#                        # "keep" leaves them up for a quick next start; `octo down` stops them.
 ```
 
 **Models.** Any OpenAI-compatible server works: a local runtime, or a hosted one (set `key_env` to

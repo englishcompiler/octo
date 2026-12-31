@@ -1,0 +1,179 @@
+/// What octo owns: the model servers it started and must not leave behind. Every rule here is
+/// pure: how the list of them is written and read, what becomes of each when octo leaves, the
+/// shell lines that end a process with everything under it and that watch over octo itself,
+/// and the words octo says as it goes.
+namespace octo.reflex
+
+/// One process octo started.
+pub struct Owned {
+    pid: u64
+    /// When it started, as `ps` words it. A process number is given out again after a while;
+    /// only the number and the start together name one process.
+    born: str = ""
+    name: str = ""
+}
+
+/// What a running octo writes about itself in its folder: when that octo started, what it
+/// does with its servers when it leaves ("stop" or "keep"), and the process that watches over it.
+pub struct OwnedHead {
+    born: str = ""
+    on_exit: str = "stop"
+    watch: u64 = 0
+}
+
+pub fn owned_head_row(h: OwnedHead) -> str {
+    "${h.born}\t${h.on_exit}\t${h.watch}\n"
+}
+
+/// An octo's note about itself, read back. Anything but "keep" is "stop": a damaged note never
+/// says to keep by accident.
+pub fn owned_head(text: str) -> OwnedHead {
+    for row in text.lines() {
+        let c = row.split("\t")
+        if c.len() == 3 && !c[0].is_empty() {
+            return OwnedHead { born: c[0].clone(), on_exit: if c[1] == "keep" { "keep" } else { "stop" }, watch: std.num.parse_u64(c[2]) ?? 0 }
+        }
+    }
+    OwnedHead {}
+}
+
+/// What the file of one server holds. The file is named by the server's process number.
+pub fn owned_row(o: Owned) -> str {
+    "${o.born}\t${std.text.replace(o.name.clone(), "\t", " ")}\n"
+}
+
+/// The file of the server numbered `pid`, read back. `.None` for a file that is not a start
+/// and a name: one that was cut off mid-write must not stop anything by mistake.
+pub fn owned_parse(pid: u64, text: str) -> Option<Owned> {
+    if pid <= 1 { return .None }
+    for row in text.lines() {
+        let c = row.split("\t")
+        if c.len() == 2 && !c[0].is_empty() { return .Some(Owned { pid, born: c[0].clone(), name: c[1].clone() }) }
+        return .None
+    }
+    .None
+}
+
+/// A name in an octo's folder: a server's file, plain ("4100") or claimed ("4100.5000": the
+/// process 5000 is dealing with it). `server` is 0 for any other name.
+pub struct Entry {
+    server: u64 = 0
+    by: u64 = 0
+}
+
+/// Whoever is about to hand a server on, keep it or stop it first renames its file to this
+/// name. A rename happens whole or not at all, so of two octos that reach for the same server
+/// at the same moment exactly one gets it.
+pub fn claim_name(server: u64, by: u64) -> str {
+    "$server.$by"
+}
+
+pub fn owned_entry(name: str) -> Entry {
+    let parts = name.split(".")
+    if parts.len() == 0 || parts.len() > 2 { return Entry {} }
+    let server = std.num.parse_u64(parts[0]) ?? 0
+    if server <= 1 { return Entry {} }
+    if parts.len() == 1 { return Entry { server } }
+    let by = std.num.parse_u64(parts[1]) ?? 0
+    if by <= 1 { return Entry {} }
+    Entry { server, by }
+}
+
+/// What becomes of one server when its octo leaves: "hand" it to another octo that is still
+/// open (that octo may be in the middle of a request to it, and stops it when it leaves in
+/// turn), "keep" it because the person asked for servers to stay (`[limits] on_exit = "keep"`),
+/// or "stop" it.
+pub fn leave_choice(heir: u64, on_exit: str) -> str {
+    if heir > 1 { return "hand" }
+    if on_exit == "keep" { return "keep" }
+    "stop"
+}
+
+/// The shell line that ends the process `pid` and every process under it. A model runtime
+/// often keeps the model in a child process: ending only the parent would leave the memory
+/// held. The children are listed first, because once the parent is gone nothing says whose
+/// they were. The parent is asked to stop and given `seconds`; whatever is left is then made to.
+pub fn stop_tree_line(pid: u64, seconds: u64) -> str {
+    STOP_TREE.replace("@PID@", "$pid").replace("@STEPS@", "${seconds * 5}")
+}
+
+priv const STOP_TREE: str = r#"r=@PID@; kids=$(ps -axo pid=,ppid= | awk -v r=$r '{ pp[$1] = $2 } END { for (p in pp) { q = p; n = 0; while ((q in pp) && q != r && q > 1 && n < 64) { q = pp[q]; n++ } if (q == r && p != r) print p } }'); kill -TERM $r 2>/dev/null; i=0; while kill -0 $r 2>/dev/null && [ $i -lt @STEPS@ ]; do sleep 0.2; i=$((i+1)); done; kill -KILL $r 2>/dev/null; i=0; for k in $kids; do while kill -0 $k 2>/dev/null && [ $i -lt 10 ]; do sleep 0.2; i=$((i+1)); done; kill -KILL $k 2>/dev/null; done; true"#
+
+/// The command of the process that watches over the octo numbered `pid`. It waits until that
+/// octo is gone, however it went (a closed window, a kill, a crash), and then has `exe`, octo's
+/// own program, clear up after it. It is the reason a model server never outlives its octo.
+pub fn watch_line(pid: u64, exe: str) -> str {
+    "sh -c 'while kill -0 \"$$1\" 2>/dev/null; do sleep 1; done; exec \"$$2\" reap \"$$1\"' octo-watch $pid ${ear_word(exe)}"
+}
+
+/// What every command octo runs carries in front: a shell no-op with that octo's number, so
+/// that the commands one octo was in the middle of can be found when it is gone.
+pub fn run_mark(pid: u64) -> str {
+    ": octo-run-$pid;"
+}
+
+/// The shell line that ends the commands the octo numbered `pid` was in the middle of when it
+/// went, and prints how many. Each was started as the leader of a process group of its own,
+/// and the whole group goes. Only a command that still waits on its shell is found: one that
+/// was sent to the background on purpose has no such shell and is left alone. The pattern is
+/// written with [;] so that the shell running this line does not find itself.
+pub fn strays_line(pid: u64) -> str {
+    STRAYS.replace("@PID@", "$pid")
+}
+
+priv const STRAYS: str = r#"n=0; for p in $(pgrep -f 'octo-run-@PID@[;]' 2>/dev/null); do g=$(ps -o pgid= -p $p 2>/dev/null | tr -d ' '); if [ "$g" = "$p" ]; then kill -TERM -$p 2>/dev/null && n=$((n+1)); fi; done; if [ $n -gt 0 ]; then sleep 1; for p in $(pgrep -f 'octo-run-@PID@[;]' 2>/dev/null); do g=$(ps -o pgid= -p $p 2>/dev/null | tr -d ' '); if [ "$g" = "$p" ]; then kill -KILL -$p 2>/dev/null; fi; done; fi; echo $n"#
+
+/// "a", "a and b", "a, b and c".
+pub fn and_list(items: Vec<str>) -> str {
+    if items.len() == 0 { return "" }
+    if items.len() == 1 { return items[0].clone() }
+    let head: Vec<str> = []
+    for i in 0..(items.len() - 1) { head.push(items[i].clone()) }
+    "${std.text.join(head, ", ")} and ${items[items.len() - 1]}"
+}
+
+/// What a person is told when a chat ends, so that nothing is left to guess: what was stopped,
+/// what was left running and why, and what that did to the memory.
+pub struct Parting {
+    /// The servers octo stopped, each as the person knows it: "the brain's server (name)".
+    stopped: Vec<str> = []
+    /// Left to another octo that is still open, and that octo's process number.
+    handed: Vec<str> = []
+    heir: u64 = 0
+    /// Left running because the config asks for it.
+    kept: Vec<str> = []
+    /// Not started by octo: asked to give their memory back, or left as they are.
+    released: Vec<str> = []
+    foreign: Vec<str> = []
+    /// Whether the microphone was open until now.
+    mic: bool = false
+    /// Free memory in percent, before and after.
+    before: u64 = 0
+    after: u64 = 0
+}
+
+priv fn it_or_them(n: u64) -> str {
+    if n == 1 { "it" } else { "them" }
+}
+
+pub fn parting_words(p: Parting) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.stopped.len() > 0 {
+        out.push("octo has left and stopped ${and_list(p.stopped)}.")
+    } else if p.handed.len() == 0 && p.kept.len() == 0 {
+        out.push("octo has left. No model server it started was running.")
+    } else {
+        out.push("octo has left.")
+    }
+    if p.handed.len() > 0 { out.push("Still running: ${and_list(p.handed)}, for the other octo that is open (process ${p.heir}). That octo stops ${it_or_them(p.handed.len())} when it leaves.") }
+    if p.kept.len() > 0 { out.push("Still running, as on_exit = \"keep\" asks: ${and_list(p.kept)}. `octo down` stops ${it_or_them(p.kept.len())}.") }
+    if p.released.len() > 0 { out.push("Asked to give its memory back: ${and_list(p.released)}. octo did not start it, so its server stays up.") }
+    if p.foreign.len() > 0 { out.push("Not octo's to stop, and still holding memory: ${and_list(p.foreign)}. octo did not start it.") }
+    let mic = if p.mic { "The microphone is off. " } else { "" }
+    if p.after > p.before + 1 {
+        out.push("${mic}Free memory went from ${p.before}% to ${p.after}%.")
+    } else {
+        out.push("${mic}${p.after}% of memory is free.")
+    }
+    out
+}

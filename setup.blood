@@ -145,10 +145,8 @@ priv fn probe(f: octo.supply.Found, port: u64, dir: str, fetch: bool) -> Probe n
         let _ = try std.sys.Fs.make_dir_all(dir)
         let log = std.path.join(dir, "server-probe.log")
         pid = octo.spine.spawn(start, log) ?? return Probe { why: "its server could not be started" }
-        // Written down at once: if octo is cut off during the test, `octo down` still finds this server.
-        let known = up_list(dir)
-        known.push((pid, "the brain under test"))
-        save_up(dir, known)
+        // Written down at once: if octo is cut off during the test, its watcher stops this server.
+        octo.spine.owned_add(octo.spine.owned_begin(dir, "stop"), pid, "the brain under test")
         // Counted in half seconds: four hours for a download, five minutes for a model already here.
         let limit: u64 = if fetch { 28800 } else { 600 }
         let up = loop (i: u64 = 0) {
@@ -169,7 +167,7 @@ priv fn probe(f: octo.supply.Found, port: u64, dir: str, fetch: bool) -> Probe n
         if !up {
             let died = !octo.spine.running(pid)
             octo.spine.stop_pid(pid)
-            forget_up(dir, pid)
+            octo.spine.owned_drop(octo.spine.owned_begin(dir, "stop"), pid)
             let last = newest(std.sys.Fs.read_text(log) ?? "")
             return Probe { why: if died { "its server stopped before it answered${if last.is_empty() { "" } else { " ($last)" }}; see $log" } else { "its server did not answer within ${limit / 120} minutes; see $log" } }
         }
@@ -209,7 +207,7 @@ priv fn probe(f: octo.supply.Found, port: u64, dir: str, fetch: bool) -> Probe n
     }
     if pid > 0 {
         octo.spine.stop_pid(pid)
-        forget_up(dir, pid)
+        octo.spine.owned_drop(octo.spine.owned_begin(dir, "stop"), pid)
     }
     out
 }
@@ -348,7 +346,8 @@ priv fn up_file(dir: str) -> str {
     std.path.join(dir, "up.pids")
 }
 
-/// The servers `octo up` started and that still run: (pid, model name).
+/// The list octo kept before 0.8: the servers `octo up` started and that still run, as (pid,
+/// model name). It is read once more so that a server an older octo left can be stopped.
 priv fn up_list(dir: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process } {
     let out: Vec<(u64, str)> = []
     for row in (std.sys.Fs.read_text(up_file(dir)) ?? "").lines() {
@@ -362,19 +361,6 @@ priv fn up_list(dir: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process
     out
 }
 
-/// Take one server off the list: it was stopped.
-priv fn forget_up(dir: str, pid: u64) needs { std.sys.Fs, std.sys.Process } {
-    let rest: Vec<(u64, str)> = []
-    for x in up_list(dir) { if x.0 != pid { rest.push((x.0, x.1.clone())) } }
-    save_up(dir, rest)
-}
-
-priv fn save_up(dir: str, list: Vec<(u64, str)>) needs { std.sys.Fs } {
-    let rows: Vec<str> = []
-    for x in list { rows.push("${x.0}\t${x.1}") }
-    let _ = try std.sys.Fs.make_dir_all(dir)
-    let _ = try std.sys.write_text(up_file(dir), "${std.text.join(rows, "\n")}\n")
-}
 
 /// The models that sit in a slot, the brain's first, each once.
 priv fn in_use(cfg: octo.spine.Config) -> Vec<octo.spine.Model> {
@@ -387,11 +373,12 @@ priv fn in_use(cfg: octo.spine.Config) -> Vec<octo.spine.Model> {
     out
 }
 
-/// `octo up`: start the servers the body needs and leave them running.
+/// `octo up`: start the servers the body needs and leave them running, on the list of kept
+/// servers. The next chat takes them over and stops them when it ends; `octo down` stops them now.
 priv fn up(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
     let dir = state_dir()
     let _ = try std.sys.Fs.make_dir_all(dir)
-    let list = up_list(dir)
+    let kept = octo.spine.kept_dir(octo.spine.owned_dir(dir))
     let heavy_up = ""
     let bad: u8 = 0
     for m in in_use(cfg) {
@@ -413,8 +400,7 @@ priv fn up(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, st
                     bad = 1
                 },
                 .Some(pid) => {
-                    list.push((pid, m.name.clone()))
-                    save_up(dir, list)
+                    octo.spine.owned_add(kept, pid, m.name)
                     let ok = loop (i: u64 = 0) {
                         if octo.spine.alive(m) { break true }
                         if !octo.spine.running(pid) || i >= m.ready_seconds * 2 { break false }
@@ -434,31 +420,32 @@ priv fn up(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, st
             }
         }
     }
-    say("\n`octo down` stops what `octo up` started.")
+    say("\nThey stay up for the next octo. A chat stops them when it ends; `octo down` stops them now.")
     bad
 }
 
-/// `octo down`: stop the servers `octo up` started, and only those.
+/// `octo down`: stop every model server any octo started, and only those.
 priv fn down() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, octo.body.Person } {
     let dir = state_dir()
-    let list = up_list(dir)
-    if list.len() == 0 {
-        say("nothing to stop: no server started by `octo up` is running.")
-    }
-    for x in list {
+    let stopped = octo.spine.owned_down(octo.spine.owned_dir(dir))
+    for o in stopped { say("  stopped ${o.name} (pid ${o.pid})") }
+    let old = up_list(dir)
+    for x in old {
         octo.spine.stop_pid(x.0)
         say("  stopped ${x.1} (pid ${x.0})")
     }
     let _ = try std.sys.Fs.remove(up_file(dir))
+    if stopped.len() + old.len() == 0 { say("nothing to stop: no model server started by octo is running.") }
     0
 }
 
 /// `octo ps`: which of the body's models answer, and who started them.
 priv fn ps(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
     let list = up_list(state_dir())
+    for o in octo.spine.owned_all(octo.spine.owned_dir(state_dir())) { list.push((o.pid, o.name.clone())) }
     let wide: u64 = 12
     for m in in_use(cfg) { wide = std.num.max(wide, m.name.len()) }
-    say("  ${pad("model", wide)} ${pad("slots", 34)} ${pad("state", 16)} process")
+    say("  ${pad("model", wide)} ${pad("slots", 34)} ${pad("state", 28)} memory")
     for m in in_use(cfg) {
         let slots: Vec<str> = []
         for role in octo.body.ROLES {
@@ -468,10 +455,12 @@ priv fn ps(cfg: octo.spine.Config) -> u8 needs { std.sys.Fs, std.sys.Process, st
         for x in list {
             if x.1 == m.name { pid = x.0 }
         }
-        let state = if !octo.spine.alive(m) { "not running" } else if pid > 0 { "up (pid $pid)" } else { "up (not octo's)" }
+        // A server octo did not start is named with its process, so that a person can decide about it.
+        let theirs: str = if pid > 0 || !octo.spine.alive(m) { "" } else { octo.reflex.tail(octo.spine.shell("lsof -nP -iTCP:${octo.supply.port_of(m.url)} -sTCP:LISTEN -t 2>/dev/null | head -1", "", 10).out, 1).trim().clone() }
+        let state = if !octo.spine.alive(m) { "not running" } else if pid > 0 { "up, octo's (pid $pid)" } else if theirs.is_empty() { "up, not started by octo" } else { "up, not octo's (pid $theirs)" }
         // A runtime often keeps the model in a child process, so the whole family is added up.
         let rss = if pid > 0 { std.num.parse_u64(octo.spine.shell("ps -axo pid=,ppid=,rss= | awk -v root=$pid '{ up[$$1] = $$2; kb[$$1] = $$3 } END { for (p in up) { q = p; n = 0; while (q != root && (q in up) && n < 40) { q = up[q]; n++ }; if (q == root) sum += kb[p] }; print sum + 0 }'", "", 10).out.trim()) ?? 0 } else { 0 }
-        say("  ${pad(m.name, wide)} ${pad(std.text.join(slots, ","), 34)} ${pad(state, 16)} ${if rss > 0 { octo.supply.size_text(rss / 1024) } else { "" }}")
+        say("  ${pad(m.name, wide)} ${pad(std.text.join(slots, ","), 34)} ${pad(state, 28)} ${if rss > 0 { octo.supply.size_text(rss / 1024) } else { "" }}")
     }
     provide { octo.spine.Vitals.Host } {
         say("\nfree memory ${octo.body.Vitals.free_percent()}%")

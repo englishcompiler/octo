@@ -1,0 +1,325 @@
+/// What octo owns, on disk and in the process table. Every octo that may start a model server
+/// has a folder of its own, in a folder all octos share, and a small process watches over it:
+/// when that octo is gone, however it went, the watcher has octo clear up. The rules are in
+/// `reflex/owned.blood`; here are the files and the signals.
+///
+///     owned/
+///       <octo's process number>/     one folder for each octo that is running
+///         octo                       that octo's note about itself (`left` once it is leaving)
+///         <server's process number>  one file for each server it started or took over
+///       kept/                        servers `octo up` started, or that a person asked to keep
+///
+/// A server's file is in exactly one folder, so there is always exactly one octo, or nobody,
+/// that will stop it. Every change is one whole step of the file system: a file is written,
+/// renamed or removed. Before anyone hands a server on, keeps it or stops it, they rename its
+/// file to a name of their own (`octo.reflex.claim_name`), so two octos that leave at the same
+/// moment never both act on one server and never lose one between them. A server's file is
+/// removed only after the server has stopped: an octo cut off in the middle of leaving leaves
+/// the file behind for whoever comes next.
+namespace octo.spine
+
+const HEAD: str = "octo"
+const LEFT: str = "left"
+
+pub fn owned_dir(state: str) -> str {
+    std.path.join(state, "owned")
+}
+
+/// The folder of the octo numbered `pid`.
+pub fn owned_mine(dir: str, pid: u64) -> str {
+    std.path.join(dir, "$pid")
+}
+
+pub fn kept_dir(dir: str) -> str {
+    std.path.join(dir, "kept")
+}
+
+/// When a process started, as `ps` words it in one fixed locale. Empty when it is gone.
+pub fn born(pid: u64) -> str needs { std.sys.Process } {
+    shell("LC_ALL=C ps -p $pid -o lstart= 2>/dev/null", "", 10).out.trim().clone()
+}
+
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if found is .Some(entries) {
+        for e in entries { out.push(e.name.clone()) }
+    }
+    out
+}
+
+priv fn moved(from: str, to: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.rename(from, to)).is_ok()
+}
+
+/// One server's file, when it still names the process octo started: the number is in use and
+/// the start is the one written down.
+priv fn read_one(path: str, server: u64) -> Option<octo.reflex.Owned> needs { std.sys.Fs, std.sys.Process } {
+    let o = octo.reflex.owned_parse(server, std.sys.Fs.read_text(path) ?? "") ?? return .None
+    if born(o.pid) != o.born { return .None }
+    .Some(o)
+}
+
+/// A name in a folder, when it is a server nobody is dealing with: plain, or claimed by a
+/// process that is gone. Anything else comes back as no server.
+priv fn free_entry(name: str) -> octo.reflex.Entry needs { std.sys.Process } {
+    let e = octo.reflex.owned_entry(name)
+    if e.server > 1 && e.by > 1 && running(e.by) { return octo.reflex.Entry {} }
+    e
+}
+
+/// The servers in one folder that still run.
+pub fn owned_read(folder: str) -> Vec<octo.reflex.Owned> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<octo.reflex.Owned> = []
+    for name in names_in(folder) {
+        let e = free_entry(name)
+        if e.server <= 1 || out.any({ o => o.pid == e.server }) { continue }
+        if read_one(std.path.join(folder, name), e.server) is .Some(o) { out.push(o) }
+    }
+    out
+}
+
+/// Write down a server octo has just started.
+pub fn owned_add(folder: str, pid: u64, name: str) needs { std.sys.Fs, std.sys.Process } {
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let _ = try std.sys.write_text(std.path.join(folder, "$pid"), octo.reflex.owned_row(octo.reflex.Owned { pid, born: born(pid), name: name.clone() }))
+}
+
+/// Take a server out of a folder: it was stopped.
+pub fn owned_drop(folder: str, pid: u64) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(std.path.join(folder, "$pid"))
+}
+
+/// End a process and everything under it.
+pub fn stop_tree(pid: u64) needs { std.sys.Process } {
+    let _ = shell(octo.reflex.stop_tree_line(pid, 15), "", 60)
+}
+
+/// Whether the octo numbered `pid` is running and has not begun to leave: its folder holds
+/// its note, and the note names its start.
+pub fn owned_alive(dir: str, pid: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let head = octo.reflex.owned_head(std.sys.Fs.read_text(std.path.join(owned_mine(dir, pid), HEAD)) ?? "")
+    !head.born.is_empty() && born(pid) == head.born
+}
+
+/// Whether the octo numbered `pid` is still a process, open or in the middle of leaving.
+pub fn owned_runs(dir: str, pid: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let folder = owned_mine(dir, pid)
+    let note = std.sys.Fs.read_text(std.path.join(folder, HEAD)) ?? (std.sys.Fs.read_text(std.path.join(folder, LEFT)) ?? "")
+    let head = octo.reflex.owned_head(note)
+    !head.born.is_empty() && born(pid) == head.born
+}
+
+/// Remove a folder that holds no server any more. True when it is gone.
+priv fn tidy(folder: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let _ = try std.sys.Fs.remove(std.path.join(folder, HEAD))
+    let _ = try std.sys.Fs.remove(std.path.join(folder, LEFT))
+    // rmdir and not a removal of everything inside: a server's file that another octo put
+    // here a moment ago must stay.
+    shell("rmdir ${octo.reflex.ear_word(folder)} 2>/dev/null", "", 10).code == 0
+}
+
+/// This octo's folder, begun once: its note about itself, and the process that watches over
+/// it. Gives the folder's path.
+pub fn owned_begin(state: str, on_exit: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let dir = owned_dir(state)
+    let me: u64 = std.sys.Process.pid().to_u64()
+    let mine = owned_mine(dir, me)
+    if owned_alive(dir, me) { return mine }
+    let _ = try std.sys.Fs.make_dir_all(mine)
+    let _ = try std.sys.Fs.remove(std.path.join(mine, LEFT))
+    let head = octo.reflex.OwnedHead { born: born(me), on_exit: on_exit.clone() }
+    let exe: Option<str> = try std.sys.Process.self_path()
+    if exe is .Some(program) {
+        head.watch = spawn(octo.reflex.watch_line(me, program), "/dev/null") ?? 0
+    }
+    let _ = try std.sys.write_text(std.path.join(mine, HEAD), octo.reflex.owned_head_row(head))
+    mine
+}
+
+/// The other octos that are open now and not leaving, by process number.
+pub fn owned_others(dir: str, but: u64) -> Vec<u64> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<u64> = []
+    for name in names_in(dir) {
+        let pid = std.num.parse_u64(name) ?? 0
+        if pid > 1 && pid != but && owned_alive(dir, pid) { out.push(pid) }
+    }
+    out
+}
+
+/// Take over what no running octo owns any more: the servers of an octo that went without
+/// clearing up, and with `kept`, the ones that were left running on purpose. Their files move
+/// into this octo's folder, and it stops them when it leaves. The commands a gone octo was in
+/// the middle of are ended.
+pub fn owned_adopt(dir: str, kept: bool) -> Vec<octo.reflex.Owned> needs { std.sys.Fs, std.sys.Process } {
+    let me: u64 = std.sys.Process.pid().to_u64()
+    let mine = owned_mine(dir, me)
+    let got: Vec<octo.reflex.Owned> = []
+    for d in names_in(dir) {
+        let folder = std.path.join(dir, d)
+        if d == "kept" {
+            if !kept { continue }
+        } else {
+            let pid = std.num.parse_u64(d) ?? 0
+            // An octo that is leaving deals with its own servers, and hands them to this one
+            // if it sees it.
+            if pid <= 1 || pid == me || owned_runs(dir, pid) { continue }
+            let _ = shell(octo.reflex.strays_line(pid), "", 20)
+        }
+        for name in names_in(folder) {
+            let e = free_entry(name)
+            if e.server <= 1 { continue }
+            let path = std.path.join(folder, name)
+            match read_one(path, e.server) {
+                .Some(o) => {
+                    if moved(path, std.path.join(mine, "${o.pid}")) { got.push(o) }
+                }
+                // The server is gone: its file is only litter.
+                .None => { let _ = try std.sys.Fs.remove(path) }
+            }
+        }
+        if d != "kept" { let _ = tidy(folder) }
+    }
+    got
+}
+
+/// Claim every server in a folder that nobody is dealing with, stop it, and remove its file.
+/// Gives the servers that were stopped.
+priv fn stop_all(folder: str) -> Vec<octo.reflex.Owned> needs { std.sys.Fs, std.sys.Process } {
+    let me: u64 = std.sys.Process.pid().to_u64()
+    let out: Vec<octo.reflex.Owned> = []
+    for name in names_in(folder) {
+        let e = free_entry(name)
+        if e.server <= 1 { continue }
+        let claimed = std.path.join(folder, octo.reflex.claim_name(e.server, me))
+        if e.by != me && !moved(std.path.join(folder, name), claimed) { continue }
+        if read_one(claimed, e.server) is .Some(o) {
+            stop_tree(o.pid)
+            out.push(o)
+        }
+        let _ = try std.sys.Fs.remove(claimed)
+    }
+    out
+}
+
+/// Stop the servers in this octo's folder and keep the folder: the chat goes on, and the next
+/// request starts what it needs. Gives how many were stopped.
+pub fn owned_rest(folder: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    stop_all(folder).len()
+}
+
+/// Every server in every folder: the ones any octo started and that still run.
+pub fn owned_all(dir: str) -> Vec<octo.reflex.Owned> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<octo.reflex.Owned> = []
+    for d in names_in(dir) {
+        for o in owned_read(std.path.join(dir, d)) {
+            if !out.any({ x => x.pid == o.pid }) { out.push(o.clone()) }
+        }
+    }
+    out
+}
+
+/// The process number of a running server for the model `name` that some octo started, this
+/// one or another: 0 when there is none. Whoever needs that model waits for this server
+/// instead of starting a second one, which its runtime would refuse or load twice.
+pub fn owned_serving(dir: str, name: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    if dir.is_empty() { return 0 }
+    for o in owned_all(dir) {
+        if o.name == name { return o.pid }
+    }
+    0
+}
+
+/// `octo down`: stop every server any octo started. An octo that is still open keeps its
+/// folder and starts what it needs again; the other folders go.
+pub fn owned_down(dir: str) -> Vec<octo.reflex.Owned> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<octo.reflex.Owned> = []
+    for d in names_in(dir) {
+        let folder = std.path.join(dir, d)
+        for o in stop_all(folder) { out.push(o.clone()) }
+        let pid = std.num.parse_u64(d) ?? 0
+        // The folder of kept servers stays, empty: `octo up` may be writing into it right now.
+        if pid > 1 && !owned_runs(dir, pid) { let _ = tidy(folder) }
+    }
+    out
+}
+
+/// What was done when an octo left.
+pub struct Left {
+    stopped: Vec<str> = []
+    handed: Vec<str> = []
+    heir: u64 = 0
+    kept: Vec<str> = []
+    /// Commands that were still running and were ended.
+    strays: u64 = 0
+}
+
+/// The octo numbered `pid` leaves, or is cleared up after. Each of its servers is stopped, or
+/// left to another octo that is open, or kept, as `octo.reflex.leave_choice` says; its folder
+/// goes; its voice is hushed; and when it is this octo that leaves, its watcher is let go.
+/// Called for an octo that is already gone, it also ends the commands that octo was in the
+/// middle of.
+pub fn owned_leave(dir: str, pid: u64) -> Left needs { std.sys.Fs, std.sys.Process } {
+    let me: u64 = std.sys.Process.pid().to_u64()
+    let folder = owned_mine(dir, pid)
+    let out = Left {}
+    let note = std.sys.Fs.read_text(std.path.join(folder, HEAD)) ?? (std.sys.Fs.read_text(std.path.join(folder, LEFT)) ?? "")
+    if note.is_empty() && names_in(folder).len() == 0 {
+        let _ = tidy(folder)
+        return out
+    }
+    let head = octo.reflex.owned_head(note)
+    // Its note is put aside first: from now on no other octo leaves a server to this one.
+    let _ = moved(std.path.join(folder, HEAD), std.path.join(folder, LEFT))
+    // One that did so a moment ago is still seen: the folder is gone through until it is
+    // empty, and only an empty folder can be removed.
+    for _ in 0..8 {
+        for name in names_in(folder) {
+            let e = free_entry(name)
+            if e.server <= 1 { continue }
+            let claimed = std.path.join(folder, octo.reflex.claim_name(e.server, me))
+            if e.by != me && !moved(std.path.join(folder, name), claimed) { continue }
+            let o = read_one(claimed, e.server) ?? {
+                let _ = try std.sys.Fs.remove(claimed)
+                continue
+            }
+            let done = false
+            for heir in owned_others(dir, pid) {
+                if octo.reflex.leave_choice(heir, head.on_exit) != "hand" { continue }
+                // Lands only while that octo's folder is there: if it has just left, the next
+                // one is tried, and with none the server is kept or stopped.
+                if moved(claimed, std.path.join(owned_mine(dir, heir), "${o.pid}")) {
+                    out.handed.push(o.name.clone())
+                    out.heir = heir
+                    done = true
+                    break
+                }
+            }
+            if done { continue }
+            if octo.reflex.leave_choice(0, head.on_exit) == "keep" {
+                let _ = try std.sys.Fs.make_dir_all(kept_dir(dir))
+                if moved(claimed, std.path.join(kept_dir(dir), "${o.pid}")) {
+                    out.kept.push(o.name.clone())
+                    continue
+                }
+            }
+            // Stopped first, and only then forgotten.
+            stop_tree(o.pid)
+            let _ = try std.sys.Fs.remove(claimed)
+            out.stopped.push(o.name.clone())
+        }
+        if tidy(folder) { break }
+        // Not empty: another octo is dealing with one of the files, or has just put one here.
+        let _ = try std.sys.write_text(std.path.join(folder, LEFT), octo.reflex.owned_head_row(head))
+        let _ = shell("sleep 0.3", "", 5)
+    }
+    if pid != me {
+        out.strays = std.num.parse_u64(octo.reflex.tail(shell(octo.reflex.strays_line(pid), "", 20).out, 1).trim()) ?? 0
+    }
+    let _ = shell("${octo.reflex.mouth_hush_line("$pid")}; true", "", 10)
+    // The watcher is let go, when it is another process than this one and still the watcher.
+    if head.watch > 1 && head.watch != me {
+        let _ = shell("case \"$$(ps -p ${head.watch} -o command= 2>/dev/null)\" in *octo-watch*) kill ${head.watch} 2>/dev/null;; esac; true", "", 10)
+    }
+    out
+}

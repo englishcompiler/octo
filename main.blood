@@ -2,7 +2,7 @@
 /// it builds the body's services from it and hands each part only what its `needs` row names.
 namespace octo.main
 
-const VERSION: str = "0.7.0"
+const VERSION: str = "0.8.0"
 /// Put under a task when the answer will be said aloud. It is octo's note, not the person's words.
 const HEARD_NOTE: str = "(A note from octo, not from the person: your answer to this will be read aloud. Keep it to one or two short sentences. Put first what was done or found; if you need something from the person, say that in the same breath.)"
 
@@ -17,7 +17,7 @@ usage:
   octo "fix the failing tests"   run one task and exit (exit code 0 only if the gate is satisfied)
   octo setup                 find the runtimes and models on this machine, propose a body, write the config
   octo models                list the models here and which fit this machine's memory
-  octo up | down | ps        start the body's model servers, stop the ones octo started, show their state
+  octo up | down | ps        start the body's model servers ahead of a chat, stop every one octo started, show them
   octo doctor                check the models, the config and the memory
   octo init                  write this project's own octo.toml (optional settings laid over the machine's)
   octo undo                  put back every file the last run changed (and remove the ones it created)
@@ -71,7 +71,7 @@ const CHAT_HELP: str = """
   /setup                find the runtimes and models here, propose a body, write the config
   /models               the models on this machine and which fit its memory
   /model SLOT=MODEL     put a model in a slot, or none: /model legs=none
-  /up  /down  /ps       start the body's model servers, stop the ones octo started, show them
+  /up  /down  /ps       start the body's model servers, stop every one octo started, show them
   /doctor               check the models, the config and the memory
 
   computer use and voice
@@ -255,6 +255,11 @@ pub fn parse_args(argv: Vec<str>) -> Args {
             a.bad = "ear takes nothing (to show its state), or install, or install PACK"
             return a
         }
+    }
+    // Not in the help: the watcher of an octo runs this when that octo is gone.
+    if words.len() == 2 && words[0] == "reap" && a.command.is_empty() && a.task.is_empty() && (std.num.parse_u64(words[1]) ?? 0) > 1 {
+        a.command = "reap"
+        a.sub = words[1].clone()
     }
     if a.command.is_empty() && a.task.is_empty() { a.task = std.text.join(words, " ") }
     if a.listen && (!a.task.is_empty() || !a.command.is_empty()) {
@@ -782,6 +787,28 @@ priv fn largest_apps() -> str needs { std.sys.Process } {
 /// is left to guess: answering, waking (with the seconds and the newest line of its log), asleep
 /// until needed, or not running and what to do about it. A second large model is left asleep:
 /// it and the brain do not fit in memory together. True when the brain answers.
+/// A part's program is missing and octo knows the one command that installs it: ask, and with
+/// a yes run it. True when the program is there afterwards. Nothing is installed without a yes,
+/// and with nobody to ask the answer is no.
+priv fn install_now(part: str, program: str, how: str) -> bool needs { std.sys.Process, octo.body.Person } {
+    let tool = how.split(" ")[0]
+    if octo.spine.shell("command -v ${octo.reflex.ear_word(tool)} > /dev/null 2>&1", "", 10).code != 0 { return false }
+    let whose = if part == "brain" || part == "eye" { "$part's" } else { "$part'" }
+    if !(confirm("The $whose program, $program, is not installed. Install it now by running: $how ?", false) ?? false) { return false }
+    say("installing $program ... (this can take a few minutes)")
+    let ran = octo.spine.shell(how, "", 1800)
+    if ran.code != 0 {
+        say("The install failed (exit code ${ran.code}):\n${octo.reflex.tail(ran.out, 12)}")
+        return false
+    }
+    if octo.spine.shell("command -v ${octo.reflex.ear_word(program)} > /dev/null 2>&1", "", 10).code != 0 {
+        say("The install finished, but $program is still not on your PATH.")
+        return false
+    }
+    say("installed $program.")
+    true
+}
+
 priv fn wake(cfg: octo.spine.Config, root: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, octo.body.Person, octo.spine.Halt, octo.spine.Stage, std.tasks.Tasks } {
     if cfg.model_for(.Brain) is .None { return false }
     let state = std.path.join(root, ".octo")
@@ -808,8 +835,11 @@ priv fn wake(cfg: octo.spine.Config, root: str) -> bool needs { std.sys.Fs, std.
             let program = octo.reflex.start_program(m.start)
             if octo.spine.shell("command -v ${octo.reflex.ear_word(program)} > /dev/null 2>&1", "", 10).code != 0 {
                 let how = octo.supply.install_line(octo.reflex.program_kind(program), os)
-                say(wake_row(part, m.name, "NOT RUNNING: its program, $program, is not installed. ${if how.is_empty() { "Install it and put it on your PATH" } else { "Install it with:\n${pad("", 28)}$how" }}"))
-                continue
+                // octo installs it itself when it knows how and the person says yes.
+                if how.is_empty() || !install_now(part, program, how) {
+                    say(wake_row(part, m.name, "NOT RUNNING: its program, $program, is not installed. ${if how.is_empty() { "Install it and put it on your PATH" } else { "Install it with:\n${pad("", 28)}$how" }}"))
+                    continue
+                }
             }
             if m.heavy && !large_up.is_empty() {
                 say(wake_row(part, m.name, "asleep until its limb works: it and $large_up do not fit in memory together"))
@@ -819,14 +849,24 @@ priv fn wake(cfg: octo.spine.Config, root: str) -> bool needs { std.sys.Fs, std.
                 say(wake_row(part, m.name, "asleep until the tentacles are switched on (/desk)"))
                 continue
             }
+            // Without the brain no limb is asked to work: a large model is not loaded for nothing.
+            if m.heavy && part != "brain" && !brain_ok {
+                say(wake_row(part, m.name, "asleep: it is woken when the brain is up and its limb works"))
+                continue
+            }
             if m.heavy {
                 let free = octo.body.Vitals.free_percent()
                 if free < 30 { say("  memory is tight ($free% free), so the $part may wake slowly. The largest programs now: ${largest_apps()}") }
             }
             let t0 = std.sys.Clock.now()
-            let started = octo.spine.wake_start(m, state) ?? {
-                say(wake_row(part, m.name, "COULD NOT BE STARTED with: ${octo.reflex.one_line(m.start, 90)}"))
-                continue
+            // An octo that is open may be starting this model's server right now: that one is
+            // waited for. A second one would be refused by its runtime, or load the model twice.
+            let theirs: u64 = if cfg.owned.is_empty() { 0 } else { octo.spine.owned_serving(std.path.parent(cfg.owned) ?? "", m.name) }
+            let started = if theirs > 0 { (theirs, "") } else {
+                octo.spine.wake_start(m, state, cfg.owned) ?? {
+                    say(wake_row(part, m.name, "COULD NOT BE STARTED with: ${octo.reflex.one_line(m.start, 90)}"))
+                    continue
+                }
             }
             let how = if octo.spine.Halt.armed() {
                 octo.spine.Stage.begin()
@@ -845,9 +885,11 @@ priv fn wake(cfg: octo.spine.Config, root: str) -> bool needs { std.sys.Fs, std.
             }
             let secs = (std.sys.Clock.now() - t0) / 1_000_000_000
             if how == "ready" {
-                say(wake_row(part, m.name, "ready in $secs s · ${octo.body.Vitals.free_percent()}% of memory free"))
+                say(wake_row(part, m.name, "${if theirs > 0 { "answering: another octo was starting it," } else { "ready in" }} $secs s · ${octo.body.Vitals.free_percent()}% of memory free"))
                 if m.heavy { large_up = m.name.clone() }
                 if part == "brain" { brain_ok = true }
+            } else if how == "died" && theirs > 0 {
+                say(wake_row(part, m.name, "DID NOT START: another octo was starting its server, and that server exited. /up starts it here"))
             } else if how == "died" {
                 let text = std.sys.Fs.read_text(started.1) ?? ""
                 let why = octo.reflex.start_trouble(octo.reflex.tail(text, 30))
@@ -944,6 +986,20 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
     // The chat owns its model servers: they stay up from one task to the next and go when it ends.
     cfg.keep = true
     let _ = octo.spine.sweep(std.path.join(root, ".octo"))
+    // Its list of them, and its watcher: if this octo is closed, killed or crashes, the watcher
+    // stops what it started. What an earlier octo left running is taken over, and with it the
+    // duty to stop it; a server for a model this body does not use is stopped now.
+    cfg.owned = octo.spine.owned_begin(state_dir(), cfg.on_exit)
+    let took: Vec<str> = []
+    for o in octo.spine.owned_adopt(octo.spine.owned_dir(state_dir()), cfg.on_exit == "stop") {
+        if cfg.model(o.name) is .Some(_) {
+            took.push(server_words(cfg, o.name))
+        } else {
+            octo.spine.stop_tree(o.pid)
+            octo.spine.owned_drop(cfg.owned, o.pid)
+            say("stopped ${o.name}'s server, left running by an earlier octo: this body does not use it.")
+        }
+    }
     // What hands-free mode changes, to put back when it ends.
     let confirm_was = cfg.ear_confirm
     let wake_was: str = cfg.ear_wake.clone()
@@ -955,6 +1011,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
         let _ = try cfg.set_mode("auto")
     }
     show_panel(cfg, root)
+    if took.len() > 0 { say("took over ${octo.reflex.and_list(took)}, left running by an earlier octo. This chat stops ${if took.len() == 1 { "it" } else { "them" }} when it ends.") }
     // Hands-free wakes the body itself, with the eye, a moment later.
     if !hands_first { let _ = wake(cfg, root) }
     if !screen { say("Type a task, or /help.") }
@@ -1083,7 +1140,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             }
         } else if text == "/rest" || text == "/rest idle" {
             // The servers octo started are stopped; the next request starts what it needs.
-            let n = octo.spine.sweep(std.path.join(root, ".octo"))
+            let n = octo.spine.sweep(std.path.join(root, ".octo")) + octo.spine.owned_rest(cfg.owned)
             if n > 0 {
                 let why = if text == "/rest" { "" } else { " after ${cfg.rest_minutes} minute${if cfg.rest_minutes == 1 { "" } else { "s" }} unused" }
                 let free = provide { octo.spine.Vitals.Host } { octo.body.Vitals.free_percent() }
@@ -1293,18 +1350,76 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             minds.push(mind)
         }
     }
-    // The microphone is let go with the chat, and so are the model servers it started.
+    // The microphone is let go with the chat, and so is everything octo started: the person is
+    // told what was stopped and what the memory looks like now.
+    let mic = !heard.pid.is_empty()
     octo.spine.ear_close(heard)
     let _ = octo.spine.Stage.ear("", "", "", "", true)
     let _ = octo.spine.sweep(std.path.join(root, ".octo"))
+    depart(cfg, mic)
     0
 }
 
+/// `octo reap PID`: clear up after the octo numbered PID, which is gone. Its watcher runs this.
+/// It does nothing for an octo that is still running, open or in the middle of leaving.
+priv fn reap(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let pid = std.num.parse_u64(a.sub) ?? 0
+    if pid <= 1 { return 2 }
+    let dir = octo.spine.owned_dir(state_dir())
+    if octo.spine.owned_runs(dir, pid) { return 1 }
+    let _ = octo.spine.owned_leave(dir, pid)
+    0
+}
+
+/// How a model server is named to a person: by the part it serves.
+priv fn server_words(cfg: octo.spine.Config, name: str) -> str {
+    if cfg.model(name) is .None { return name.clone() }
+    let part = part_of(cfg, name)
+    "the ${if part == "brain" || part == "eye" { "$part's" } else { "$part'" }} server ($name)"
+}
+
+/// The end of a chat. Everything octo started is stopped, or left to another octo that is
+/// open, or kept because the config says so; and the person is told which, and what it did to
+/// the memory. A large model octo used but did not start is asked to give its memory back.
+priv fn depart(cfg: octo.spine.Config, mic: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person } {
+    let dir = octo.spine.owned_dir(state_dir())
+    let p = octo.reflex.Parting { mic }
+    provide { octo.spine.Vitals.Host } {
+        p.before = octo.body.Vitals.free_percent()
+        let alone = octo.spine.owned_others(dir, std.sys.Process.pid().to_u64()).len() == 0
+        // What `octo up` or `/up` left running is this chat's to stop as well.
+        if cfg.on_exit == "stop" { let _ = octo.spine.owned_adopt(dir, true) }
+        let left = octo.spine.owned_leave(dir, std.sys.Process.pid().to_u64())
+        for n in left.stopped { p.stopped.push(server_words(cfg, n)) }
+        for n in left.handed { p.handed.push(server_words(cfg, n)) }
+        p.heir = left.heir
+        for n in left.kept { p.kept.push(server_words(cfg, n)) }
+        let ours = octo.spine.owned_all(dir)
+        for m in in_use(cfg) {
+            // With another octo open, a server nobody here started is that octo's to speak of.
+            if !alone || !m.heavy || !on_this_machine(m.url) || ours.any({ o => o.name == m.name }) || !octo.spine.alive(m) { continue }
+            if cfg.on_exit == "stop" && octo.spine.release(m) { p.released.push(m.name.clone()) } else { p.foreign.push(m.name.clone()) }
+        }
+        if left.stopped.len() + p.released.len() > 0 { std.sys.Clock.sleep(std.time.millis(700)) }
+        p.after = octo.body.Vitals.free_percent()
+    }
+    for row in octo.reflex.parting_words(p) { say(row) }
+}
+
+/// Every command passes through here on its way out: whatever this octo began to own and did
+/// not let go of itself is let go now.
 priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person, octo.spine.Halt, octo.spine.Stage, std.tasks.Tasks } {
+    let code = run_cmd(a)
+    let _ = octo.spine.owned_leave(octo.spine.owned_dir(state_dir()), std.sys.Process.pid().to_u64())
+    code
+}
+
+priv fn run_cmd(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, http.Client, octo.body.Person, octo.spine.Halt, octo.spine.Stage, std.tasks.Tasks } {
     if !a.bad.is_empty() {
         say("octo: ${a.bad}\n(octo --help shows the options)")
         return 2
     }
+    if a.command == "reap" { return reap(a) }
     if a.command == "help" {
         say(HELP)
         return 0
@@ -1376,6 +1491,10 @@ priv fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, s
     if a.command == "ps" { return ps(cfg) }
     if a.task.is_empty() { return chat(root, a, cfg, loaded.1) }
     if !a.quiet { say("octo $VERSION   ${slot_line(cfg)}") }
+    // A single run owns what it starts, and what an octo that went without clearing up left:
+    // its watcher stops them if this run is cut off, and the run stops them at its end.
+    cfg.owned = octo.spine.owned_begin(state_dir(), cfg.on_exit)
+    let _ = octo.spine.owned_adopt(octo.spine.owned_dir(state_dir()), false)
     cfg.show = octo.spine.Halt.armed()
     octo.spine.Stage.status(status_of(cfg))
     let mind = octo.brain.Mind.new(system_for(cfg, root), a.task)
