@@ -157,7 +157,10 @@ pub struct Config {
     at_terminal: bool = true
     exact_cap: u64 = 60
     exact_budget: u64 = 0
-    min_free: u64 = 15
+    /// Below this share of free memory the spine stops idle models, waits, and then stops the
+    /// task. It is low on purpose: a brain and the eye together leave 11 to 16% on a 16 GB
+    /// machine and work there.
+    min_free: u64 = 1
     command_seconds: u64 = 90
 }
 
@@ -499,6 +502,6 @@ pub const STARTER: str = """
 [limits]
 # turns = 20                            # brain turns per task
 # rounds = 3                            # auto mode: a task that is still moving gets up to this many rounds of turns
-# min_free_percent = 15                 # below this much free memory the spine waits, then stops
+# min_free_percent = 1                  # below this much free memory the spine waits, then stops
 # on_exit = "stop"                      # when octo leaves: stop the model servers it started ("keep": leave them up)
 """

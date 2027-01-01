@@ -39,8 +39,15 @@ priv fn model_rows(m: octo.supply.Machine, found: Vec<octo.supply.Found>) -> Vec
     rows
 }
 
-/// The share of memory the spine keeps free when no config says otherwise.
+/// The share of memory left spare when octo says what fits. It is not the limit that stops a
+/// task (`min_free_percent`): a model is suggested with room to work in.
 const FLOOR: u64 = 15
+
+/// The share of memory kept spare when octo says what fits on this machine: more than
+/// `FLOOR` only for a person who set a higher limit.
+pub fn spare_percent(cfg: Option<octo.spine.Config>) -> u64 {
+    match cfg { .Some(c) => std.num.max(c.min_free, FLOOR), .None => FLOOR }
+}
 
 priv fn show_machine(m: octo.supply.Machine, rts: Vec<octo.supply.Runtime>) needs { octo.body.Person } {
     for row in octo.supply.machine_rows(m, FLOOR) { say(row) }
@@ -60,7 +67,7 @@ priv fn eye_mb() -> u64 needs { std.sys.Process } {
 priv fn system(cfg: Option<octo.spine.Config>) -> u8 needs { std.sys.Process, http.Client, octo.body.Person } {
     let m = octo.supply.machine()
     let rts = octo.supply.runtimes()
-    let floor = match cfg { .Some(c) => c.min_free, .None => FLOOR }
+    let floor = spare_percent(cfg)
     for row in octo.supply.machine_rows(m, floor) { say(row) }
     say("\nruntimes")
     for r in rts {
@@ -109,7 +116,7 @@ priv fn combos(cfg: Option<octo.spine.Config>) -> u8 needs { std.sys.Process, ht
     let rts = octo.supply.runtimes()
     let found = octo.supply.models(rts)
     let list = octo.supply.combos(m, found, eye_mb(), brain_now(cfg))
-    let floor = match cfg { .Some(c) => c.min_free, .None => FLOOR }
+    let floor = spare_percent(cfg)
     if list.len() == 0 {
         say("No model here can be the brain of a body. `octo setup` suggests one that fits this machine.")
         return 1

@@ -17,10 +17,16 @@ an **ear** hears you, a **mouth** answers. A **spine** of plain code, not a mode
 rules: what may change, what you are asked about, what is undone when tests fail.
 
 <p align="center">
-  <img src="docs/media/handsfree.png" width="860" alt="octo in hands-free mode, with the real local brain. The task as the ear heard it: switch dark mode on in settings. Two steps in Settings, each asked about and each answered with a spoken yes. The answer: Dark mode is now on in Settings. Below, a large red web, and beside it: not listening, octo is speaking.">
+  <a href="docs/media/trailer.mp4"><img src="docs/media/trailer.gif" width="860" alt="The octo trailer, silent. A spoken request makes octo type a sentence into TextEdit. A typed request makes it work out 7 times 6 in Calculator. Then it fixes two planted bugs in a small project, and all 28 tests pass."></a>
 </p>
 
-> **Version 0.9.0, and what "works" means here.** New in 0.9.0: a quieter screen (a step is
+*Recorded on a real Mac with real apps and local models; [watch it with sound](docs/media/trailer.mp4)
+(76 seconds). The voices are synthetic, and sped-up parts say so. [Every take, the failed ones
+too](docs/MEASURED.md#on-a-real-screen-090).*
+
+> **Version 0.9.1, and what "works" means here.** New in 0.9.1: a task is no longer stopped
+> because memory is fairly full. The limit is now 1% free (it was 15%), since a brain and the eye
+> together leave 11 to 16% on a 16 GB machine ([the setting](docs/CONFIG.md)). New in 0.9.0: a quieter screen (a step is
 > one row, its result one row, and a task closes in a row or two), `/system` and `/combos`
 > (what this machine is, and which models to use for which work, from
 > [runs on a 16 GB laptop](docs/MEASURED.md#which-models-for-which-work-090)), an auto mode that
@@ -30,9 +36,9 @@ rules: what may change, what you are asked about, what is undone when tests fail
 > ([how](docs/SETUP.md#octo-owns-what-it-starts)). The coding work, setup, the model manager and
 > the screen are tested with real local models. Computer use, voice and hands-free mode are
 > tested end to end on a **stand-in desktop** with the real brain, the real ear and voice
-> models, and synthetic voices; on a real screen only an earlier, smaller version was run (two
-> apps, a person approving each step), and hands-free mode has not yet met a real microphone or
-> loudspeaker. **What is new in 0.9.0** (the screen's rows, plans, the rounds of auto mode,
+> models, and synthetic voices; on a real screen it has worked in two apps only,
+> Calculator and TextEdit ([every take](docs/MEASURED.md#on-a-real-screen-090)), and hands-free
+> mode has not yet met a real microphone or loudspeaker. **What is new in 0.9.0** (the screen's rows, plans, the rounds of auto mode,
 > `/system`, `/combos`) is tested with a scripted brain on stand-ins, and then with the real
 > brain: twelve everyday desktop tasks on the stand-in desktop, and the thirteen coding
 > scenarios ([the numbers](docs/MEASURED.md#the-new-parts-of-090)). Not yet tried with a real
@@ -89,6 +95,10 @@ process clears up after it. Two chats can share one server, and the last one out
 [What octo owns, and what it leaves alone](docs/SETUP.md#octo-owns-what-it-starts).
 
 ## Hands-free
+
+<p align="center">
+  <img src="docs/media/handsfree.png" width="860" alt="octo in hands-free mode, with the real local brain. The task as the ear heard it: switch dark mode on in settings. Two steps in Settings, each asked about and each answered with a spoken yes. The answer: Dark mode is now on in Settings. Below, a large red web, and beside it: not listening, octo is speaking.">
+</p>
 
 ```sh
 octo voice install    # once: a sharper ear and a voice (180 MB to download, 230 MB on disk)

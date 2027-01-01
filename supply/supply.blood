@@ -25,8 +25,8 @@ pub struct Machine {
     charge: u64 = 0
 }
 
-/// How much model fits in memory right now before the spine's floor is reached, in MB: what is
-/// free above the share octo keeps free. Models already loaded have taken their part of it.
+/// How much model fits in memory right now, in MB: what is free above the share that is left
+/// spare. Models already loaded have taken their part of it.
 pub fn room_mb(m: Machine, floor_percent: u64) -> u64 {
     if m.free_percent <= floor_percent { return 0 }
     m.ram_mb * (m.free_percent - floor_percent) / 100
@@ -54,9 +54,9 @@ pub fn machine_rows(m: Machine, floor_percent: u64) -> Vec<str> {
     }
     let room = room_mb(m, floor_percent)
     rows.push(if room == 0 {
-        "room       none right now: free memory is at the $floor_percent% octo keeps free. /rest or closing an app makes room"
+        "room       none right now for another model: $floor_percent% of memory or less is free. /rest or closing an app makes room"
     } else {
-        "room       about ${size_text(room)} of model now (octo keeps $floor_percent% of memory free)"
+        "room       about ${size_text(room)} of model now, with $floor_percent% of memory left spare"
     })
     rows
 }

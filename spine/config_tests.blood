@@ -52,6 +52,12 @@ test "a full config parses into the five slots" {
     assert c.protect.contains("tests/") && c.protect.contains(".octo/") && c.allow_run.contains("grep *")
 }
 
+test "a config that names no memory limit gets 1%" {
+    assert SAMPLE.contains("\nmin_free_percent = 15")
+    let c = Config.parse(SAMPLE.replace("\nmin_free_percent = 15", ""))?
+    assert c.min_free == 1 && c.exact_cap == 60
+}
+
 test "the file `octo init` writes changes nothing until a line is switched on" {
     let plain = Config.parse(SAMPLE)?
     let with_project = Config.layered(SAMPLE, STARTER)?

@@ -392,12 +392,14 @@ replays those very steps with a scripted brain against the stand-in (made to ans
 tool did: text is "sent", Enter is held and then dropped). With the real local brain on the
 stand-in, the same request ended in the search results in five turns, in ask mode and in auto
 mode; in auto mode a note was typed unasked and its Save waited for a yes. **Not tested on a
-real screen:** `go`, `type … into`, the numbered pick, auto mode's unasked steps, and whether
-passing the yes on really keeps DeskDive from dropping Enter.
+real screen:** `go`, `type … into`, the numbered pick, and whether passing the yes on really
+keeps DeskDive from dropping Enter. Auto mode's unasked steps have run on a real screen in two
+apps ([the takes](MEASURED.md#on-a-real-screen-090)).
 
-**Not tested:** the eye on a real screen through octo (the real-screen clicks above were made
-with the brain's own model in the slot, before the eye existed; the eye was measured on a
-picture of that same window); the step of `octo eye install` that installs llama.cpp (the
+**Not tested:** a click by the eye on a real screen. Through octo it has read a real window
+(Calculator's display, a TextEdit page), and the one time it was asked for a key there, it turned
+its own find down and nothing was clicked. The real-screen clicks above were made with the
+brain's own model in the slot. Also not tested: the step of `octo eye install` that installs llama.cpp (the
 download and its checks were run for real, on a machine where llama.cpp was already there); sight in any other app (crowded windows, small icons, pages of
 text); windows wider or taller than 1024 pixels, which DeskDive scales down for the picture; a
 screen that is not high-density (the close-up is a fixed 120 pixels wide, about one control on

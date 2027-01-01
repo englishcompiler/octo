@@ -169,9 +169,18 @@ test "no turn starts while memory is short" {
     provide { octo.body.Voice.Script([calls("finish", "{}")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved, octo.body.Desk.Off, Halt.Never } {
         let mind = octo.brain.Mind.new("s", "t")
         let reach = octo.legs.Reach {}
-        let out = run(Plan {}, mut mind, mut reach)
+        let out = run(Plan { min_free: 15 }, mut mind, mut reach)
         assert out.text.starts_with("stopped by the spine: free memory stayed under 15%")
         assert out.turns == 0 && octo.body.ScriptCtrl.asked().len() == 0
+    }
+}
+
+test "by default a task goes on at 5% of memory free: nothing is stopped and no model is given back" {
+    provide { octo.body.Voice.Script([calls("answer", "{\"text\":\"ok\"}")]), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved, octo.body.Desk.Fake(""), Halt.Never } {
+        let mind = octo.brain.Mind.new("you are the brain", "say ok")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan {}, mut mind, mut reach)
+        assert out.answered && octo.body.ScriptCtrl.sheds() == 0
     }
 }
 
@@ -275,7 +284,7 @@ test "short memory before the brain's turn: idle models are given back before th
     provide { octo.body.Voice.Script([calls("answer", "{\"text\":\"ok\"}")]), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, Vitals.Starved, octo.body.Desk.Fake(""), Halt.Never } {
         let mind = octo.brain.Mind.new("you are the brain", "say ok")
         let reach = octo.legs.Reach {}
-        let out = run(Plan {}, mut mind, mut reach)
+        let out = run(Plan { min_free: 15 }, mut mind, mut reach)
         assert !out.done && out.text.starts_with("stopped by the spine: free memory stayed under 15%") && out.text.contains("nothing of octo's left to stop")
         assert octo.body.ScriptCtrl.sheds() == 1 && out.turns == 0
     }

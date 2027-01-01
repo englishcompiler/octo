@@ -12,6 +12,8 @@
 #     are never asked about.
 #   - A task that uses up its turns goes on for another round only while the work moves.
 #   - A brain that fails to answer once is asked once more, not given up on.
+#   - A task is not stopped because memory is fairly full: a brain and the eye together leave 11
+#     to 16% on a 16 GB machine. A person's own, higher limit still holds.
 #
 # Run it from the repository root after building:  sh scripts/auto_check.sh ./octo
 set -eu
@@ -220,6 +222,25 @@ if [ "$ended" = yes ]; then echo "  ok    the bench ended with its input open an
 count  "$work/bench.log" "no question was put" "Run this command?" 0
 has    "$work/told" "the brain was told nobody could be asked" "nobody is at the terminal to allow it"
 has    "$work/bench.log" "and the scenario was judged" "judge"
+
+# A machine with 12% of its memory free. On macOS octo asks the system's `memory_pressure`; a
+# stand-in with that name, in a folder only this case looks in, gives the answer.
+if [ "$(uname -s)" = Darwin ]; then
+    mkdir -p "$work/gauge"
+    printf '#!/bin/sh\necho "System-wide memory free percentage: 12%%"\n' > "$work/gauge/memory_pressure"
+    chmod +x "$work/gauge/memory_pressure"
+    path_before="$PATH"; PATH="$work/gauge:$PATH"; export PATH
+    ok='[{"tool":"answer","args":{"text":"end"}}]'
+    run "with 12% of memory free, a config that names no limit works" auto '' '' '' "$ok"
+    has    "$work/out" "the trace shows the 12%" "free=12%"
+    has    "$work/out" "the task ends with its answer" "result   answered"
+    hasnt  "$work/out" "and is not stopped for memory" "stopped by the spine"
+    # The stop itself waits 20 seconds for memory to come back before it gives up.
+    run "a limit the person set still stops a task" auto '' '[limits]
+min_free_percent = 15' '' "$ok"
+    has    "$work/out" "the task is stopped, with the person's number" "free memory stayed under 15%"
+    PATH="$path_before"; export PATH
+fi
 
 [ "$fail" -eq 0 ] && echo "auto check: passed"
 exit "$fail"

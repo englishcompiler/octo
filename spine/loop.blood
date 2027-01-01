@@ -10,7 +10,7 @@ namespace octo.spine
 pub struct Plan {
     turns: u64 = 20
     /// Below this much free memory (percent) the spine waits, then stops.
-    min_free: u64 = 15
+    min_free: u64 = 1
     has_tests: bool = true
     /// How many bytes of conversation the brain's window holds.
     budget_bytes: u64 = 90_000

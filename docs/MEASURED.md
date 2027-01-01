@@ -93,8 +93,9 @@ quickest, and it is the simplest: nothing is loaded or unloaded during a task.
   in swap after one request. It wrote at 9 tokens a second and read at 109: a 31,000-token
   reading test took 292 s and returned no answer.
 - **Memory is the edge.** The 2-bit brain with its 66,000-token window leaves 10 to 20% of
-  memory free, and the spine's floor is 15%. Three small programs beside it were enough to
-  stop a task. `/system` shows how much room there is before a task starts.
+  memory free, and up to 0.9.0 octo stopped a task below 15%. Three small programs beside it
+  were enough for that. Since 0.9.1 the limit is 1%, and a full machine slows down instead.
+  `/system` shows how much room there is before a task starts.
 - **Battery.** A large model at work took about 0.8 points of charge a minute.
 
 These figures are what `/combos` shows beside a model. They are from one run each on one
@@ -119,6 +120,10 @@ scripts, 423 cases in all, every one passing:
 | `ear_check.sh` | 63 | the open ear |
 | `handsfree_check.sh` | 55 | say it, octo does it and answers aloud |
 | `exit_check.sh` | 67 | octo ended in every way, and what is left running |
+
+Version 0.9.1 adds 3 unit tests and 4 cases of `auto_check.sh`, all passing: with the system's
+memory gauge held at 12% free, 0.9.0 ends a task before its first turn and 0.9.1 finishes it, and a
+higher limit set by the person still stops it.
 
 The desktop, ear and hands-free checks need the computer's own screen unlocked: octo neither
 looks nor acts on a locked screen, stand-in or not. One hands-free case failed once for that
@@ -186,6 +191,30 @@ been seen with a scripted brain only.
   took it up to eighty seconds, and the second round tripled the waste. The brain can now ask
   for a short file to be written anew (`"whole": true`), and a refused edit says so. With the
   real model, a report in that state was put right in five turns and 25 seconds.
+
+### On a real screen (0.9.0)
+
+Filmed for [the trailer](media/trailer.mp4) on 1 January 2027: one 16 GB Mac, auto mode, the
+2-bit brain with the eye beside it, nobody at the keyboard. The spoken requests were sound files
+of a synthetic voice fed to the ear; the microphone was not opened and nothing was played. The
+app was already open and placed beside the terminal. With the 15% memory
+limit of 0.9.0 octo ended the first try for lack of memory, so the limit was set to 8%. These are
+all the takes after that, in order:
+
+| Request | Take | What happened |
+|---|---|---|
+| "open the calculator and work out 7 times 6" | 1 | The brain chose to press the letter x. octo asked about that key, nobody said yes, and the take was ended. |
+| | 2 | No result. The eye turned down its own find of the 7 key, so nothing was clicked; the typed × did not reach the sum. The display read 767, and octo said that the sum was not done. |
+| | 3 | 42, in 12 turns and 2 min 8 s, with the brain's own sight in the eye's place. |
+| "open the calculator, type 7*6= and read me the display" | 1 | Read 42, but the display already showed 42 from the take before, so it proves nothing. |
+| | 2 | From 0 to 42, in 5 turns and 27 s. This one is in the film. |
+| Said aloud: "Octo, open TextEdit, and type: Hello from octo. No cloud, just this Mac." | 1 | Nothing typed: TextEdit had opened its file chooser, which has no text field. octo said so. |
+| | 2 and 3 | Typed, looked at and reported, in 4 turns each, 22 s and 26 s. The third is in the film. |
+| "the tests are failing. find the causes and fix them", in `examples/storehouse` | 1 | 8 of 28 tests failed before, all 28 pass after; two edits, 7 turns, 1 min 28 s. |
+
+With the eye loaded, 10 to 13% of memory was free at the lowest. On leaving, free memory went
+from 26% to 73%. What it shows: spelling out the keys works better than asking for a sum, and both
+times octo could not finish a request by itself it said so.
 
 ### Leaving (0.8.0)
 
@@ -562,21 +591,23 @@ Prompt: *"The tests are failing. Find the causes and fix them."*
 - **Not a sandbox.** `allow_run` commands run as you, in your project folder. Keep the list short.
 - **Computer use is proven on a stand-in far more than on a real screen.** The daily-task
   numbers above come from eight pretend apps whose controls all have names. Real apps name far
-  fewer of their controls, and octo has acted on a real screen in two apps only, in an earlier
-  version, with a person approving every step. Hands-free mode has never run on a real desktop.
+  fewer of their controls, and octo has acted on a real screen in two apps only
+  ([the takes](#on-a-real-screen-090)).
 - **octo cannot read what a text field holds.** The desktop tool names a field and never its
   contents, so "read me my shopping list" ends with octo saying it cannot see the text. It can
   read text an app shows as labels (a reminder list, a search result, a calculator's display).
-- **On a machine short of memory, sight is slow.** When the brain and the eye together leave
-  less than the floor (15% free), octo stops the eye after each look and starts it again for
-  the next: about three seconds more per click. It no longer stops the task.
+- **octo lets memory get almost full.** Since 0.9.1 it stops idle models, waits and then ends
+  a task only below 1% of memory free. The eye therefore stays loaded between looks, and a
+  machine with too little memory for its models gets slow, because the system moves memory to
+  disk. `[limits] min_free_percent = 15` brings the old behaviour back: the eye is stopped after
+  each look (about three seconds more per click), and a task ends when memory stays short.
 - **A changed window is noticed by where its controls are.** A different control that takes
   the very same place between the look and the click is not noticed.
 - **The tentacles are proven on one machine, in two apps.** See [The tentacles](DESKTOP.md).
   Without sight the brain knows a window only by the names of its controls, which are few, and
   cannot read what a text field holds. With sight it reads and clicks through a small model's
   eyes: that was right every time in the system calculator and is untested everywhere else.
-- **Auto mode on the desktop is new and unproven on a real screen.** What it leaves unasked is
+- **Auto mode on the desktop is hardly proven on a real screen:** two apps, harmless steps. What it leaves unasked is
   decided by a list of words in plain code. A control whose name does not say what it does (an
   icon, a bare "Go") is not on that list. Use ask mode for anything you could not undo.
 - **Typing needs an app that shows its controls.** The desktop tool types only into a text field

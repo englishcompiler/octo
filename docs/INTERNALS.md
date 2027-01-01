@@ -172,7 +172,7 @@ docs/media/   the films, the screenshots and the diagrams (src/ draws the diagra
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 15,600 lines of Blood, 3,500 lines of tests (247 of them), one 3.8 MB binary. Each folder
+About 15,600 lines of Blood, 3,600 lines of tests (250 of them), one 3.8 MB binary. Each folder
 has its own `*_tests.blood`; `scripts/anatomy.sh` checks the lock, and the eight check scripts
 drive start-up, the screen, the tentacles' gate, a hostile brain, auto mode, the open ear,
 hands-free mode and every way of ending octo in a real terminal with stand-ins: no model, no

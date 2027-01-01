@@ -2,7 +2,7 @@
 /// it builds the body's services from it and hands each part only what its `needs` row names.
 namespace octo.main
 
-const VERSION: str = "0.9.0"
+const VERSION: str = "0.9.1"
 /// Put under a task when the answer will be said aloud. It is octo's note, not the person's words.
 const HEARD_NOTE: str = "(A note from octo, not from the person: your answer to this will be read aloud. Keep it to one or two short sentences. Put first what was done or found; if you need something from the person, say that in the same breath.)"
 

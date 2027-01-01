@@ -102,7 +102,9 @@ turns = 20
 # rounds = 3             # auto mode only: a task that uses up its turns goes on for another round
 #                        # of them while the work moves (an edit that stayed, or a step carried out
 #                        # on the desktop, in the round before). A round that changes nothing ends it.
-min_free_percent = 15    # below this much free memory the spine first stops idle models, then waits, then stops
+min_free_percent = 1     # below this much free memory the spine first stops idle models, then waits, then stops.
+#                        # 1 nearly switches the rule off: a full machine gets slow before octo steps in.
+#                        # Set 15 or so if you would rather have a task stop than the machine slow down.
 # rest_minutes = 10      # in a chat: stop the model servers octo started after this long unused (0: never)
 # on_exit = "stop"       # when octo leaves: stop the model servers it started and free their memory.
 #                        # "keep" leaves them up for a quick next start; `octo down` stops them.
