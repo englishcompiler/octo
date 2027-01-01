@@ -23,7 +23,11 @@ export XDG_STATE_HOME="$work/xdg-state"
 sock="octo-ear-$$"
 brain_pid=""
 t() { tmux -L "$sock" "$@"; }
-trap 't kill-server >/dev/null 2>&1 || true; [ -n "$brain_pid" ] && { kill "$brain_pid" 2>/dev/null || true; wait "$brain_pid" 2>/dev/null || true; }; rm -rf "$work"' EXIT
+# An octo whose terminal is closed stops what it started from the record in its state folder.
+# So the folder is removed only once every octo of this check has left (its own folder there
+# is gone), or six seconds have passed: removing it earlier would leave its servers running.
+settle() { i=0; while [ $i -lt 30 ] && ls "$work/xdg-state/octo/owned" 2>/dev/null | grep -q '^[0-9]'; do sleep 0.2; i=$((i+1)); done; }
+trap 't kill-server >/dev/null 2>&1 || true; settle; [ -n "$brain_pid" ] && { kill "$brain_pid" 2>/dev/null || true; wait "$brain_pid" 2>/dev/null || true; }; rm -rf "$work"' EXIT
 mkdir "$work/proj" "$work/say" "$work/tmp"
 printf 'one\ntwo\n' > "$work/proj/a.txt"
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
@@ -63,6 +67,8 @@ transcribe = "sh $work/words.sh $work/say {wav}"
 [desk]
 command = "$here/fake_desk.py"
 open = "true"
+# No eye: a check must not load a real model, and an eye may be installed on this machine.
+eye = "off"
 TOML
 cat > "$work/script.json" <<'JSON'
 {"tasks": [

@@ -139,12 +139,22 @@ pub struct Config {
     /// The person said "yes, and do not ask again" to an edit earlier in this session.
     trust_edits: bool = false
     turns: u64 = 20
+    /// In auto mode, how many rounds of `turns` one task may take. A further round is given
+    /// only while the work moves. 1 keeps a task to its first round.
+    rounds: u64 = 3
     /// Minutes a chat may sit unused before octo stops the model servers it started, to give
     /// their memory back. They start again with the next request. 0 never rests.
     rest_minutes: u64 = 10
     /// What becomes of the model servers octo started when it leaves: "stop" (their memory is
     /// free again) or "keep" (they stay up for a quick next start; `octo down` stops them).
     on_exit: str = "stop"
+    /// Whether anybody can be asked at all. A bench has nobody: every question is answered as
+    /// with nobody there, at once, so that it can never wait for an answer.
+    attended: bool = true
+    /// Whether a person can see a question: octo's input is a terminal, or the chat's screen is
+    /// on. Auto mode asks about a command only then; run from a script, a pipe or another
+    /// program it does not ask, so that it cannot wait for an answer nobody will give.
+    at_terminal: bool = true
     exact_cap: u64 = 60
     exact_budget: u64 = 0
     min_free: u64 = 15
@@ -383,6 +393,7 @@ pub fn Config.overlay(mut c: Config, text: str, label: str) fails { BadConfig } 
     }
     if doc.get_table("limits") is .Some(l) {
         c.turns = number(l, "turns", c.turns)
+        c.rounds = std.num.min(std.num.max(number(l, "rounds", c.rounds), 1), 10)
         c.rest_minutes = number(l, "rest_minutes", c.rest_minutes)
         if l.get_str("on_exit") is .Some(which) {
             let w = std.text.lower(which.trim())
@@ -487,6 +498,7 @@ pub const STARTER: str = """
 
 [limits]
 # turns = 20                            # brain turns per task
+# rounds = 3                            # auto mode: a task that is still moving gets up to this many rounds of turns
 # min_free_percent = 15                 # below this much free memory the spine waits, then stops
 # on_exit = "stop"                      # when octo leaves: stop the model servers it started ("keep": leave them up)
 """

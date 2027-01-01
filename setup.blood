@@ -39,12 +39,94 @@ priv fn model_rows(m: octo.supply.Machine, found: Vec<octo.supply.Found>) -> Vec
     rows
 }
 
+/// The share of memory the spine keeps free when no config says otherwise.
+const FLOOR: u64 = 15
+
 priv fn show_machine(m: octo.supply.Machine, rts: Vec<octo.supply.Runtime>) needs { octo.body.Person } {
-    say("machine   ${m.os} ${m.arch}, ${m.ram_mb / 1024} GB memory, ${m.disk_free_mb / 1024} GB free disk")
+    for row in octo.supply.machine_rows(m, FLOOR) { say(row) }
     say("\nruntimes")
     for r in rts {
         say("  ${pad(r.kind, 9)} ${pad(if r.installed { "installed ${r.version}" } else { "not installed" }, 26)} ${octo.supply.about(r.kind)}")
     }
+}
+
+/// What the eye takes in memory, when it is installed on this machine. 0 when it is not.
+priv fn eye_mb() -> u64 needs { std.sys.Process } {
+    if octo.spine.eye_missing().len() == 0 { octo.spine.EYE_SIZE_MB } else { 0 }
+}
+
+/// `octo system`: the machine, what it has room for, its runtimes, and the body's senses.
+/// `cfg` is the body in use, when there is one.
+priv fn system(cfg: Option<octo.spine.Config>) -> u8 needs { std.sys.Process, http.Client, octo.body.Person } {
+    let m = octo.supply.machine()
+    let rts = octo.supply.runtimes()
+    let floor = match cfg { .Some(c) => c.min_free, .None => FLOOR }
+    for row in octo.supply.machine_rows(m, floor) { say(row) }
+    say("\nruntimes")
+    for r in rts {
+        say("  ${pad(r.kind, 9)} ${pad(if r.installed { "installed ${r.version}" } else { "not installed" }, 26)} ${octo.supply.about(r.kind)}")
+    }
+    let found = octo.supply.models(rts)
+    let chat: Vec<octo.supply.Found> = []
+    for f in found {
+        if f.on_disk && octo.supply.is_chat(f.id) { chat.push(f.clone()) }
+    }
+    say("\nmodels     ${chat.len()} chat ${if chat.len() == 1 { "model" } else { "models" }} here${if chat.len() > 0 { " (`octo models` lists them)" } else { ": `octo setup` suggests one that fits" }}")
+    if cfg is .Some(c) {
+        say("\nthe body now")
+        say("  ${slot_line(c)}")
+        let eye = if !octo.spine.desk_vision(c).is_empty() { "in the body: the tentacles can find what an app does not name" } else if octo.spine.eye_missing().len() == 0 { "installed, not in this body (`octo eye` says why)" } else { "not installed (`octo eye install` adds sight, ${octo.supply.size_text(octo.spine.EYE_SIZE_MB)})" }
+        say("  eye     $eye")
+        say("  ear     ${if octo.spine.ear_missing(c).len() == 0 { octo.spine.ear_label(c) } else { "not set up (`octo ear` shows what is missing)" }}")
+        let voice = octo.spine.mouth_voice(c)
+        say("  mouth   ${if voice.is_empty() { "no voice (`octo voice install` adds one)" } else { voice }}")
+        say("  desk    ${if octo.spine.desk_path(c).is_empty() { "the desktop tool is not installed (`octo desk install`)" } else if c.desk_on { "on" } else { "installed, off (/desk switches it on)" }}")
+    }
+    let list = octo.supply.combos(m, found, eye_mb(), brain_now(cfg))
+    if list.len() > 0 {
+        let names: Vec<str> = []
+        for c in list { names.push(c.name.clone()) }
+        say("\nbodies     this machine can run: ${std.text.join(names, ", ")} (`octo combos` shows each)")
+    }
+    0
+}
+
+/// The model in the brain's slot of a config, as the config names it ("" when there is none).
+pub fn brain_now(cfg: Option<octo.spine.Config>) -> str {
+    match cfg {
+        .Some(c) => match c.model_for(octo.body.Role.Brain) {
+            .Some(model) => model.id.clone(),
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+/// `octo combos`: the bodies this machine can run from the models it has, one per kind of
+/// work, and which one suits what is going on now.
+priv fn combos(cfg: Option<octo.spine.Config>) -> u8 needs { std.sys.Process, http.Client, octo.body.Person } {
+    let m = octo.supply.machine()
+    let rts = octo.supply.runtimes()
+    let found = octo.supply.models(rts)
+    let list = octo.supply.combos(m, found, eye_mb(), brain_now(cfg))
+    let floor = match cfg { .Some(c) => c.min_free, .None => FLOOR }
+    if list.len() == 0 {
+        say("No model here can be the brain of a body. `octo setup` suggests one that fits this machine.")
+        return 1
+    }
+    let desk = match cfg { .Some(c) => c.desk_on, .None => false }
+    let pick = octo.supply.suggested(list, desk)
+    say("Bodies this machine can run, from the models it has (${(m.ram_mb + 512) / 1024} GB of memory, ${m.free_percent}% free now):\n")
+    for c in list {
+        for row in octo.supply.combo_rows(m, c, floor) { say(row) }
+        say("")
+    }
+    let why = if desk && pick == "desktop" { "the tentacles are on" } else { "nothing takes turns in memory, so nothing waits for a model to load" }
+    say("Suggested now: $pick ($why).")
+    say("  /combo $pick              use it in this chat")
+    say("  octo setup --combo $pick  make it the machine's body")
+    say("The figures beside a brain are from this project's own task suite on a 16 GB laptop; a model with none has not been run through it.")
+    0
 }
 
 /// `octo models`: what this machine has, and what would fit.
@@ -140,7 +222,7 @@ priv fn probe(f: octo.supply.Found, port: u64, dir: str, fetch: bool) -> Probe n
     let m = octo.spine.Model { name: "probe", url: url.clone(), id: id.clone() }
     let pid: u64 = 0
     if !octo.spine.alive(m) {
-        let start = octo.supply.start_line(f.kind, f.id, port)
+        let start = octo.supply.start_of(f, port)
         if start.is_empty() { return Probe { why: "its server is not running and octo cannot start it" } }
         let _ = try std.sys.Fs.make_dir_all(dir)
         let log = std.path.join(dir, "server-probe.log")
@@ -257,6 +339,22 @@ priv fn setup(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         }
     }
     let body = octo.supply.propose(m, found, keep)
+    // A body asked for by name replaces the proposal.
+    if !a.combo.is_empty() {
+        let list = octo.supply.combos(m, found, eye_mb(), if keep.len() > 0 { keep[0].clone() } else { "" })
+        match octo.supply.combo_named(list, a.combo) {
+            .Some(c) => {
+                body = c.body.clone()
+                body.why = octo.supply.combo_why(c)
+            },
+            .None => {
+                let names: Vec<str> = []
+                for c in list { names.push(c.name.clone()) }
+                say("\nocto: this machine has no body called `${a.combo}`. ${if names.len() == 0 { "No model here can be a brain yet." } else { "It can run: ${std.text.join(names, ", ")}. `octo combos` shows each." }}")
+                return 2
+            },
+        }
+    }
     // The weights of a model asked for by id may not be here yet: its first start downloads them.
     let fetch = !a.get.is_empty()
     // The person's yes to "get it now" is also their yes to building the body with it.

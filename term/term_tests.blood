@@ -195,8 +195,13 @@ test "ledger notes become readable steps" {
     assert call.rows == ["● hand_write  shop/pricing.py · Use >= for the threshold"] && call.busy == "hand_write is working"
     let read = step(look, "brain", "turn 2 -> leg_read {\"path\":\"a.py\",\"lines\":\"1-40\"} ; leg_find {\"what\":\"discount\"}")
     assert read.rows == ["● leg_read  a.py:1-40", "● leg_find  discount"] && read.busy == "leg_read, leg_find is working"
-    assert step(look, "hand_write", "12.8s  in=152 out=393  (coder)").rows == ["  ⎿ coder · 12.8 s · 393 tokens at 30.7/s"]
-    assert step(look, "leg_read", "REFLEX exact lines 1-40 of a.py").rows == ["  ⎿ by reflex: exact lines 1-40 of a.py"]
+    // What a limb's model call cost, and that a limb worked by reflex, wait for the result's row.
+    let cost = step(look, "hand_write", "12.8s  in=152 out=393  (coder)")
+    assert cost.rows.len() == 0 && cost.cost == "coder · 12.8 s · 393 tokens at 30.7/s"
+    let reflex = step(look, "leg_read", "REFLEX exact lines 1-40 of a.py")
+    assert reflex.rows.len() == 0 && reflex.reflex
+    let came = step(look, "leg_read", "RESULT lines 1-40 of 120")
+    assert came.rows.len() == 0 && came.came == "lines 1-40 of 120"
     assert step(look, "gate", "changed shop/pricing.py: 28 of 28 tests pass").rows == ["  ⎿ changed shop/pricing.py: 28 of 28 tests pass"]
     // The spine's housekeeping only changes the busy row; the tests' first state is kept.
     let spine = step(look, "spine", "asked big to release its memory")
@@ -208,7 +213,15 @@ test "ledger notes become readable steps" {
     assert step(look, "brain", "3.3s in=6157 out=46 (big)").rows.len() == 0
     let cut = step(look, "brain", "turn 4 -> hand_write {\"path\":\"a.py\",\"instruction\":\"Change \\\"x\\\" to y and then a very long te")
     assert cut.rows == ["● hand_write  a.py · Change \"x\" to y and then a very long te"]
-    assert step(look, "brain", "turn 9 -> finish {\"summary\":\"Fixed é and 日本\\nboth\"}").rows == ["● finish  Fixed é and 日本 both"]
+    // The brain's closing words are shown in full when the task ends, not as a step.
+    let fin = step(look, "brain", "turn 9 -> finish {\"summary\":\"Fixed é and 日本\\nboth\"}")
+    assert fin.rows.len() == 0 && fin.busy == "the gate is checking"
+    assert step(look, "brain", "turn 2 -> leg_find {\"what\":\"x\"} ; answer {\"text\":\"It is 4.\"}").rows == ["● leg_find  x"]
+    // A model may space its JSON as it likes.
+    assert step(look, "brain", "turn 1 -> hand_run {\"goal\": \"run the tests\"}").rows == ["● hand_run  run the tests"]
+    assert step(look, "brain", "turn 1 -> leg_read { \"path\" : \"a.py\", \"lines\" : \"1-9\" }").rows == ["● leg_read  a.py:1-9"]
+    // A plan of desktop steps is shown as its steps, in order.
+    assert step(look, "brain", "turn 1 -> tentacle_act {\"action\":\"click \\\"New\\\"\\ntype \\\"milk\\\"\"}").rows == ["● tentacle_act  click \"New\" → type \"milk\""]
     // Colour marks a refusal and an undone edit.
     let c = Look { color: true, width: 80 }
     // A desktop that cannot be used (a locked screen) is said in the same strong red, under the step.
@@ -335,9 +348,9 @@ test "the meter: which model is working, how full the brain's context is, how fa
     let shown = step(Look { color: false, width: 80 }, "brain", "asks inkling-2-mini ctx=66000")
     assert shown.rows.len() == 0 && shown.busy == "the brain is thinking · inkling-2-mini"
     assert step(Look { color: false, width: 80 }, "leg_read", "asks apfel ctx=4096").busy == "leg_read is working · apfel"
-    // A limb's model call is one row: the model, how long, how many tokens and how fast.
+    // What a limb's model call cost is not a row of its own: it waits for the row of the result.
     let cost = step(Look { color: false, width: 80 }, "hand_write", "4.0s in=700 out=120 (neutrino-2)")
-    assert cost.rows.len() == 1 && cost.rows[0].contains("⎿ neutrino-2 · 4.0 s · 120 tokens at 30.0/s")
+    assert cost.rows.len() == 0 && cost.cost == "neutrino-2 · 4.0 s · 120 tokens at 30.0/s"
     assert cost_note("12.8s  in=152 out=393  (neutrino)") && !cost_note("turn 3 -> answer {} (x)") && !cost_note("")
     // While the body works the ear has a row of its own.
     let look = Look { color: false, width: 80 }
@@ -408,5 +421,96 @@ test "while octo speaks the ear's row does not offer a spoken stop" {
     let look = Look { color: false, width: 100 }
     assert ear_row(look, "muted", "", "").contains("off while octo speaks") && !ear_row(look, "muted", "", "").contains("say \"stop\"")
     assert ear_row(look, "listening", "", "").contains("say \"stop\" to interrupt")
+}
+
+test "a limb's result row says how it worked" {
+    let look = Look { color: false, width: 80 }
+    // By reflex: no model was asked.
+    let a = settle(look, Pending {}, step(look, "leg_read", "REFLEX exact lines 1-40 of a.py"))
+    assert a.0.len() == 0 && a.1.reflex
+    let b = settle(look, a.1, step(look, "leg_read", "RESULT lines 1-40 of 120"))
+    assert b.0 == ["  ⎿ lines 1-40 of 120 · by reflex"] && !b.1.reflex && b.1.cost.is_empty()
+    // By a model: which, how long, how fast.
+    let c = settle(look, Pending {}, step(look, "leg_find", "1.2s in=120 out=30 (small)"))
+    assert c.0.len() == 0 && c.1.cost == "small · 1.2 s · 30 tokens at 25.0/s"
+    let d = settle(look, c.1, step(look, "leg_find", "RESULT 3 matches in 2 files"))
+    assert d.0 == ["  ⎿ 3 matches in 2 files · small · 1.2 s · 30 tokens at 25.0/s"]
+    // When the gate speaks before a result does, the cost gets a row of its own and is not lost.
+    let e = settle(look, c.1, step(look, "gate", "kept: changed a.py · all 28 tests pass"))
+    assert e.0 == ["  ⎿ small · 1.2 s · 30 tokens at 25.0/s", "  ⎿ kept: changed a.py · all 28 tests pass"] && e.1.cost.is_empty()
+    // A note that only changes the busy row leaves what is owed where it is.
+    let f = settle(look, c.1, step(look, "spine", "asked big to release its memory"))
+    assert f.0.len() == 0 && f.1.cost == "small · 1.2 s · 30 tokens at 25.0/s"
+    // A result with nothing owed stands alone.
+    assert settle(look, Pending {}, step(look, "hand_run", "RESULT 8 of 28 tests fail")).0 == ["  ⎿ 8 of 28 tests fail"]
+}
+
+test "a change is shown as the file's lines with their numbers" {
+    let look = Look { color: false, width: 80 }
+    let rows = prose(look, "The hand wants to change shop/pricing.py:\n--- a/shop/pricing.py\n+++ b/shop/pricing.py\n@@ line 54 @@\n     before\n-    if qty > minimum:\n+    if qty >= minimum:\n     after")
+    assert rows == [
+        "The hand wants to change shop/pricing.py:",
+        "   53       before",
+        "   54 -     if qty > minimum:",
+        "   54 +     if qty >= minimum:",
+        "   55       after",
+    ]
+    // Two lines out, three in: each side counts its own lines.
+    let two = prose(look, "The hand changes a.py:\n--- a/a.py\n+++ b/a.py\n@@ line 1 @@\n-x\n-y\n+a\n+b\n+c\n z")
+    assert two == ["The hand changes a.py:", "    1 - x", "    2 - y", "    1 + a", "    2 + b", "    3 + c", "    4   z"]
+    // A new file counts from its first line.
+    let made = prose(look, "The hand wants to create notes.md:\nnew file notes.md (2 lines):\n+# Title\n+body")
+    assert made == ["The hand wants to create notes.md:", "new file notes.md (2 lines):", "    1 + # Title", "    2 + body"]
+    // In colour: out is blood red, in is white, the number and what only shows where are dim.
+    let c = prose(Look { color: true, width: 80 }, "The hand changes a.py:\n--- a/a.py\n+++ b/a.py\n@@ line 7 @@\n-old\n+new")
+    assert c[1] == "\x1b[2m    7 \x1b[0m\x1b[38;5;160m- old\x1b[0m" && c[2] == "\x1b[2m    7 \x1b[0m\x1b[97m+ new\x1b[0m"
+    // Text that is no change is left as it is.
+    assert prose(look, "the brain starts fresh.") == ["the brain starts fresh."]
+}
+
+test "the brain's closing words are shown as what they mean" {
+    let look = Look { color: false, width: 60 }
+    assert answer_rows(look, "## Result\nThe **fix** is in `pricing.py`.\n- first item\n- second") == ["Result", "The fix is in pricing.py.", "- first item", "- second"]
+    // A list item's later rows stand under its text, also after a number.
+    let narrow = Look { color: false, width: 30 }
+    assert answer_rows(narrow, "- alpha beta gamma delta epsilon zeta") == ["- alpha beta gamma delta", "  epsilon zeta"]
+    assert item_hang("12. twelve") == 4 && item_hang("  * nested") == 4 && item_hang("plain words") == 0 && item_hang("-no blank") == 0
+    // A fenced block keeps its lines and loses its fences.
+    assert answer_rows(look, "Run:\n```sh\nls -la\n```\nthen look.") == ["Run:", "  ls -la", "then look."]
+    // In colour: strong words are bold, code is white, and nothing else changes.
+    let c = Look { color: true, width: 60 }
+    assert inked(c, "a **b** `c`", false, false).0 == "a \x1b[1mb\x1b[0m \x1b[97mc\x1b[0m"
+    // A stretch may run over a line break.
+    let open = inked(c, "it **goes", false, false)
+    assert open.1 && inked(c, "on** here", open.1, open.2).0 == "\x1b[1mon\x1b[0m here"
+    // Stars inside code are code.
+    assert inked(look, "`a ** b`", false, false).0 == "a ** b"
+}
+
+test "a task closes in one or two rows" {
+    let look = Look { color: false, width: 80 }
+    let done = ending_rows(look, Ending { verdict: "done", tests: "all 28 tests pass", tests_before: "8 of 28 tests fail", turns: 7, kept: 2, seconds: 96, lowest: 21, speeds: ["brain 25.2 tokens/s", "hand_write 30.2 tokens/s"] })
+    assert done == [
+        "  done · all 28 tests pass (before: 8 of 28 tests fail) · 2 edits kept",
+        "  7 turns · 1 min 36 s · brain 25.2 tokens/s · /last for more",
+    ]
+    // A wide screen has room for the rest.
+    let wide = ending_rows(Look { color: false, width: 140 }, Ending { verdict: "done", tests: "all 28 tests pass", turns: 7, kept: 2, seconds: 96, lowest: 21, speeds: ["brain 25.2 tokens/s", "hand_write 30.2 tokens/s"] })
+    assert wide[1] == "  7 turns · 1 min 36 s · brain 25.2 tokens/s · /last for more · lowest free memory 21% · hand_write 30.2 tokens/s"
+    // How low memory went comes before the hint when it went low.
+    let tight = ending_rows(look, Ending { verdict: "answered", turns: 3, seconds: 12, lowest: 11, speeds: ["brain 20.0 tokens/s"] })
+    assert tight == ["  3 turns · 12 s · brain 20.0 tokens/s · lowest free memory 11%"]
+    let tight_wide = ending_rows(Look { color: false, width: 100 }, Ending { verdict: "answered", turns: 3, seconds: 12, lowest: 11, speeds: ["brain 20.0 tokens/s"] })
+    assert tight_wide == ["  3 turns · 12 s · brain 20.0 tokens/s · lowest free memory 11% · /last for more"]
+    // A plain question closes with what it cost and nothing about tests or edits.
+    assert ending_rows(look, Ending { verdict: "answered", tests: "5 of 28 tests fail", tests_before: "5 of 28 tests fail", turns: 1, seconds: 4 }) == ["  1 turn · 4 s · /last for more"]
+    // Work on the desktop says how many steps it took.
+    assert ending_rows(look, Ending { verdict: "answered", acts: 4, turns: 2, seconds: 30 })[0] == "  4 steps on the desktop"
+    // Why a task stopped comes first.
+    let stopped = ending_rows(look, Ending { verdict: "stopped", why: "ran out of turns", tests: "3 of 28 tests fail", tests_before: "8 of 28 tests fail", turns: 20, kept: 1, seconds: 300 })
+    assert stopped == ["  stopped: ran out of turns", "  3 of 28 tests fail (before: 8 of 28 tests fail) · 1 edit kept", "  20 turns · 5 min 0 s · /last for more"]
+    assert ending_rows(look, Ending { verdict: "stopped", why: "stopped by the spine: the brain kept repeating the same call", turns: 9, seconds: 50 })[0] == "  stopped by the spine: the brain kept repeating the same call"
+    assert ending_rows(look, Ending { verdict: "interrupted", why: "interrupted: nothing more was done.", turns: 2, seconds: 9 })[0] == "  interrupted: nothing more was done."
+    assert ending_rows(look, Ending { verdict: "unclean", tests: "1 of 28 tests fail", turns: 5, kept: 1, seconds: 40 })[0] == "  finished, but tests still fail · 1 of 28 tests fail · 1 edit kept"
 }
 

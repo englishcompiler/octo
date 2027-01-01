@@ -76,6 +76,51 @@ test "commands: the deny list always wins, the allow list runs, anything else ne
             assert (try octo.body.Grip.run("touch made.txt")).is_err()
             assert !(std.sys.Fs.exists(std.path.join(root, "made.txt"))?)
         }
+        // Auto mode asks about a command that is on no list. A yes lets it run, a no is told
+        // with the reason it was asked about, and the deny list is never asked about.
+        provide { octo.body.Person.Scripted(["y", "n"]), Grip.Gate(root, config("auto")?, "") } {
+            assert octo.body.Grip.run("touch auto.txt")?.code == 0
+            assert std.sys.Fs.exists(std.path.join(root, "auto.txt"))?
+            let no = try octo.body.Grip.run("touch auto2.txt")
+            assert no is .Err(e) && e.why.starts_with("`touch auto2.txt` is not on the allow list") && e.why.ends_with(", and the person said no")
+            assert (try octo.body.Grip.run("echo x && sudo ls")).is_err()
+            // Two commands were asked about, a note and a question each; the denied one was not.
+            let shown = octo.body.PersonCtrl.told()
+            assert shown.len() == 4 && !shown.any({ row => row.contains("sudo") })
+        }
+        provide { octo.body.Person.Scripted([]), Grip.Gate(root, config("auto")?, "") } {
+            let nobody = try octo.body.Grip.run("touch auto3.txt")
+            assert nobody is .Err(e) && e.why.ends_with(", and nobody is at the terminal to allow it")
+            assert !(std.sys.Fs.exists(std.path.join(root, "auto3.txt"))?)
+        }
+        // Where nobody can see a question (input that is no terminal: a script, a pipe, another
+        // program) auto mode does not ask. Even a yes that is waiting is not read: a question
+        // there could wait for ever.
+        let piped = config("auto")?
+        piped.at_terminal = false
+        provide { octo.body.Person.Scripted(["y"]), Grip.Gate(root, piped, "") } {
+            let unseen = try octo.body.Grip.run("touch auto4.txt")
+            assert unseen is .Err(e) && e.why.starts_with("`touch auto4.txt` is not on the allow list") && e.why.ends_with(", and nobody is at the terminal to allow it")
+            assert !(std.sys.Fs.exists(std.path.join(root, "auto4.txt"))?)
+            assert octo.body.PersonCtrl.told().len() == 0
+            // What is on the allow list runs as ever.
+            assert octo.body.Grip.run("echo hello")?.code == 0
+        }
+        // A bench has nobody to ask, in either mode.
+        let alone = config("auto")?
+        alone.attended = false
+        provide { octo.body.Person.Scripted(["y"]), Grip.Gate(root, alone, "") } {
+            let r = try octo.body.Grip.run("touch auto5.txt")
+            assert r is .Err(e) && e.why.ends_with(", and nobody is at the terminal to allow it")
+            assert !(std.sys.Fs.exists(std.path.join(root, "auto5.txt"))?) && octo.body.PersonCtrl.told().len() == 0
+        }
+        let alone_ask = config("ask")?
+        alone_ask.attended = false
+        provide { octo.body.Person.Scripted(["y"]), Grip.Gate(root, alone_ask, "") } {
+            let r = try octo.body.Grip.run("touch auto6.txt")
+            assert r is .Err(e) && e.why.starts_with("nobody is at the terminal to approve it")
+            assert !(std.sys.Fs.exists(std.path.join(root, "auto6.txt"))?)
+        }
         provide { octo.body.Person.Scripted(["y", "n"]), Grip.Gate(root, config("ask")?, "") } {
             assert octo.body.Grip.run("touch made.txt")?.code == 0
             assert std.sys.Fs.exists(std.path.join(root, "made.txt"))?

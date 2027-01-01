@@ -20,16 +20,23 @@ rules: what may change, what you are asked about, what is undone when tests fail
   <img src="docs/media/handsfree.png" width="860" alt="octo in hands-free mode, with the real local brain. The task as the ear heard it: switch dark mode on in settings. Two steps in Settings, each asked about and each answered with a spoken yes. The answer: Dark mode is now on in Settings. Below, a large red web, and beside it: not listening, octo is speaking.">
 </p>
 
-> **Version 0.8.0, and what "works" means here.** New in 0.8.0: octo owns what it starts. When
-> it ends, however it ends (you leave, the window is closed, it is killed), every model server
-> it started is stopped and its memory is free again, and it tells you so
-> ([how](docs/SETUP.md#octo-owns-what-it-starts)). A missing runtime is installed by octo itself
-> on your yes. The coding work, setup, the model manager and
+> **Version 0.9.0, and what "works" means here.** New in 0.9.0: a quieter screen (a step is
+> one row, its result one row, and a task closes in a row or two), `/system` and `/combos`
+> (what this machine is, and which models to use for which work, from
+> [runs on a 16 GB laptop](docs/MEASURED.md#which-models-for-which-work-090)), an auto mode that
+> keeps going while the work moves and asks you about a command it has no rule for, and desktop
+> plans: several steps in one go, each still through the gate. octo owns what it starts: when
+> it ends, however it ends, every model server it started is stopped
+> ([how](docs/SETUP.md#octo-owns-what-it-starts)). The coding work, setup, the model manager and
 > the screen are tested with real local models. Computer use, voice and hands-free mode are
 > tested end to end on a **stand-in desktop** with the real brain, the real ear and voice
 > models, and synthetic voices; on a real screen only an earlier, smaller version was run (two
 > apps, a person approving each step), and hands-free mode has not yet met a real microphone or
-> loudspeaker.
+> loudspeaker. **What is new in 0.9.0** (the screen's rows, plans, the rounds of auto mode,
+> `/system`, `/combos`) is tested with a scripted brain on stand-ins, and then with the real
+> brain: twelve everyday desktop tasks on the stand-in desktop, and the thirteen coding
+> scenarios ([the numbers](docs/MEASURED.md#the-new-parts-of-090)). Not yet tried with a real
+> model: a round that moves nothing being stopped, and `/combo` in a chat.
 > [What is proven, in numbers](docs/MEASURED.md).
 
 ## Start
@@ -59,6 +66,16 @@ Then:
 | `/handsfree` | Talk to octo and let it work your computer. See below. |
 | `Shift+Tab` | Step through the modes: `read-only`, `ask` (the default: every change waits for your yes), `auto`. |
 | `Esc` · `/undo` | Stop the work · put back every file the last task changed. |
+
+A task on the screen: one row for each step and one under it for what came of it, every change
+as the lines it took out and put in, then the brain's answer and two closing rows.
+
+<p align="center">
+  <img src="docs/media/screen.png" width="860" alt="octo's screen after a task, with a real local model in every slot. The task: the tests are failing, find the causes and fix them. Six hand_run rows, each with a row under it saying exit code 0, how many lines came back, and by reflex. Two hand_write rows, each with the model, the seconds and the tokens under it, then the change: one line in red taken out, one in white put in, and a row saying it was kept and how many tests still fail. The brain's answer in three lines. Then: done, all 28 tests pass (before: 8 of 28 tests fail), 2 edits kept; 8 turns, 51 s, brain 22.7 tokens a second, lowest free memory 25%. Under it the input line and a status row: auto, brain, hands, legs.">
+</p>
+
+*The example project in this repository, fixed in auto mode by one 2-bit local model on a
+16 GB laptop: 51 seconds, nothing sent anywhere.*
 
 When you leave (`Ctrl+D`), octo stops every model server it started and says what that did:
 
@@ -109,6 +126,12 @@ models compared, and what is said aloud.
 one app at a time, through [DeskDive](https://github.com/lymvista/DeskDive), and finds buttons
 an app does not name with a small eye model (`octo eye install`, 1 GB).
 
+A brain that already sees what the next few steps need asks for them together, and octo
+carries them out one after the other without going back to the brain in between: click the
+search bar, type, press Enter is one request instead of three. Every step still passes the
+same gate, and the plan stops the moment the screen is not what it expected
+([plans](docs/DESKTOP.md#plans-several-steps-in-one-go)).
+
 Thirteen everyday requests, each one sentence, run with a 2-bit local brain on the stand-in
 desktop (0.6.0, auto mode, [details](docs/MEASURED.md#daily-desktop-tasks-060)):
 
@@ -143,9 +166,9 @@ Everything is a slash command in the chat; each also works from the shell (`octo
 
 | | |
 |---|---|
-| **Body** | `/status` · `/setup` · `/models` · `/model SLOT=MODEL` · `/up` · `/down` · `/ps` · `/rest` · `/doctor` |
+| **Body** | `/status` · `/setup` · `/models` · `/system` · `/combos` · `/combo NAME` · `/model SLOT=MODEL` · `/up` · `/down` · `/ps` · `/rest` · `/doctor` |
 | **Computer and voice** | `/desk` · `/eye` · `/listen` · `/ear` · `/voice` · `/handsfree` |
-| **Work** | `/mode` · `/undo` · `/runs` · `/resume` · `/new` · `/init` · `/bench DIR` |
+| **Work** | `/mode` · `/undo` · `/last` · `/runs` · `/resume` · `/new` · `/init` · `/bench DIR` |
 | **Other** | `/help` · `/quit` |
 
 `/rest` stops the model servers this chat started and gives their memory back; the next request
@@ -168,6 +191,19 @@ does there, **untested** unless it says otherwise.
 
 On every system the same three settings adapt octo to a desktop it does not know:
 `[desk] open = "…{app}"`, `go = "…{url}"`, `apps = "…"`. [Install and setup](docs/SETUP.md).
+
+## Which models for which work
+
+`/combos` lists the bodies your machine can run and suggests one; `/combo NAME` uses it for
+the chat. On a 16 GB laptop, with the thirteen tasks of this project's own suite:
+
+| Body | Passed | Time | What it showed |
+|---|---|---|---|
+| One model in every slot (`solo`) | 13 of 13 | 12 min 54 s | The best here: nothing is loaded or unloaded during a task. |
+| A second model in the hands (`steady`) | 12 of 13 | 14 min 56 s | The two take turns in memory, and every change of hands waits for a load. |
+| A larger or newer model | | | Two were tried. One passed what it was given at 2 to 7 times the time; one loaded and wrote at 9 tokens a second. |
+
+One run each, on one machine: [the details and the limits](docs/MEASURED.md#which-models-for-which-work-090).
 
 ## What it needs
 

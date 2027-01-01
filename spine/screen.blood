@@ -54,6 +54,9 @@ pub shareable service Stage {
     /// How many minutes the input line may wait untouched before it hands the chat the line
     /// "/rest idle". 0 never does.
     fn rest(minutes: u64);
+    /// A task is over: draw the brain's closing words and the rows that say what came of it.
+    /// False when there is no screen to draw them on; the caller then prints its plain record.
+    fn close(answer: str, ending: octo.term.Ending) -> bool;
 }
 
 pub layer Stage.None: Stage {
@@ -86,6 +89,11 @@ pub layer Stage.None: Stage {
     }
     fn rest(minutes: u64) {
         let _ = minutes
+    }
+    fn close(answer: str, ending: octo.term.Ending) -> bool {
+        let _ = answer
+        let _ = ending
+        false
     }
 }
 
@@ -152,6 +160,11 @@ pub struct ScreenState {
     height: u64 = 24
     /// Which model is working, and what the models have used.
     meter: octo.term.Meter = octo.term.Meter {}
+    /// How the limb at work has worked so far (by reflex, or what its model cost): it goes on
+    /// the row of its result.
+    owed: octo.term.Pending = octo.term.Pending {}
+    /// The state of the tests as last shown, so that it is shown again only when it changed.
+    tests_shown: str = ""
 }
 
 priv fn screen_new(color: bool) -> std.sync.Mutex<ScreenState> {
@@ -290,21 +303,54 @@ priv fn screen_tell(st: std.sync.Mutex<ScreenState>, text: str) needs { std.sys.
             .Some(n) => {
                 s.free = n.free.clone()
                 s.meter = octo.term.meter_note(s.meter, n.who, n.text)
+                // How the tests stand is said before the first task, and again only when it changed.
+                let again = n.who == "spine" && n.text.starts_with("tests before:") && n.text == s.tests_shown
+                if n.who == "spine" && n.text.starts_with("tests before:") { s.tests_shown = n.text.clone() }
                 // After Esc the steps still under way are not worth showing.
-                if !s.stop {
+                if !s.stop && !again {
                     let shown = octo.term.step(s.look, n.who, n.text)
-                    for r in shown.rows { rows.push(r.clone()) }
+                    let got = octo.term.settle(s.look, s.owed, shown)
+                    s.owed = got.1
+                    for r in got.0 { rows.push(r.clone()) }
                     if !shown.busy.is_empty() { s.busy = shown.busy.clone() }
                 }
             },
             .None => {
                 s.told = text.clone()
-                for r in octo.term.prose(s.look, text) { rows.push(r.clone()) }
+                // What a model call cost is not lost when the gate speaks before the result does.
+                let got = octo.term.settle(s.look, s.owed, octo.term.Shown { rows: octo.term.prose(s.look, text) })
+                s.owed = got.1
+                for r in got.0 { rows.push(r.clone()) }
             },
         }
         if rows.len() == 0 { return "" }
         let buf = wipe(mut s)
         for r in rows {
+            buf.push(r)
+            buf.push("\r\n")
+        }
+        if s.working && !s.choosing { buf.push(show(mut s, busy_rows(s, now), 0, 0)) }
+        buf
+    })
+    put(out)
+}
+
+/// The end of a task: the brain's closing words as rows, then what came of it and what it cost.
+priv fn screen_close(st: std.sync.Mutex<ScreenState>, answer: str, ending: octo.term.Ending) needs { std.sys.Stdio, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let out = std.sync.Mutex.with<ScreenState, str>(st, |mut s: ScreenState| -> str {
+        s.owed = octo.term.Pending {}
+        s.told = answer.clone()
+        let buf = wipe(mut s)
+        buf.push("\r\n")
+        if !answer.trim().is_empty() {
+            for r in octo.term.answer_rows(s.look, answer.trim()) {
+                buf.push(r)
+                buf.push("\r\n")
+            }
+            buf.push("\r\n")
+        }
+        for r in octo.term.ending_rows(s.look, ending) {
             buf.push(r)
             buf.push("\r\n")
         }
@@ -927,6 +973,10 @@ pub layer Person.Screen(cmds: Vec<octo.term.Cmd>, color: bool): octo.body.Person
     fn rest(minutes: u64) {
         // The input line is looked at ten times a second.
         std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () { s.rest_ticks = minutes * 600 })
+    }
+    fn close(answer: str, ending: octo.term.Ending) -> bool {
+        screen_close(st, answer, ending)
+        true
     }
     fn voice(line: str, answers: bool, barge: bool) {
         std.sync.Mutex.with<ScreenState, ()>(st, |mut s: ScreenState| -> () {

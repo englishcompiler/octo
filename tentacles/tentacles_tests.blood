@@ -166,3 +166,69 @@ test "act: text that merely holds the words is not the control; with sight the e
     }
 }
 
+test "act: a plan is carried out step by step, each one through the gate, with no model" {
+    provide { octo.body.Voice.Absent, octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        let came = act("click \"Save\"\ntype \"milk\" into \"shopping list\"")
+        assert came.starts_with("plan: all 2 steps carried out.\n1. click \"Save\": ")
+        assert came.contains("\n2. type \"milk\" into \"shopping list\": ") && !came.contains("Not tried:")
+        // The gate saw both steps, in order, as it would have seen them one by one.
+        assert octo.body.FakeDeskCtrl.acts() == ["click \"Save\"", "type \"milk\" into \"shopping list\""]
+        assert octo.reflex.plan_carried(came) == 2
+        // Typed text is never confirmed by the desktop tool. The brain is told so, once.
+        assert came.contains("\nOne step was sent without the desktop tool seeing a change: check it on the screen below before relying on it.")
+        // The brain gets the screen as it is after the last step.
+        assert came.contains("${octo.reflex.SCREEN_NOW}[1] window \"Notes\"")
+    }
+}
+
+test "act: a plan goes on after a typed step the desktop tool could not confirm" {
+    provide { octo.body.Voice.Absent, octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        // Type, then save: the common plan. The tool never confirms typed text, and stopping
+        // there would end every plan at its first typed word.
+        let came = act("type \"milk\" into \"shopping list\"\nclick \"Save\"")
+        assert came.starts_with("plan: all 2 steps carried out.\n1. type \"milk\" into \"shopping list\": ")
+        assert came.contains("\n2. click \"Save\": ") && !came.contains("It stopped") && !came.contains("Not tried:")
+        assert octo.body.FakeDeskCtrl.acts() == ["type \"milk\" into \"shopping list\"", "click \"Save\""]
+        assert came.contains("\nOne step was sent without the desktop tool seeing a change: check it on the screen below before relying on it.${octo.reflex.SCREEN_NOW}")
+    }
+    // Two of them are counted, and a step the gate refuses still ends the plan.
+    provide { octo.body.Voice.Absent, octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        let came = act("type \"milk\" into \"shopping list\"\ntype \"eggs\" into \"shopping list\"\nclick \"Erase everything\"\nclick \"Save\"")
+        assert came.starts_with("plan: 2 of 4 steps carried out.") && came.contains("It stopped at step 3")
+        assert came.contains("\n2 steps were sent without the desktop tool seeing a change: check them on the screen below before relying on them.")
+        assert octo.body.FakeDeskCtrl.acts().len() == 2
+    }
+}
+
+test "act: a plan stops at the gate's no, and what was done stays done" {
+    provide { octo.body.Voice.Absent, octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        let came = act("click \"Save\"\nclick \"Erase everything\"\nclick \"Save\"")
+        assert came.starts_with("plan: 1 of 3 steps carried out.\n1. click \"Save\": ")
+        assert came.contains("\nIt stopped at step 2: click \"Erase everything\": ") && came.contains("the person said no")
+        assert came.contains("\nNot tried:\n  click \"Save\"\nDecide again from the screen as it is now.")
+        assert octo.body.FakeDeskCtrl.acts() == ["click \"Save\""]
+        assert octo.reflex.plan_carried(came) == 1
+    }
+}
+
+test "act: a later step whose control the screen does not name is not tried, and nothing is guessed" {
+    provide { octo.body.Voice.Absent, octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        let came = act("click \"Save\"\nclick \"Print\"\nclick \"Save\"")
+        assert came.starts_with("plan: 1 of 3 steps carried out.")
+        assert came.contains("\nIt stopped before step 2, which was not tried: no control on the screen as it is now is called \"Print\".")
+        assert came.contains("\nNot tried:\n  click \"Print\"\n  click \"Save\"\n")
+        assert octo.body.FakeDeskCtrl.acts() == ["click \"Save\""]
+    }
+}
+
+test "act: a plan whose first step is refused does nothing, and lines that are not all exact are no plan" {
+    provide { octo.body.Voice.Absent, octo.body.Desk.Fake(SCREEN), octo.body.Ledger.Quiet } {
+        let came = act("click \"Erase everything\"\nclick \"Save\"")
+        assert came == "refused by the gate: the person said no\nThe other step of the plan was not tried."
+        assert act("click \"Erase everything\"\nclick \"Save\"\npress Enter").ends_with("\nThe other 2 steps of the plan were not tried.")
+        assert octo.reflex.plan_carried(came) == 0
+        // One exact line and one in words: a wish, which this body has no model to turn into a step.
+        assert act("click \"Save\"\nthen look around").starts_with("this body has no model in the tentacle_act slot.")
+        assert octo.body.FakeDeskCtrl.acts().len() == 0
+    }
+}

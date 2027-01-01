@@ -96,7 +96,12 @@ priv fn bench(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
                     },
                     .Ok(pair) => {
                         let cfg = pair.0
-                        // A bench has nobody to ask, so the gate decides alone unless told otherwise.
+                        // A bench owns what it starts, like any run: if it is cut off in the middle
+                        // of a scenario, its watcher stops the model servers that scenario started.
+                        cfg.owned = octo.spine.owned_begin(state_dir(), cfg.on_exit)
+                        // A bench has nobody to ask, so the gate decides alone unless told otherwise,
+                        // and no question is put to anyone: one would wait for an answer for ever.
+                        cfg.attended = false
                         if a.mode.is_empty() { cfg.mode = "auto" }
                         if a.turns == 0 && turns > 0 { cfg.turns = turns }
                         let mind = octo.brain.Mind.new(system_for(cfg, work_dir), task)

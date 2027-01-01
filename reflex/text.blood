@@ -211,6 +211,12 @@ pub fn parse_range(s: str) -> Option<(u64, u64)> {
     .Some((a, b))
 }
 
+/// Whether an argument a model sent means yes: true, "true", yes, 1. Anything else is a no.
+pub fn truthy(s: str) -> bool {
+    let v = std.text.lower(s.trim())
+    v == "true" || v == "yes" || v == "1"
+}
+
 /// The content of the first code fence in a reply, or the whole reply when it has none.
 /// Always ends with exactly one newline, as a file should.
 pub fn fenced(reply: str) -> str {

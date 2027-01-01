@@ -708,7 +708,9 @@ priv fn desk_step(cfg: Config, aim: DeskAim, task: str, words: str, form: str, b
 
 /// Show the person one action and take their yes or no. `why` says, in auto mode, what made it
 /// serious enough to ask about.
-priv fn desk_yes(place: str, words: str, why: str) -> bool needs { octo.body.Person } {
+priv fn desk_yes(cfg: Config, place: str, words: str, why: str) -> bool needs { octo.body.Person } {
+    // With nobody who can be asked (a bench) the answer is no, at once.
+    if !cfg.attended { return false }
     let reason = if why.is_empty() { "" } else { "\n  Asked because ${why.trim()}." }
     octo.body.Person.tell("A tentacle wants to act on your desktop$place:\n  ${words.trim()}$reason")
     match octo.body.Person.ask("Allow this action? [y/N]") {
@@ -788,7 +790,7 @@ priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: str
     let place = if inside { ", in ${aim.name}" } else { "" }
     let asked = never
     if every || !risk.is_empty() {
-        if !desk_yes(place, words, risk) { fail octo.body.Refused { why: "the person did not allow it" } }
+        if !desk_yes(cfg, place, words, risk) { fail octo.body.Refused { why: "the person did not allow it" } }
         asked = true
     }
     // The person has just answered in the app that is in front: the keyboard goes back there.
@@ -822,7 +824,7 @@ priv fn desk_act(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: str
     if !held.is_empty() && !asked {
         // The step turned out to be one to ask about. The person answers in the app octo runs in.
         desk_back(cfg, prev, aim.id)
-        if !desk_yes(place, words, held) { fail octo.body.Refused { why: "the person did not allow it" } }
+        if !desk_yes(cfg, place, words, held) { fail octo.body.Refused { why: "the person did not allow it" } }
         if !desk_aim(cfg, aim) { fail octo.body.Refused { why: "${aim.name} could not be brought to the front" } }
         got = desk_step(cfg, aim, task, words, action, false, 0, 0, false, true)
     }
@@ -922,7 +924,8 @@ priv fn desk_act_at(cfg: Config, st: std.sync.Mutex<DeskAim>, task: str, words: 
     if !never && !routine {
         let reason = if !risk.is_empty() { "\n  Asked because ${risk.trim()}." } else if cfg.mode == "auto" && !on_listed { "\n  Asked because the desktop tool lists no control at that place." } else { "" }
         octo.body.Person.tell("A tentacle wants to act on your desktop, in ${aim.name}:\n  ${words.trim()}\n  No control there has that name, so the place to click was found by sight in a picture of the window (${x / 100}% across, ${y / 100}% down) and looked at again in a close-up. It can still be wrong.$reason")
-        let said = octo.body.Person.ask("Allow this action? [y/N]")
+        let nobody: Option<str> = .None
+        let said: Option<str> = if cfg.attended { octo.body.Person.ask("Allow this action? [y/N]") } else { nobody }
         let yes = match said {
             .Some(t) => {
                 let v = std.text.lower(t.trim())

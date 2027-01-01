@@ -18,7 +18,11 @@ work="$(mktemp -d)"
 export XDG_STATE_HOME="$work/xdg-state"
 sock="octo-screen-$$"
 t() { tmux -L "$sock" "$@"; }
-trap 't kill-server >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+# An octo whose terminal is closed stops what it started from the record in its state folder.
+# So the folder is removed only once every octo of this check has left (its own folder there
+# is gone), or six seconds have passed: removing it earlier would leave its servers running.
+settle() { i=0; while [ $i -lt 30 ] && ls "$work/xdg-state/octo/owned" 2>/dev/null | grep -q '^[0-9]'; do sleep 0.2; i=$((i+1)); done; }
+trap 't kill-server >/dev/null 2>&1 || true; settle; rm -rf "$work"' EXIT
 
 # A body whose models are never called here: nothing listens on that port.
 cat > "$work/octo.toml" <<'TOML'
@@ -90,7 +94,7 @@ t send-keys -t ui C-u; t send-keys -t ui Up; t send-keys -t ui C-u; t send-keys 
 expect "Up recalls the last submitted line" "❯ /model hands=none"
 
 t send-keys -t ui C-u; t send-keys -t ui -l "/"; sleep 0.5
-expect "a bare / lists the commands in a window" "1 of 24"
+expect "a bare / lists the commands in a window" "1 of 28"
 t send-keys -t ui C-u; t send-keys -t ui -l "/ps"; t send-keys -t ui Enter; sleep 1.5
 expect "the model manager answers from inside the chat" "big"
 t send-keys -t ui C-u; t send-keys -t ui -l "/desk status"; t send-keys -t ui Enter; sleep 1.5
@@ -149,6 +153,63 @@ TOML
     if pgrep -f "$here/fake_server.py serve $p9" >/dev/null 2>&1; then echo "  FAIL  the brain's server is stopped"; fail=1; else echo "  ok    the brain's server is stopped"; fi
     expect "and the input line is still there"       "❯ ask for anything"
     t send-keys -t ui C-d; sleep 1
+fi
+
+# A third chat, with a scripted brain (scripts/fake_brain.py): the rows a task leaves on the
+# screen. A limb's call is one row and its result one row that says how it came about; the
+# closing call is no step; the answer is shown as what it means; the task closes in a row or
+# two, and /last has the whole record.
+if command -v python3 >/dev/null 2>&1; then
+    pb="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    cat > "$work/rows.toml" <<TOML
+[body]
+brain = "scripted"
+hands = "none"
+legs = "none"
+[models.scripted]
+url = "http://127.0.0.1:$pb/v1"
+model = "scripted"
+[permissions]
+mode = "auto"
+[project]
+test = "off"
+TOML
+    mkdir "$work/proj3"
+    printf 'one\ntwo\nthree\n' > "$work/proj3/notes.txt"
+    printf '%s' '[{"tool":"leg_read","args":{"path":"notes.txt"}},{"tool":"hand_run","args":{"goal":"ls"}},{"tool":"answer","args":{"text":"## Found\n\nThe file has **three** lines. Run `ls` to see it."}}]' > "$work/rows.json"
+    python3 "$here/fake_brain.py" "$pb" "$work/rows.json" "$work/rows.told" &
+    rows_pid=$!
+    i=0
+    while [ $i -lt 50 ]; do
+        python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$pb/v1/models', timeout=1)" >/dev/null 2>&1 && break
+        sleep 0.1; i=$((i+1))
+    done
+    t kill-session -t ui >/dev/null 2>&1 || true
+    t new-session -d -s ui -x 100 -y 40 "cd '$work/proj3' && '$octo' --config '$work/rows.toml'; sleep 30"
+    sleep 2
+    t send-keys -t ui -l "read the notes"; t send-keys -t ui Enter; sleep 5
+    expect "a limb's call is one row"                       "● leg_read"
+    expect "its result says what came back, and how"        "⎿ the whole file, 3 lines · by reflex"
+    expect "a command's result is told the same way"        "⎿ exit code 0 · 1 line · by reflex"
+    absent "a reflex gets no row of its own"                "REFLEX"
+    absent "the closing call is not shown as a step"        "● answer"
+    expect "the answer's heading is shown as a heading"     "Found"
+    absent "without its marks"                              "## Found"
+    absent "strong words lose their stars"                  "**three**"
+    expect "the task closes in one row"                     "/last for more"
+    absent "the long block is not drawn after every task"   "result   answered"
+    t send-keys -t ui -l "/last"; t send-keys -t ui Enter; sleep 1
+    expect "/last shows the whole record"                   "result   answered"
+    expect "with where the trace is"                        "trace    .octo/runs/"
+    # What the machine is, and the bodies for kinds of work. Both only look: nothing is started.
+    t send-keys -t ui -l "/system"; t send-keys -t ui Enter; sleep 3
+    expect "/system shows the machine"                      "machine    "
+    expect "how much model fits in memory right now"        "room       about"
+    expect "and the runtimes, installed or not"             "runtimes"
+    t send-keys -t ui -l "/combo nope"; t send-keys -t ui Enter; sleep 3
+    expect "/combo with a name that is no body changes nothing" "not changed: "
+    t send-keys -t ui C-d; sleep 1
+    kill "$rows_pid" 2>/dev/null || true
 fi
 
 [ "$fail" -eq 0 ] && echo "screen check: passed"

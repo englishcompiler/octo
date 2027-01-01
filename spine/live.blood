@@ -306,16 +306,21 @@ pub struct GateState {
     undone: u64 = 0
     /// The person said "yes, and do not ask again": edits are no longer asked about.
     trust: bool = false
+    /// Nobody can be asked (a bench): a question is answered as with nobody there.
+    alone: bool = false
 }
 
 priv fn gate_new(cfg: Config) -> std.sync.Mutex<GateState> {
-    std.sync.Mutex.new<GateState>(GateState { trust: cfg.trust_edits })
+    std.sync.Mutex.new<GateState>(GateState { trust: cfg.trust_edits, alone: !cfg.attended })
 }
 
 /// Ask the person. No answer at all (nobody at the terminal) is a refusal with its own reason.
 /// `sticky` offers a third answer, "a": yes, and do not ask about edits again in this session.
 priv fn approve(st: std.sync.Mutex<GateState>, question: str, sticky: bool) needs { octo.body.Person } fails { octo.body.Refused } {
     if sticky && std.sync.Mutex.with<GateState, bool>(st, |mut s: GateState| -> bool { s.trust }) { return }
+    if std.sync.Mutex.with<GateState, bool>(st, |mut s: GateState| -> bool { s.alone }) {
+        fail octo.body.Refused { why: "nobody is at the terminal to approve it (mode is ask; use --mode auto to let the gate decide alone)" }
+    }
     let answer = octo.body.Person.ask("$question ${if sticky { "[y/N/a]" } else { "[y/N]" }} ") ?? fail octo.body.Refused { why: "nobody is at the terminal to approve it (mode is ask; use --mode auto to let the gate decide alone)" }
     let a = std.text.lower(answer.trim())
     if sticky && (a == "a" || a == "all" || a == "always") {
@@ -561,11 +566,30 @@ priv fn gate_run(st: std.sync.Mutex<GateState>, root: str, cfg: Config, line: st
     match try gate_may_run(cfg, line) {
         .Ok(_) => {},
         .Err(e) => {
-            // Read-only mode and the deny list are final. Anything else a person may still allow, in ask mode.
-            let hard = cfg.mode != "ask" || e.why.contains("deny list") || e.why.contains("no command")
+            // Read-only mode and the deny list are final. Anything else a person may still allow:
+            // in ask mode, and in auto mode too, where routine commands run unasked and one
+            // that is not on the allow list is serious enough to ask about. With nobody at the
+            // terminal the answer is no, as it always was.
+            let hard = cfg.mode == "read-only" || e.why.contains("deny list") || e.why.contains("no command")
             if hard { fail octo.body.Refused { why: e.why.clone() } }
+            // Auto mode asks only where a person can see the question: at a terminal, or on the
+            // chat's screen. Run from a script, a pipe or another program, and in a bench, the
+            // command does not run and the brain is told why, with no question that could wait
+            // for an answer nobody will give.
+            if cfg.mode == "auto" && (!cfg.at_terminal || !cfg.attended) {
+                fail octo.body.Refused { why: "${e.why}, and nobody is at the terminal to allow it" }
+            }
             octo.body.Person.tell("\nThe hand wants to run: $line\n(${e.why})")
-            approve(st, "Run this command?", false)?
+            match try approve(st, "Run this command?", false) {
+                .Ok(_) => {},
+                .Err(no) => {
+                    // In auto mode the brain is told why the command needed a yes, not only
+                    // that none came: that is what lets it choose another way.
+                    if cfg.mode != "auto" { fail octo.body.Refused { why: no.why.clone() } }
+                    let nobody = no.why.starts_with("nobody is at the terminal")
+                    fail octo.body.Refused { why: "${e.why}, and ${if nobody { "nobody is at the terminal to allow it" } else { "the person said no" }}" }
+                },
+            }
         },
     }
     let ran = shell(line, root, cfg.command_seconds)

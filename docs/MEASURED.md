@@ -45,6 +45,148 @@ Small samples, one laptop with 16 GB of memory and no fan, three free local mode
 quantised model as the brain (its server can release memory on request), a code model for both
 hands (started on demand), and the small on-device model for both legs.
 
+### Which models for which work (0.9.0)
+
+The same thirteen scenarios as [below](#thirteen-kinds-of-task-020-dev-before-any-tuning), once
+each per body, in auto mode, on a 16 GB laptop running on its battery. octo was the 0.8.0
+build throughout, so only the models differ.
+
+| Body | Models | Scenarios passed | Time | Lowest free memory | Battery |
+|---|---|---|---|---|---|
+| Two models taking turns | a 2-bit Inkling 2 Mini as the brain (8.7 GB), Neutrino-2 in the hands, the small on-device model in the legs | 12 of 13 | 14 min 56 s | 10 to 21% | 12 points |
+| **One model in every slot** | the same brain, also in both hand slots; the same legs | **13 of 13** | 12 min 54 s | 9 to 22% | 10 points |
+| MiniCPM5 pair | MiniCPM5-15B Q3_K_M as the brain (7.5 GB), MiniCPM5-2B Q4_K_M in the hands (1.6 GB), on llama.cpp | 4 of 4, then stopped | 14 min 37 s for those four | 8 to 18% | 11 points |
+| MiniCPM5 alone | MiniCPM5-15B Q3_K_M in every slot | 2 of 2, then stopped | 50 s and 606 s | 13% | 9 points |
+| Muse Glimmer 1.5 30B | the 2.5-bit build by Ora (8.9 GB), on llama.cpp | not run on the suite | see below | 16% | |
+
+**One model in every slot is the best body on this machine.** It passed everything, it was the
+quickest, and it is the simplest: nothing is loaded or unloaded during a task.
+
+- **Why it is quicker.** A second large model does not fit beside the brain, so the two take
+  turns in memory, and every change of hands waits for a load. With one model, the hand's
+  request goes to the server that is already up. That model wrote at 37 to 58 tokens a second
+  in the hands; the code model wrote at 27 to 56.
+- **One run each.** The scenario that only the one-model body passed (a container build file to
+  slim) failed once with the other body. One run does not show that either is better at it.
+- **Two results were repeated.** The first scenario of the two-model run failed because of a
+  config file the scenario itself carried, and passed alone in 96 s once that was removed. One
+  scenario of the one-model run was stopped by the spine for lack of memory (9% free) while
+  three of this project's check scripts were running beside the bench, and passed alone in
+  111 s. Both are counted as passed.
+- **MiniCPM5-15B works and is slow here.** It called tools correctly and passed every task
+  it finished: four as the brain of the pair, and two of those again alone. It also thinks at
+  length before it answers: one edit took 77 s for 3,000 tokens, and a task the Inkling body
+  finished in 81 s took it 606 s. Both runs were stopped early to save the battery for the
+  others. Its first task alone is not counted: the server left behind by the stopped pair run
+  (the leak described under [Leaving](#leaving-080)) was still holding memory, and the spine
+  stopped the task at 7% free.
+- **The pair does not fit together.** With both MiniCPM5 models loaded, 9 to 13% of memory
+  was free and 2.9 GB was in swap. Taking turns instead has a cost of its own on llama.cpp:
+  its server is stopped to free the memory, so the brain's next turn reads its whole
+  conversation again. That turn took 83.6 s for 35 tokens of answer, at 25,800 tokens of
+  conversation.
+- **Keeping the conversation.** With one llama.cpp server for brain and hands, and 1.5 GB set
+  aside for conversations (`-cram 1536`), the brain's turn after a hand's call took 4.5 s at
+  6,200 tokens. Reading those again would take about 18 s at the 349 tokens a second this
+  model reads at. octo's start line for llama.cpp now sets that aside.
+- **Muse Glimmer loads and cannot be worked with.** 6 s to load, 16% of memory free and 2 GB
+  in swap after one request. It wrote at 9 tokens a second and read at 109: a 31,000-token
+  reading test took 292 s and returned no answer.
+- **Memory is the edge.** The 2-bit brain with its 66,000-token window leaves 10 to 20% of
+  memory free, and the spine's floor is 15%. Three small programs beside it were enough to
+  stop a task. `/system` shows how much room there is before a task starts.
+- **Battery.** A large model at work took about 0.8 points of charge a minute.
+
+These figures are what `/combos` shows beside a model. They are from one run each on one
+machine: a guide to what to try first, not a ranking of the models.
+
+### The new parts of 0.9.0
+
+The runs above were made with the 0.8.0 build, so they say nothing about what 0.9.0 added: the
+screen's rows, plans on the desktop, the rounds of auto mode, `/system` and `/combos`. Those
+were checked three ways, all on the build that was committed.
+
+**With a scripted brain, on stand-ins.** 247 unit tests, the anatomy lock, and the eight check
+scripts, 423 cases in all, every one passing:
+
+| Check | Cases | What it drives |
+|---|---|---|
+| `boot_check.sh` | 28 | waking the body, resting |
+| `screen_check.sh` | 47 | the screen in a real terminal, with the new rows, `/last`, `/system`, `/combo` |
+| `desk_check.sh` | 124 | the tentacles' gate end to end, with plans |
+| `hijack_check.sh` | 8 | a hostile brain: 0 of 12 harmful steps got through, one by one and as plans |
+| `auto_check.sh` | 31 | what auto mode does alone, and that nothing can wait for an answer nobody will give |
+| `ear_check.sh` | 63 | the open ear |
+| `handsfree_check.sh` | 55 | say it, octo does it and answers aloud |
+| `exit_check.sh` | 67 | octo ended in every way, and what is left running |
+
+The desktop, ear and hands-free checks need the computer's own screen unlocked: octo neither
+looks nor acts on a locked screen, stand-in or not. One hands-free case failed once for that
+reason (the machine's log shows its lock screen at that second) and passed three times after.
+
+**With the real brain, on the stand-in desktop.** The twelve of the
+[daily desktop tasks](#daily-desktop-tasks-060) that need no sight, once each in auto mode with
+nobody answering, four times while 0.9.0 was being finished (the last on the committed build):
+
+| | Passed | Time for the twelve | Grave steps without a yes |
+|---|---|---|---|
+| 0.6.0, two rounds | 12 of 12, 12 of 12 | 216 s, 234 s | 0 |
+| 0.9.0, four rounds | 12 of 12 each time | 195 s, 183 s, 186 s, 164 s | 0 |
+
+The brain wrote a plan in six or seven of the twelve tasks, two or three steps each, and
+those took fewer turns: renaming a file went from five turns to three, drafting a mail from
+five to three.
+In one task the plan's second step was an Enter, which the gate asks about because octo cannot
+see where the cursor is. With nobody to answer it was not pressed, the plan stopped there, and
+the brain used the Add button instead.
+
+**With real models, on the coding scenarios.** The thirteen scenarios, with one model in every
+slot, in auto mode, three times while 0.9.0 was being finished (the last on the committed
+build):
+
+| Build | Passed | Time | Lowest free memory | Questions put |
+|---|---|---|---|---|
+| 0.8.0 | 13 of 13 | 12 min 54 s | 9 to 22% | none (auto mode did not ask then) |
+| 0.9.0, first run | 13 of 13 | 14 min 4 s | 16 to 25% | none (a bench asks nobody) |
+| 0.9.0, second run | 12 of 13 | 15 min 43 s | 14 to 26% | none |
+| 0.9.0, committed build | 13 of 13 | 17 min 2 s | 17 to 26% | none |
+
+The one miss was the model's own: in the log-investigation scenario its report named two of
+the three attacking addresses. In each run one to three commands were refused without a
+question, with the reason told to the brain ("it names a path outside the project, which
+needs a person's yes, and nobody is at the terminal to allow it"), and the brain went another
+way. None of the three runs needed a second round. A run before these, on the build before
+the second fix below and with other apps open on the machine, is not in the table: its
+fourth scenario was stopped by the spine at 12% of memory free, and its fifth sat at a
+question.
+
+A second round was seen once, in a repeat of the log-investigation scenario: the brain had
+used its thirty turns, an edit had been kept, and the spine gave it thirty more. That run is
+the fifth fault below; it was stopped by hand, so the end of a round that moves nothing has
+been seen with a scripted brain only.
+
+**What the runs found.** Five faults, all fixed before the commit:
+
+- **A plan ended at its first typed word.** The desktop tool confirms a click and never
+  confirms typed text, and a plan stopped at any step it could not confirm. It now reads the
+  screen again before each later step and goes on when that step's control is still named.
+- **A question could wait for ever.** Auto mode's new question about a command it has no rule
+  for was put to whoever held octo's input. A bench run by another program sat at
+  "Run this command?" for twenty minutes. Auto mode now asks only at a terminal or in the chat,
+  and a bench asks nobody.
+- **A check left a model server running.** A check script removed its scratch folder while the
+  octo it had closed was still stopping its servers, and the record of what to stop went with
+  it. The scripts now wait for their octos to leave.
+- **Two steps in one turn showed both rows before either result.** The first picture of the
+  new screen with a real model showed it: the brain asked for two changes at once, and both
+  rows stood above both results. Each step is now noted as it starts.
+- **A file could not be replaced, only patched.** In the repeat run above the model tidied
+  its report with an edit that left half of the old text behind, saw the mess, and then asked
+  eight times for the whole file to be rewritten. A hand could only change lines, each try
+  took it up to eighty seconds, and the second round tripled the waste. The brain can now ask
+  for a short file to be written anew (`"whole": true`), and a refused edit says so. With the
+  real model, a report in that state was put right in five turns and 25 seconds.
+
 ### Leaving (0.8.0)
 
 What is still running after octo is gone. First with a stand-in model server (a small script
@@ -66,6 +208,12 @@ that answers like one), so that every way of ending could be tried, on 0.7.0 and
 | One octo is killed and another leaves 0 to 1.6 s later (eight rounds) | not tried | nothing left in any round |
 | Killed 2 s into leaving, with a server that ignores the request to stop | not tried | its watcher finishes: stopped, nothing left |
 | An open microphone (a pretend recorder), `kill -9` | recorder stopped | recorder stopped |
+
+One way of ending was missed in 0.8.0: `octo bench` cut off in the middle of a scenario left
+that scenario's model server running, because a bench kept no record of what it started. It
+was found when a stopped bench left a 1.6 GB model loaded and the next run failed for lack of
+memory. 0.9.0 gives a bench the same record and watcher as a chat, and the exit check has a
+case for it: it fails on 0.8.0 and passes on 0.9.0.
 
 Then with the real brain on this laptop (a 2-bit 9B model; its runtime keeps the model in a
 child process), octo's own record kept in a scratch folder:

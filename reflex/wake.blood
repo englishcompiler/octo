@@ -25,7 +25,7 @@ pub fn program_kind(program: str) -> str {
         .Err(_) => program.clone(),
     }
     if base == "splash" || base == "fermion" || base == "apfel" || base == "ollama" { return base }
-    if base == "llama-server" { return "llama" }
+    if base == "llama-server" { return "llamacpp" }
     if base == "lms" { return "lmstudio" }
     ""
 }

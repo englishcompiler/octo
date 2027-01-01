@@ -168,7 +168,7 @@ test "waking: the program a start line runs, and what a log says went wrong" {
     assert start_program("env OLLAMA_HOST=127.0.0.1:11434 ollama serve") == "ollama"
     assert start_program("  nohup /opt/homebrew/bin/llama-server -m '/x/y.gguf' --port 8017") == "/opt/homebrew/bin/llama-server"
     assert start_program("A=1 B=2 fermion serve neutrino-2") == "fermion" && start_program("") == "" && start_program("env A=1") == ""
-    assert program_kind("splash") == "splash" && program_kind("/opt/homebrew/bin/llama-server") == "llama" && program_kind("python3") == "" && program_kind("lms") == "lmstudio"
+    assert program_kind("splash") == "splash" && program_kind("/opt/homebrew/bin/llama-server") == "llamacpp" && program_kind("python3") == "" && program_kind("lms") == "lmstudio"
     assert start_trouble("E srv start: couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 8021").contains("port")
     assert start_trouble("nohup: splash: No such file or directory").contains("not installed")
     assert start_trouble("error: failed to allocate 9.1 GiB").contains("memory")

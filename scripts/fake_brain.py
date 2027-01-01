@@ -20,6 +20,8 @@ The system message goes to LOG.txt.system and the user messages to LOG.txt.user.
 
     fake_brain.py PORT SCRIPT.json LOG.txt        FAKE_BRAIN_DELAY=1.5 makes every answer slow
                                                   FAKE_BRAIN_STARTS=FILE gets a line at each start
+                                                  FAKE_BRAIN_FAIL_FIRST=1 answers the first request
+                                                  with an error, as an overloaded server would
 """
 import json
 import os
@@ -31,6 +33,8 @@ port, script_path, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 with open(script_path) as f:
     SCRIPT = json.load(f)
 DELAY = float(os.environ.get("FAKE_BRAIN_DELAY", "0"))
+# How many requests are still to be answered with an error before the script is followed.
+FAILS = [int(os.environ.get("FAKE_BRAIN_FAIL_FIRST", "0"))]
 # A check that counts how often the brain was started gives a file to add a line to.
 if os.environ.get("FAKE_BRAIN_STARTS"):
     with open(os.environ["FAKE_BRAIN_STARTS"], "a") as f:
@@ -86,6 +90,15 @@ class Brain(BaseHTTPRequestHandler):
         size = int(self.headers.get("Content-Length") or 0)
         req = json.loads(self.rfile.read(size) or b"{}")
         msgs = req.get("messages", [])
+        if FAILS[0] > 0:
+            FAILS[0] -= 1
+            body = b'{"error": {"message": "overloaded"}}'
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         steps, made = steps_for(msgs)
         if DELAY:
             time.sleep(DELAY)

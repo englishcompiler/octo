@@ -2,7 +2,7 @@
 /// it builds the body's services from it and hands each part only what its `needs` row names.
 namespace octo.main
 
-const VERSION: str = "0.8.0"
+const VERSION: str = "0.9.0"
 /// Put under a task when the answer will be said aloud. It is octo's note, not the person's words.
 const HEARD_NOTE: str = "(A note from octo, not from the person: your answer to this will be read aloud. Keep it to one or two short sentences. Put first what was done or found; if you need something from the person, say that in the same breath.)"
 
@@ -17,6 +17,10 @@ usage:
   octo "fix the failing tests"   run one task and exit (exit code 0 only if the gate is satisfied)
   octo setup                 find the runtimes and models on this machine, propose a body, write the config
   octo models                list the models here and which fit this machine's memory
+  octo system                this machine: chip, memory and how much model it has room for now, power,
+                             runtimes, and the body's eye, ear, mouth and desktop tool
+  octo combos                the bodies this machine can run, one per kind of work (steady, solo, desktop,
+                             light), with what each holds in memory and which suits right now
   octo up | down | ps        start the body's model servers ahead of a chat, stop every one octo started, show them
   octo doctor                check the models, the config and the memory
   octo init                  write this project's own octo.toml (optional settings laid over the machine's)
@@ -60,6 +64,7 @@ options:
   --plain                    plain line-by-line output, also at a terminal (pipes always get it)
   -y, --yes                  for setup: do not ask, write the proposed config
   --get MODEL                for setup: choose a model octo offers that is not downloaded yet
+  --combo NAME               for setup: build the body `octo combos` calls NAME
   -p, --print TASK           run TASK once (same as giving it as the argument)
   -q, --quiet                no step-by-step lines, only the result
   -h, --help   -V, --version
@@ -70,6 +75,9 @@ const CHAT_HELP: str = """
   /status               the panel again: models, desktop, voice, and who is answering
   /setup                find the runtimes and models here, propose a body, write the config
   /models               the models on this machine and which fit its memory
+  /system               this machine: memory and room for models now, power, runtimes, eye, ear, mouth
+  /combos               the bodies this machine can run, one per kind of work, and which suits now
+  /combo NAME           use one of them in this chat: /combo solo
   /model SLOT=MODEL     put a model in a slot, or none: /model legs=none
   /up  /down  /ps       start the body's model servers, stop every one octo started, show them
   /doctor               check the models, the config and the memory
@@ -89,6 +97,7 @@ const CHAT_HELP: str = """
   the work
   /mode MODE            read-only | ask | auto      (Shift+Tab steps through them)
   /undo                 put back every file the last run changed
+  /last                 the whole record of the last task: result, tests, turns, models, trace
   /runs                 earlier runs
   /resume  /new         pick up the last conversation here, or start a fresh one
   /init                 write this project's own octo.toml
@@ -111,11 +120,15 @@ pub struct Args {
     quiet: bool = false
     /// Keep to the plain line-by-line interface, also at a terminal.
     plain: bool = false
+    /// Whether octo's input is a terminal: a person can be there to answer a question.
+    tty: bool = true
     /// Pick up the last chat in this project where it stopped.
     resume: bool = false
     /// For `setup`: answer yes to every question, and a model to fetch by id.
     yes: bool = false
     get: str = ""
+    /// For `setup`: the name of a body from `octo combos` to build instead of the proposed one.
+    combo: str = ""
     /// Switch the tentacles on for this run; and the word after `desk` ("install" or nothing).
     desk: bool = false
     sub: str = ""
@@ -140,7 +153,7 @@ pub fn parse_args(argv: Vec<str>) -> Args {
     let i: u64 = 0
     while i < argv.len() {
         let x = argv[i]
-        let takes_value = x == "--dir" || x == "--config" || x == "--mode" || x == "--set" || x == "--turns" || x == "-p" || x == "--print" || x == "--runs" || x == "--only" || x == "--out" || x == "--get"
+        let takes_value = x == "--dir" || x == "--config" || x == "--mode" || x == "--set" || x == "--turns" || x == "-p" || x == "--print" || x == "--runs" || x == "--only" || x == "--out" || x == "--get" || x == "--combo"
         if takes_value {
             if i + 1 >= argv.len() {
                 a.bad = "$x needs a value"
@@ -154,6 +167,7 @@ pub fn parse_args(argv: Vec<str>) -> Args {
             if x == "-p" || x == "--print" { a.task = v.clone() }
             if x == "--only" { a.only = v.clone() }
             if x == "--get" { a.get = v.clone() }
+            if x == "--combo" { a.combo = v.clone() }
             if x == "--out" { a.out = v.clone() }
             if x == "--runs" {
                 a.runs = std.num.parse_u64(v) ?? 0
@@ -199,7 +213,7 @@ pub fn parse_args(argv: Vec<str>) -> Args {
         }
     }
     if words.len() == 1 && a.command.is_empty() && a.task.is_empty() {
-        for c in ["doctor", "init", "undo", "runs", "help", "version", "setup", "models", "up", "down", "ps"] {
+        for c in ["doctor", "init", "undo", "runs", "help", "version", "setup", "models", "up", "down", "ps", "system", "combos"] {
             if words[0] == c { a.command = c.clone() }
         }
     }
@@ -323,6 +337,7 @@ priv fn load(a: Args, root: str) -> (octo.spine.Config, str) needs { std.sys.Fs,
     for pair in a.sets { cfg.set(pair)? }
     if a.turns > 0 { cfg.turns = a.turns }
     if a.desk { cfg.desk_on = true }
+    cfg.at_terminal = a.tty
     // The eye octo installs gives the tentacles sight, unless the person chose another model
     // for that slot or switched it off.
     if octo.spine.eye_missing().len() == 0 { let _ = cfg.fit_eye(octo.spine.eye_start(octo.spine.eye_dir()), octo.spine.EYE_PORT) }
@@ -362,6 +377,24 @@ priv fn slot_line(cfg: octo.spine.Config) -> str {
     let hands = if in_slot(cfg, .HandWrite) == in_slot(cfg, .HandRun) { in_slot(cfg, .HandWrite) } else { "${in_slot(cfg, .HandWrite)}, ${in_slot(cfg, .HandRun)}" }
     let legs = if in_slot(cfg, .LegFind) == in_slot(cfg, .LegRead) { in_slot(cfg, .LegFind) } else { "${in_slot(cfg, .LegFind)}, ${in_slot(cfg, .LegRead)}" }
     "brain ${in_slot(cfg, .Brain)} | hands $hands | legs $legs | mode ${cfg.mode}"
+}
+
+/// `/combo NAME`: put one of the machine's bodies into this chat's slots. The machine's
+/// config is not touched. What is said to the person comes back.
+priv fn use_combo(mut cfg: octo.spine.Config, name: str) -> str needs { std.sys.Process, http.Client } {
+    let m = octo.supply.machine()
+    let found = octo.supply.models(octo.supply.runtimes())
+    let list = octo.supply.combos(m, found, if octo.spine.eye_missing().len() == 0 { octo.spine.EYE_SIZE_MB } else { 0 }, brain_now(.Some(cfg.clone())))
+    let c = octo.supply.combo_named(list, name) ?? {
+        let names: Vec<str> = []
+        for x in list { names.push(x.name.clone()) }
+        return if names.len() == 0 { "not changed: no model here can be a brain yet" } else { "not changed: there is no body called `$name` here. This machine can run: ${std.text.join(names, ", ")}" }
+    }
+    let text = octo.supply.render_body(m, c.body)
+    match try cfg.overlay(text, "the $name body") {
+        .Ok(_) => "${slot_line(cfg)}\nthe $name body, for this chat: ${c.note}. `octo setup --combo $name` keeps it.",
+        .Err(e) => "not changed: ${e.why}",
+    }
 }
 
 /// What a permission mode means, in the words shown when it is chosen.
@@ -520,6 +553,8 @@ pub struct Result {
     /// The app the tentacles were in when the task ended, and how the system knows it.
     desk_app: str = ""
     desk_app_id: str = ""
+    /// The whole record of the task as rows: result, tests, work, models, trace.
+    record: str = ""
 }
 
 /// One task, start to end: build the body around the project, let the spine run, write down what happened.
@@ -564,6 +599,9 @@ priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind
                     min_free: cfg.min_free,
                     has_tests: !cfg.suite.is_empty(),
                     budget_bytes: std.num.max(brain_window * 3 / 2, 12_000),
+                    // Auto mode is for getting a task done alone: it may go on past its first
+                    // round of turns while the work moves. In ask mode a person is there to say "go on".
+                    rounds: if cfg.mode == "auto" { cfg.rounds } else { 1 },
                 }
                 // A request that is exactly one routine step on the desktop is carried out by
                 // reflex: the same action, through the same gate, without a thought. What the gate
@@ -623,20 +661,45 @@ priv fn work(root: str, cfg: octo.spine.Config, quiet: bool, task: str, mut mind
                 let lowest = octo.spine.Tally.lowest_free()
                 let summary = "{\"task\":${octo.reflex.q(task)},\"verdict\":${octo.reflex.q(verdict)},\"outcome\":${octo.reflex.q(out.text)},\"seconds\":$seconds,\"turns\":${out.turns},\"edits_kept\":${counts.0},\"edits_undone\":${counts.1},\"bad_calls\":${out.bad_calls},\"repeats\":${out.repeats},\"nudges\":${out.nudges},\"pushbacks\":${out.pushbacks},\"tests_before\":${octo.reflex.q(octo.reflex.one_line(before.text, 200))},\"tests_after\":${octo.reflex.q(octo.reflex.one_line(after.text, 200))},\"lowest_free_percent\":$lowest,\"slots\":${octo.reflex.q(slot_line(cfg))},\"by_part\":{${std.text.join(use_json, ",")}},\"fallbacks\":[${std.text.join(falls, ",")}]}"
                 let _ = try std.sys.write_text(std.path.join(dir, "summary.json"), "$summary\n")
-                say("")
-                if out.answered {
-                    say(out.answer.trim())
-                    say("")
-                }
+                // The whole record of the task. A screen shows its closing rows and keeps this for
+                // /last; without a screen (a pipe, a bench, --plain) the record itself is printed.
+                let record: Vec<str> = []
                 // A long outcome is folded under its own first row, not back at the margin.
                 let told = octo.term.wrap(if out.answered { "answered" } else { out.text.clone() }, 84)
-                if told.len() == 0 { say("  result") }
-                for i in 0..told.len() { say("${if i == 0 { "  result   " } else { "           " }}${told[i]}") }
-                if !cfg.suite.is_empty() { say("  tests    ${first_line(after.text)}   (before: ${first_line(before.text)})") }
-                say("  work     ${out.turns} turn${if out.turns == 1 { "" } else { "s" }}, ${counts.0} edit${if counts.0 == 1 { "" } else { "s" }} kept, ${counts.1} undone, $seconds s, lowest free memory $lowest%")
-                if use_rows.len() > 0 { say("  models   ${std.text.join(use_rows, " | ")}") }
-                say("  trace    .octo/runs/$name/trace.jsonl")
-                Result { out, verdict, seconds, kept: counts.0, undone: counts.1, lowest_free: lowest, trusted: octo.spine.GateCtrl.trusted(), desk_app: octo.spine.DeskCtrl.app(), desk_app_id: octo.spine.DeskCtrl.app_id() }
+                if told.len() == 0 { record.push("  result") }
+                for i in 0..told.len() { record.push("${if i == 0 { "  result   " } else { "           " }}${told[i]}") }
+                if !cfg.suite.is_empty() { record.push("  tests    ${first_line(after.text)}   (before: ${first_line(before.text)})") }
+                let desk_steps = if out.acts > 0 { ", ${out.acts} step${if out.acts == 1 { "" } else { "s" }} on the desktop" } else { "" }
+                let in_rounds = if out.rounds > 1 { " in ${out.rounds} rounds" } else { "" }
+                record.push("  work     ${out.turns} turn${if out.turns == 1 { "" } else { "s" }}$in_rounds, ${counts.0} edit${if counts.0 == 1 { "" } else { "s" }} kept, ${counts.1} undone$desk_steps, $seconds s, lowest free memory $lowest%")
+                if use_rows.len() > 0 { record.push("  models   ${std.text.join(use_rows, " | ")}") }
+                record.push("  trace    .octo/runs/$name/trace.jsonl")
+                let speeds: Vec<str> = []
+                for p in octo.spine.Tally.parts() {
+                    if p.ms > 0 && p.tokens_out > 0 { speeds.push("${p.who} ${p.tokens_out * 10_000 / p.ms / 10}.${p.tokens_out * 10_000 / p.ms % 10} tokens/s") }
+                }
+                let ending = octo.term.Ending {
+                    verdict: verdict.clone(),
+                    why: out.text.clone(),
+                    tests: if cfg.suite.is_empty() { "" } else { first_line(after.text) },
+                    tests_before: if cfg.suite.is_empty() { "" } else { first_line(before.text) },
+                    turns: out.turns,
+                    kept: counts.0,
+                    undone: counts.1,
+                    acts: out.acts,
+                    seconds,
+                    lowest,
+                    speeds,
+                }
+                if !octo.spine.Stage.close(if out.answer.trim().is_empty() { "" } else { out.answer.trim().clone() }, ending) {
+                    say("")
+                    if out.answered {
+                        say(out.answer.trim())
+                        say("")
+                    }
+                    for row in record { say(row) }
+                }
+                Result { out, verdict, seconds, kept: counts.0, undone: counts.1, lowest_free: lowest, trusted: octo.spine.GateCtrl.trusted(), desk_app: octo.spine.DeskCtrl.app(), desk_app_id: octo.spine.DeskCtrl.app_id(), record: std.text.join(record, "\n") }
             }
         }
     }
@@ -930,6 +993,9 @@ pub fn chat_cmds() -> Vec<octo.term.Cmd> {
         octo.term.Cmd { name: "/status", hint: "the panel again: models, desktop, voice" },
         octo.term.Cmd { name: "/setup", hint: "find the models here and build the body" },
         octo.term.Cmd { name: "/models", hint: "the models on this machine and which fit" },
+        octo.term.Cmd { name: "/system", hint: "this machine: memory, room for models, power, senses" },
+        octo.term.Cmd { name: "/combos", hint: "bodies for different kinds of work, and which suits now" },
+        octo.term.Cmd { name: "/combo", hint: "use one of them in this chat: solo", takes: true },
         octo.term.Cmd { name: "/model", hint: "put a model in a slot: legs=none", takes: true },
         octo.term.Cmd { name: "/mode", hint: "read-only | ask | auto", takes: true },
         octo.term.Cmd { name: "/desk", hint: "computer use: on or off · install · look APP" },
@@ -944,6 +1010,7 @@ pub fn chat_cmds() -> Vec<octo.term.Cmd> {
         octo.term.Cmd { name: "/ps", hint: "which model servers are running" },
         octo.term.Cmd { name: "/doctor", hint: "check the models, the config, the memory" },
         octo.term.Cmd { name: "/undo", hint: "put back what the last run changed" },
+        octo.term.Cmd { name: "/last", hint: "the whole record of the last task" },
         octo.term.Cmd { name: "/runs", hint: "earlier runs" },
         octo.term.Cmd { name: "/resume", hint: "pick up the last conversation here" },
         octo.term.Cmd { name: "/new", hint: "start a fresh conversation" },
@@ -1041,6 +1108,8 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
     if cfg.model_for(.Brain) is .None {
         if confirm("\nNo body on this machine yet. Build one now?", true) ?? false { queued = "/setup" }
     }
+    // The record of the last task of this chat, for /last.
+    let last_record = ""
     loop {
         octo.spine.Stage.status(status_of(cfg))
         let line: str = ""
@@ -1081,6 +1150,8 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                     .Err(_) => {},
                 }
             }
+        } else if text == "/last" {
+            say(if last_record.is_empty() { "nothing has run in this chat yet." } else { last_record.clone() })
         } else if text == "/runs" {
             let _ = list_runs(root)
         } else if text == "/status" {
@@ -1114,6 +1185,13 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
             }
         } else if text == "/models" {
             let _ = models(Args { command: "models", config: a.config.clone() })
+        } else if text == "/system" {
+            let _ = system(.Some(cfg.clone()))
+        } else if text == "/combos" {
+            let _ = combos(.Some(cfg.clone()))
+        } else if text.starts_with("/combo ") {
+            let said = use_combo(mut cfg, text[7..].trim())
+            say(said)
         } else if text == "/up" {
             let _ = up(cfg)
         } else if text == "/down" {
@@ -1334,6 +1412,7 @@ priv fn chat(root: str, a: Args, start: octo.spine.Config, origin: str) -> u8 ne
                 spoke += 1
             }
             let r = watched(root, cfg, quiet, text, mut mind)
+            last_record = r.record.clone()
             // And the gist of the answer when it is done; the whole of it is on screen.
             if cfg.speak {
                 let closing: str = if r.out.answer.trim().is_empty() { "I stopped before finishing: ${r.out.text}." } else { r.out.answer.clone() }
@@ -1438,6 +1517,15 @@ priv fn run_cmd(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
     if a.command == "bench" { return bench(a) }
     if a.command == "setup" { return setup(a) }
     if a.command == "models" { return models(a) }
+    if a.command == "system" || a.command == "combos" {
+        // Both work before any body is set up: they then show the machine alone.
+        let known: Option<(octo.spine.Config, str)> = try load(a, root)
+        let have: Option<octo.spine.Config> = match known {
+            .Some(pair) => .Some(pair.0),
+            .None => .None,
+        }
+        return if a.command == "system" { system(have) } else { combos(have) }
+    }
     if a.command == "down" { return down() }
     if a.command == "desk" {
         // The desktop tool can be installed and looked at before any model is set up.
@@ -1515,6 +1603,7 @@ priv fn wants_screen(a: Args) -> bool needs { std.sys.Stdio, std.sys.Env } {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let a = parse_args(std.os.args())
+        a.tty = std.sys.Stdio.is_tty(0)
         if wants_screen(a) {
             let color = (std.sys.Env.var("NO_COLOR") ?? "").is_empty()
             provide { octo.spine.Person.Screen(chat_cmds(), color) } {

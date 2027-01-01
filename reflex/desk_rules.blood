@@ -460,3 +460,93 @@ pub fn step_carried(action: str, result: str) -> bool {
 /// The line that separates what a step on the desktop did from the screen as it was right after.
 pub const SCREEN_NOW: str = "\n\nThe screen now:\n"
 
+/// How many steps a plan may hold. A longer one is carried out up to here.
+pub const PLAN_MAX: u64 = 6
+
+/// One line of a plan without the mark a model may put before it ("1. ", "2) ", "- ").
+priv fn plan_line(raw: str) -> str {
+    let l: str = raw.trim().clone()
+    if l.starts_with("- ") || l.starts_with("* ") || l.starts_with("• ") { return l[(l.find(" ") ?? 0) + 1..].trim().clone() }
+    let d: u64 = 0
+    while d < l.len() && l.byte(d) >= '0' && l.byte(d) <= '9' { d += 1 }
+    if d > 0 && d <= 2 && d + 1 < l.len() && (l.byte(d) == '.' || l.byte(d) == ')') && l.byte(d + 1) == ' ' { return l[d + 2..].trim().clone() }
+    l
+}
+
+/// The steps of what the brain asked a tentacle to do: one per line, without list marks and
+/// without empty lines. One line is one step.
+pub fn plan_steps(action: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in action.split("\n") {
+        let step = plan_line(raw)
+        if !step.is_empty() { out.push(step) }
+    }
+    out
+}
+
+/// Whether what the brain asked for is a plan: two or more lines, each an action in one of
+/// the exact forms. Anything else is one wish, as before.
+pub fn is_plan(action: str) -> bool {
+    let steps = plan_steps(action)
+    if steps.len() < 2 { return false }
+    for s in steps {
+        if !exact_action(s) { return false }
+    }
+    true
+}
+
+/// Why a later step of a plan cannot be tried on the screen as it is now. Empty when it can.
+/// A plan was written before its own steps changed the screen, so a step that names a control
+/// is tried only when the screen names that control now. Nothing is looked for by sight in
+/// the middle of a plan and nothing is guessed: the brain gets the screen and decides again.
+pub fn plan_blocked(step: str, listing: str) -> str {
+    let target = click_target(step)
+    if !target.is_empty() && !listed_to_press(listing, target) {
+        return "no control on the screen as it is now is called \"$target\""
+    }
+    let field: str = type_parts(step).1
+    if !field.is_empty() && !listed(listing, field) {
+        return "no field on the screen as it is now is called \"$field\""
+    }
+    ""
+}
+
+/// Whether a step that was carried out left the tool unable to say that anything changed.
+/// A plan does not go on from there: the next step would be built on a guess.
+pub fn step_unseen(result: str) -> bool {
+    let end = result.find(SCREEN_NOW) ?? result.len()
+    result[0..end].contains("could not see whether anything changed")
+}
+
+/// How many steps a plan's report says were carried out. 0 when `result` is no such report.
+pub fn plan_carried(result: str) -> u64 {
+    if result.starts_with("plan: all ") {
+        let rest: str = result[10..].clone()
+        return std.num.parse_u64(rest[0..(rest.find(" ") ?? 0)]) ?? 0
+    }
+    if !result.starts_with("plan: ") { return 0 }
+    let rest: str = result[6..].clone()
+    std.num.parse_u64(rest[0..(rest.find(" ") ?? 0)]) ?? 0
+}
+
+/// The line that tells the brain how many steps of a plan were sent without the desktop tool
+/// seeing a change, so that it reads the screen it is shown before it builds on them.
+pub fn plan_caution(unseen: u64) -> str {
+    if unseen == 1 { return "One step was sent without the desktop tool seeing a change: check it on the screen below before relying on it." }
+    "$unseen steps were sent without the desktop tool seeing a change: check them on the screen below before relying on them."
+}
+
+/// What a plan came to, for the brain: how far it got, each step with what came of it, the
+/// line that says why it stopped when it did, and the steps that were not tried.
+pub fn plan_report(asked: u64, done: Vec<str>, stopped: str, left: Vec<str>) -> str {
+    let out: Vec<str> = []
+    out.push(if done.len() == asked { "plan: all $asked steps carried out." } else { "plan: ${done.len()} of $asked steps carried out." })
+    for i in 0..done.len() { out.push("${i + 1}. ${done[i]}") }
+    if !stopped.is_empty() { out.push(stopped.clone()) }
+    if left.len() > 0 {
+        out.push("Not tried:")
+        for l in left { out.push("  $l") }
+        out.push("Decide again from the screen as it is now.")
+    }
+    std.text.join(out, "\n")
+}

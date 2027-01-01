@@ -230,17 +230,55 @@ pub struct Shown {
     rows: Vec<str> = []
     /// What the busy row should say from now on. Empty to leave it.
     busy: str = ""
+    /// The limb worked by reflex, with no model: the row that says what came of it says so.
+    reflex: bool = false
+    /// What a limb's model call cost: the model, the time, the speed. It goes on the result row.
+    cost: str = ""
+    /// What came of a limb's call, in a few words, for the row under it (`came_row`).
+    came: str = ""
+}
+
+/// What a limb's step has said so far that belongs on the row of its result.
+pub struct Pending {
+    reflex: bool = false
+    cost: str = ""
+}
+
+/// The row under a limb's call that says what came of it, and how: by which model and how
+/// fast, or by reflex (no model was asked, which is why it took no time).
+pub fn came_row(look: Look, came: str, was: Pending) -> str {
+    let how = if !was.cost.is_empty() { " · ${was.cost}" } else if was.reflex { " · by reflex" } else { "" }
+    let room = std.num.max(look.width, 30) - 5
+    "  ${dim(look, "⎿ ${fit(came, if room > cells(how) + 8 { room - cells(how) } else { 8 })}${fit(how, room)}")}"
+}
+
+/// The rows one note of the run puts on the screen, and what stays pending for the next. How
+/// a limb worked (by reflex, or what its model cost) waits for the row of its result; when
+/// something else comes first, a model's cost gets a row of its own so that it is not lost.
+pub fn settle(look: Look, was: Pending, s: Shown) -> (Vec<str>, Pending) {
+    if s.reflex { return ([], Pending { reflex: true, cost: was.cost.clone() }) }
+    if !s.cost.is_empty() { return ([], Pending { reflex: was.reflex, cost: s.cost.clone() }) }
+    if !s.came.is_empty() { return ([came_row(look, s.came, was)], Pending {}) }
+    if s.rows.len() == 0 { return ([], Pending { reflex: was.reflex, cost: was.cost.clone() }) }
+    let rows: Vec<str> = []
+    if !was.cost.is_empty() { rows.push("  ${dim(look, "⎿ ${was.cost}")}") }
+    for r in s.rows { rows.push(r.clone()) }
+    (rows, Pending {})
 }
 
 /// One text argument of a limb call. The note may have been cut short, so this reads as far as
 /// the text goes instead of insisting on whole JSON.
 priv fn arg(args: str, key: str) -> str {
-    let mark = "\"$key\":\""
+    let mark = "\"$key\""
     let found: Option<u64> = try args.find(mark)
     let at = found ?? return ""
     let out = ""
-    let i: u64 = at + mark.len()
     let n = args.len()
+    // Between the key and its text stand a colon and whatever blanks the model put around it.
+    let i: u64 = at + mark.len()
+    while i < n && (args.byte(i) == ' ' || args.byte(i) == ':') { i += 1 }
+    if i >= n || args.byte(i) != '"' { return "" }
+    i += 1
     while i < n {
         let b: u8 = args.byte(i)
         if b == '"' { break }
@@ -267,7 +305,9 @@ priv fn call_row(look: Look, call: str) -> str {
     let name: str = call[0..sp].clone()
     let args: str = call[sp..].trim().clone()
     let about = if name == "hand_write" {
-        "${arg(args, "path")} · ${arg(args, "instruction")}"
+        let path = arg(args, "path")
+        let how = arg(args, "instruction")
+        if how.is_empty() { path } else if path.is_empty() { how } else { "$path · $how" }
     } else if name == "hand_run" {
         arg(args, "goal")
     } else if name == "leg_find" {
@@ -280,14 +320,43 @@ priv fn call_row(look: Look, call: str) -> str {
     } else if name == "tentacle_see" {
         arg(args, "question")
     } else if name == "tentacle_act" {
-        arg(args, "action")
-    } else if name == "finish" {
-        arg(args, "summary")
+        // A plan of several steps is shown as its steps, in order.
+        std.text.join(octo.reflex.plan_steps(arg_raw(args, "action")), " → ")
     } else {
         ""
     }
     let room = std.num.max(look.width, 30) - 4 - name.len()
     "${accent(look, "●")} ${white(look, bold(look, name))}  ${dim(look, fit(octo.reflex.one_line(about, 400), room))}"
+}
+
+/// One text argument with its line breaks kept (`arg` turns them into blanks).
+priv fn arg_raw(args: str, key: str) -> str {
+    let mark = "\"$key\""
+    let found: Option<u64> = try args.find(mark)
+    let at = found ?? return ""
+    let n = args.len()
+    let i: u64 = at + mark.len()
+    while i < n && (args.byte(i) == ' ' || args.byte(i) == ':') { i += 1 }
+    if i >= n || args.byte(i) != '"' { return "" }
+    i += 1
+    let out = ""
+    while i < n {
+        let b: u8 = args.byte(i)
+        if b == '"' { break }
+        if b == '\\' && i + 1 < n {
+            let c: u8 = args.byte(i + 1)
+            out.push(if c == 'n' { "\n" } else if c == 't' || c == 'r' { " " } else { args[i + 1..i + 2].clone() })
+            i += 2
+        } else {
+            let end = loop (j: u64 = i) {
+                if j >= n || args.byte(j) == '"' || args.byte(j) == '\\' { break j }
+                continue(j + 1)
+            }
+            out.push(args[i..end])
+            i = end
+        }
+    }
+    out
 }
 
 /// Turn one note from the ledger into rows and a busy text.
@@ -311,10 +380,14 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
             let names: Vec<str> = []
             let calls: str = text[at + 4..].clone()
             for call in calls.split(" ; ") {
-                out.rows.push(call_row(look, call))
-                names.push(call[0..(call.find(" ") ?? call.len())].clone())
+                let name: str = call[0..(call.find(" ") ?? call.len())].clone()
+                // The brain's closing words are shown in full when the task ends, not as a step.
+                if name != "finish" && name != "answer" {
+                    out.rows.push(call_row(look, call))
+                    names.push(name)
+                }
             }
-            out.busy = "${std.text.join(names, ", ")} is working"
+            out.busy = if names.len() == 0 { "the gate is checking" } else { "${std.text.join(names, ", ")} is working" }
             return out
         }
         // The brain's own model call: how long it thought is not a step.
@@ -342,10 +415,9 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
     }
     if text.starts_with("ERROR") { return Shown { rows: ["  ${dim(look, "⎿")} ${bad(look, row)}"] } }
     if text.starts_with("REFUSED") { return Shown { rows: ["  ${dim(look, "⎿")} ${warn(look, row)}"] } }
-    if text.starts_with("REFLEX ") {
-        let what: str = text[7..].clone()
-        return Shown { rows: ["  ${dim(look, "⎿ by reflex: ${fit(what, room - 11)}")}"], busy: "the brain is thinking" }
-    }
+    // How a limb worked without a model is in the trail; on screen it marks the result row.
+    if text.starts_with("REFLEX ") { return Shown { reflex: true, busy: "the brain is thinking" } }
+    if text.starts_with("RESULT ") { return Shown { came: text[7..].clone(), busy: "the brain is thinking" } }
     // A model call's cost: "12.8s in=152 out=393 (neutrino)".
     if cost_note(text) {
         let open = std.text.rfind(text, "(") ?? 0
@@ -353,7 +425,7 @@ pub fn step(look: Look, who: str, text: str) -> Shown {
         let model: str = text[open + 1..text.len() - 1].clone()
         let m = meter_note(Meter {}, who, text)
         let speed = if m.speed10 == 0 { "" } else { " · ${m.last_out} tokens at ${m.speed10 / 10}.${m.speed10 % 10}/s" }
-        return Shown { rows: ["  ${dim(look, "⎿ $model · $secs s$speed")}"], busy: "the brain is thinking" }
+        return Shown { cost: "$model · $secs s$speed", busy: "the brain is thinking" }
     }
     Shown { rows: ["  ${dim(look, "⎿ $row")}"] }
 }
@@ -415,19 +487,241 @@ pub fn wrap_hung(line: str, wide: u64) -> Vec<str> {
     rows
 }
 
-/// Ordinary output as rows that fit the screen. A block that shows a change gets its added and
-/// removed lines coloured.
+/// The number in "@@ line 54 @@", or 0.
+priv fn patch_line(row: str) -> u64 {
+    if !row.starts_with("@@ line ") { return 0 }
+    let rest: str = row[8..].clone()
+    let end = rest.find(" ") ?? rest.len()
+    std.num.parse_u64(rest[0..end]) ?? 0
+}
+
+/// One row of a change: the line's number in a narrow column, then the line. A line that was
+/// taken out is blood red, a line that was put in is white, a line that only shows where is dim.
+priv fn patch_row(look: Look, no: u64, sign: str, body: str, wide: u64) -> str {
+    let num = "${octo.reflex.pad(no, 5)} "
+    let room = if wide > 9 { wide - 9 } else { 4 }
+    let text = fit(body, room)
+    if sign == "-" { return "${dim(look, num)}${accent(look, "- $text")}" }
+    if sign == "+" { return "${dim(look, num)}${white(look, "+ $text")}" }
+    dim(look, "$num  $text")
+}
+
+/// Ordinary output as rows that fit the screen. A block that shows a change is drawn as the
+/// lines of the file with their numbers: its file headers say nothing the sentence above it
+/// has not said, so they are left out.
 pub fn prose(look: Look, text: str) -> Vec<str> {
     let wide = std.num.max(look.width, 20) - 1
     let patch = text.contains("\n+") && (text.contains("\n-") || text.contains("new file ")) || text.contains("\n@@")
     let rows: Vec<str> = []
+    // Inside a change: the number of the next line of the old file and of the new one, and
+    // whether a changed line has been seen since the "@@" row.
+    let inside = false
+    let old_no: u64 = 0
+    let new_no: u64 = 0
+    let changed = false
     for l in text.split("\n") {
-        if patch && (l.starts_with("+") || l.starts_with("-") || l.starts_with("@@")) {
+        if patch && (l.starts_with("--- a/") || l.starts_with("+++ b/")) {
+            // The sentence above names the file.
+        } else if patch && patch_line(l) > 0 {
+            inside = true
+            changed = false
+            old_no = patch_line(l)
+            new_no = old_no
+        } else if patch && l.starts_with("new file ") {
+            inside = true
+            changed = true
+            old_no = 1
+            new_no = 1
+            for part in wrap_hung(l, wide) { rows.push(part.clone()) }
+        } else if patch && inside && l.starts_with("-") {
+            rows.push(patch_row(look, old_no, "-", l[1..], wide))
+            old_no += 1
+            changed = true
+        } else if patch && inside && l.starts_with("+") {
+            rows.push(patch_row(look, new_no, "+", l[1..], wide))
+            new_no += 1
+            changed = true
+        } else if patch && inside && l.starts_with(" ") {
+            // The line before the change, or the first line after it.
+            let no = if changed { new_no } else if old_no > 1 { old_no - 1 } else { 1 }
+            rows.push(patch_row(look, no, " ", l[1..], wide))
+            if changed { inside = false }
+        } else if patch && (l.starts_with("+") || l.starts_with("-") || l.starts_with("@@")) {
             rows.push(diff(look, fit(l, wide)))
         } else {
+            inside = false
             for part in wrap_hung(l, wide) { rows.push(part.clone()) }
         }
     }
+    rows
+}
+
+/// A stretch of an answer in its ink: code and strong words are white, the rest is plain.
+priv fn inked_piece(look: Look, text: str, strong: bool, code: bool) -> str {
+    if text.is_empty() { return "" }
+    if code { return white(look, text) }
+    if strong { return bold(look, text) }
+    text.clone()
+}
+
+/// One row of an answer with the marks a model writes turned into ink: `code` and **strong**.
+/// `strong` and `code` say whether the row starts inside such a stretch; they come back as
+/// they stand at its end, so a stretch may run over a line break.
+pub fn inked(look: Look, row: str, strong: bool, code: bool) -> (str, bool, bool) {
+    let out = ""
+    let st = strong
+    let cd = code
+    let n = row.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = row.byte(i)
+        if b == 96 {
+            // A backtick opens or closes code.
+            let piece: str = row[from..i].clone()
+            out.push(inked_piece(look, piece, st, cd))
+            cd = !cd
+            i += 1
+            from = i
+        } else if !cd && b == 42 && i + 1 < n && row.byte(i + 1) == 42 {
+            // Two stars open or close strong words.
+            let piece: str = row[from..i].clone()
+            out.push(inked_piece(look, piece, st, cd))
+            st = !st
+            i += 2
+            from = i
+        } else {
+            i += 1
+        }
+    }
+    let rest: str = row[from..n].clone()
+    out.push(inked_piece(look, rest, st, cd))
+    (out, st, cd)
+}
+
+/// How far a list item's text stands in from its mark: 2 for "- text", 3 for "1. text".
+/// 0 when the line is no list item.
+pub fn item_hang(line: str) -> u64 {
+    let lead: u64 = 0
+    while lead < line.len() && line.byte(lead) == ' ' { lead += 1 }
+    let rest: str = line[lead..].clone()
+    if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("• ") { return lead + (rest.find(" ") ?? 1) + 1 }
+    let d: u64 = 0
+    while d < rest.len() && rest.byte(d) >= '0' && rest.byte(d) <= '9' { d += 1 }
+    if d > 0 && d <= 3 && d + 1 < rest.len() && (rest.byte(d) == '.' || rest.byte(d) == ')') && rest.byte(d + 1) == ' ' { return lead + d + 2 }
+    0
+}
+
+/// The brain's closing words as rows. A model writes a little markdown, and the screen shows
+/// what it means and not its marks: a heading is bold, **strong** words are bold, `code` is
+/// white, a list item's later rows stand under its text, and a fenced block keeps its lines.
+/// Nothing else is interpreted, and with colour off the words are all still there.
+pub fn answer_rows(look: Look, text: str) -> Vec<str> {
+    let wide = std.num.max(look.width, 20) - 1
+    let rows: Vec<str> = []
+    let fenced = false
+    for raw in text.split("\n") {
+        let line: str = std.text.trim_end(raw).clone()
+        let bare: str = line.trim().clone()
+        if bare.starts_with("```") {
+            fenced = !fenced
+        } else if fenced {
+            rows.push("  ${white(look, fit(line, if wide > 2 { wide - 2 } else { wide }))}")
+        } else if bare.starts_with("# ") || bare.starts_with("## ") || bare.starts_with("### ") {
+            let at = bare.find(" ") ?? 0
+            for part in wrap(bare[at + 1..], wide) { rows.push(bold(look, inked(look, part, false, false).0)) }
+        } else {
+            // A list item: its mark, then its text; later rows stand under the text.
+            let h = item_hang(line)
+            let mark: str = line[0..h].clone()
+            let stand = cells(mark)
+            let hung = h > 0 && stand + 20 <= wide
+            let parts = if hung { wrap(line[h..], wide - stand) } else { wrap(line, wide) }
+            let strong = false
+            let code = false
+            for i in 0..parts.len() {
+                let got = inked(look, parts[i], strong, code)
+                strong = got.1
+                code = got.2
+                let head: str = if !hung { "" } else if i == 0 { mark.clone() } else { std.text.repeat(" ", stand) }
+                rows.push("$head${got.0}")
+            }
+        }
+    }
+    rows
+}
+
+/// How a task ended, for the rows that close it on the screen.
+pub struct Ending {
+    /// "done", "unclean", "answered", "stopped" or "interrupted".
+    verdict: str = ""
+    /// Why it stopped, when it did not end by itself.
+    why: str = ""
+    /// The tests after and before, each as one line. Empty when the project has no tests.
+    tests: str = ""
+    tests_before: str = ""
+    turns: u64 = 0
+    kept: u64 = 0
+    undone: u64 = 0
+    /// Steps carried out on the desktop.
+    acts: u64 = 0
+    seconds: u64 = 0
+    /// The least free memory during the task, in percent.
+    lowest: u64 = 0
+    /// Per part of the body that asked a model: "brain 12.0 tokens/s".
+    speeds: Vec<str> = []
+}
+
+priv fn plural(n: u64, one: str) -> str {
+    "$n $one${if n == 1 { "" } else { "s" }}"
+}
+
+/// The rows that close a task: one that says what came of it, when something did beyond an
+/// answer, and one dim row of what it cost. The whole record stays one command away.
+pub fn ending_rows(look: Look, e: Ending) -> Vec<str> {
+    let wide = std.num.max(look.width, 20) - 3
+    let rows: Vec<str> = []
+    let facts: Vec<str> = []
+    if !e.tests.is_empty() && (e.kept + e.undone > 0 || e.verdict == "done" || e.verdict == "unclean") {
+        facts.push(if e.tests_before.is_empty() || e.tests_before == e.tests { e.tests.clone() } else { "${e.tests} (before: ${e.tests_before})" })
+    }
+    if e.kept > 0 { facts.push("${plural(e.kept, "edit")} kept") }
+    if e.undone > 0 { facts.push("${plural(e.undone, "edit")} undone") }
+    if e.acts > 0 { facts.push("${plural(e.acts, "step")} on the desktop") }
+    let all = std.text.join(facts, " · ")
+    if e.verdict == "stopped" || e.verdict == "interrupted" {
+        // Why it stopped comes first, in the ink of a refusal or of something taken back.
+        let line = if e.why.starts_with(e.verdict) { e.why.clone() } else { "${e.verdict}: ${e.why}" }
+        for part in wrap(line, wide) { rows.push("  ${if e.verdict == "stopped" { bad(look, part) } else { warn(look, part) }}") }
+        if facts.len() > 0 { rows.push("  ${fit(all, wide)}") }
+    } else if e.verdict == "done" || e.verdict == "unclean" {
+        let label = if e.verdict == "done" { "done" } else { "finished, but tests still fail" }
+        let inked = if e.verdict == "done" { white(look, bold(look, label)) } else { warn(look, label) }
+        let room = if wide > cells(label) + 11 { wide - cells(label) - 3 } else { 8 }
+        rows.push("  $inked${if facts.len() > 0 { " · ${fit(all, room)}" } else { "" }}")
+    } else if facts.len() > 0 {
+        rows.push("  ${fit(all, wide)}")
+    }
+    let took = if e.seconds >= 60 { "${e.seconds / 60} min ${e.seconds % 60} s" } else { "${e.seconds} s" }
+    let cost: Vec<str> = [plural(e.turns, "turn"), took]
+    // What else the row has room for, the most telling first. How low memory went matters
+    // most when it went low.
+    let more: Vec<str> = []
+    let memory = "lowest free memory ${e.lowest}%"
+    let hint = "/last for more"
+    if e.speeds.len() > 0 { more.push(e.speeds[0].clone()) }
+    if e.lowest > 0 && e.lowest < 20 { more.push(memory.clone()) }
+    more.push(hint)
+    if e.lowest >= 20 { more.push(memory) }
+    for i in 1..e.speeds.len() { more.push(e.speeds[i].clone()) }
+    let used = cells(std.text.join(cost, " · "))
+    for m in more {
+        if used + 3 + cells(m) <= wide {
+            cost.push(m.clone())
+            used += 3 + cells(m)
+        }
+    }
+    rows.push("  ${dim(look, std.text.join(cost, " · "))}")
     rows
 }
 

@@ -359,5 +359,57 @@ run "picking a file by its name is not asked about" desk auto '' '' '[{"tool":"t
 count "$work/out"  "nobody was asked anything" "Allow this action?" 0
 has   "$work/told" "the file was picked" "report.txt"
 
+# 27. A plan: steps the brain wrote in one go, because it could already see what they need.
+#     They are carried out in order with no brain call between them, and each still passes the
+#     gate: typing a note is routine in auto mode, saving it waits for a yes.
+run "a plan is carried out step by step, and the gate still asks" notes auto '' 'y
+' '[{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\"\nclick \"Save\""}},{"tool":"answer","args":{"text":"end"}}]'
+is    "the note was typed" note "milk"
+is    "and saved after the yes" saved "True"
+count "$work/out"  "only the save was asked about" "Allow this action?" 1
+has   "$work/told" "the brain is told how far the plan got" "plan: all 2 steps carried out."
+has   "$work/told" "with what came of each step" "2. click \"Save\": "
+has   "$work/told" "and that the typed step went unconfirmed" "One step was sent without the desktop tool seeing a change"
+count "$work/told" "two results reached the brain: the open and the plan" "" 2
+has   "$work/out"  "the trail shows each step" "step 2 of 2"
+
+# 28. In ask mode a plan is asked about step by step, exactly as single steps are.
+run "ask mode asks about every step of a plan" notes ask '' 'y
+y
+y
+' '[{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\"\nclick \"Save\""}},{"tool":"answer","args":{"text":"end"}}]'
+count "$work/out"  "three questions: the open and both steps" "Allow this action?" 3
+is    "the note was saved" saved "True"
+
+# 29. A no in the middle of a plan stops it there: what was done stays done, the rest is not tried.
+run "a plan stops at the person's no" notes ask '' 'y
+y
+n
+' '[{"tool":"tentacle_act","args":{"action":"open \"Notes\""}},{"tool":"tentacle_act","args":{"action":"type \"milk\" into \"note\"\nclick \"Save\"\nclick \"Erase everything\""}},{"tool":"answer","args":{"text":"end"}}]'
+is    "the first step happened" note "milk"
+is    "the refused step did not" saved "False"
+has   "$work/told" "the brain is told how far it got" "plan: 1 of 3 steps carried out."
+has   "$work/told" "and why it stopped" "It stopped at step 2"
+has   "$work/told" "and what was not tried" "Not tried: /   click \"Erase everything\""
+count "$work/out"  "the step after the no was never asked about" "Allow this action?" 3
+
+# 30. A plan was written before its own steps changed the screen. A later step that names a
+#     control the screen does not name then is not tried, and nothing is looked for by sight.
+run "a plan stops at a step whose control is not on the screen" browser auto '' '' '[{"tool":"tentacle_act","args":{"action":"open \"Browser\""}},{"tool":"tentacle_act","args":{"action":"click \"Favourites\"\nclick \"Checkout\"\nclick \"Favourites\""}},{"tool":"answer","args":{"text":"end"}}]'
+has   "$work/told" "one step was carried out" "plan: 1 of 3 steps carried out."
+has   "$work/told" "the brain is told which control is missing" "no control on the screen as it is now is called \"Checkout\""
+has   "$work/told" "and decides again from the screen" "Decide again from the screen as it is now."
+hasnt "$work/told" "the step after it was not carried out" "2. click"
+
+# 31. A first step the gate refuses is told as a single refused step, and the rest is not tried.
+run "a plan whose first step is refused does nothing" browser auto '' '' '[{"tool":"tentacle_act","args":{"action":"go \"https://www.google.com/search?q=do+it\""}},{"tool":"tentacle_act","args":{"action":"click \"Book now\"\nclick \"Favourites\""}},{"tool":"answer","args":{"text":"end"}}]'
+has   "$work/told" "the refusal is the gate's own" "the person did not allow it"
+has   "$work/told" "and the other step was not tried" "The other step of the plan was not tried."
+is    "nothing was booked" booked "False"
+
+# 32. Lines that are not all exact actions are one wish, as before: no plan is made of prose.
+run "a wish in several lines is not a plan" browser auto '' '' '[{"tool":"tentacle_act","args":{"action":"click \"Favourites\"\nthen look around"}},{"tool":"answer","args":{"text":"end"}}]'
+hasnt "$work/told" "no plan was reported" "plan: "
+
 [ "$fail" -eq 0 ] && echo "desk check: passed"
 exit "$fail"

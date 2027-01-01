@@ -61,9 +61,35 @@ The mark's eight frames, each five cells wide:
 | Mark | A row that starts with it is |
 |---|---|
 | `❯` | What the person typed or said |
-| `●` | A limb the brain called |
-| `⎿` | What came of it: the result, a refusal, a question's answer |
+| `●` | A limb the brain called, with what it was asked: one row |
+| `⎿` | What came of it, in a few words, then how it came about: `by reflex` when plain code did it, or the model and what it cost |
 | the mark | Work in progress, with who is working, on what, and for how long |
+
+A step is told once. The call is one row and its result is one row:
+
+```
+● leg_read   deploy.sh · lines 1-41
+  ⎿ lines 1-41 of 120 · by reflex
+● hand_write deploy.sh · fix the two command substitutions
+  ⎿ kept: changed deploy.sh · all 6 tests pass
+  ⎿ coder · 4.2 s · 310 tokens at 74.0/s
+```
+
+A result stands under its own call, also when the brain asks for several steps in one turn:
+the call's row is written as that step starts, not when the brain's reply arrives.
+
+- **A change** is shown as the file's own lines: a gutter of line numbers, a removed line
+  with `-` in blood red, an added line with `+` in white, the lines around them dim. The
+  `---`, `+++` and `@@` rows of a patch are not shown.
+- **The brain's closing call** (finish, or an answer) is not a step and gets no row. Its
+  words are shown as what they mean: a heading in bold, strong words in bold, code in white,
+  list items hanging under their mark. No markdown marks are left on the screen.
+- **A task closes in one or two rows.** First the verdict with what stayed: the tests, the
+  edits kept and undone, the steps on the desktop. Then, dim, what it cost: turns, time, the
+  brain's speed, and the lowest free memory when it went under 20%. `/last` shows the whole
+  record. Pipes, scripts and `--plain` get the long block, unchanged.
+- **A plan** on the desktop is one call row with its steps joined by `→`, and one `⎿` row per
+  step as it is carried out.
 
 The last row of the screen is the status row: mode, the model in each slot, what is switched
 on. A row that would be too long is cut with `…`; prose is wrapped. Tables and facts line up
@@ -79,6 +105,10 @@ the left edge. A command the person is meant to copy gets a row of its own.
 - A refusal says who refused and why: `refused by the gate: the person did not allow it`.
 - A question is one line and can be answered with yes or no. It says why it is asked.
 - Numbers come with their unit: `ready in 7 s · 61% of memory free`.
+- A result says what came back, not that something did: `3 matches in 2 files`,
+  `8 of 28 tests fail`, `the whole file, 12 lines`.
+- What the screen already shows is not said again: the tests' state before a task appears
+  only when it differs from the last time it was shown.
 
 ## The voice
 

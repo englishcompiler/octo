@@ -10,6 +10,55 @@ pub struct Machine {
     arch: str = ""
     ram_mb: u64 = 0
     disk_free_mb: u64 = 0
+    /// What the processor is called, how many cores it has, and how many of them are fast ones
+    /// (0 when the system does not tell them apart).
+    chip: str = ""
+    cores: u64 = 0
+    fast_cores: u64 = 0
+    /// The system's own version, such as "macOS 26.6".
+    system: str = ""
+    /// Memory free right now, in percent, and swap in use, in MB.
+    free_percent: u64 = 0
+    swap_mb: u64 = 0
+    /// "mains", "battery", or "" when it cannot be told; and the charge in percent.
+    power: str = ""
+    charge: u64 = 0
+}
+
+/// How much model fits in memory right now before the spine's floor is reached, in MB: what is
+/// free above the share octo keeps free. Models already loaded have taken their part of it.
+pub fn room_mb(m: Machine, floor_percent: u64) -> u64 {
+    if m.free_percent <= floor_percent { return 0 }
+    m.ram_mb * (m.free_percent - floor_percent) / 100
+}
+
+/// The machine in rows of facts, for a person: what it is, its memory, disk and power, and
+/// how much model it has room for now.
+pub fn machine_rows(m: Machine, floor_percent: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    let chip = if m.chip.is_empty() { m.arch.clone() } else { "${m.chip} (${m.arch})" }
+    let cores = if m.cores == 0 {
+        ""
+    } else if m.fast_cores > 0 && m.fast_cores < m.cores {
+        " · ${m.cores} cores (${m.fast_cores} fast, ${m.cores - m.fast_cores} efficient)"
+    } else {
+        " · ${m.cores} cores"
+    }
+    rows.push("machine    $chip$cores${if m.system.is_empty() { " · ${m.os}" } else { " · ${m.system}" }}")
+    let shared = if m.os == "macos" && m.arch == "arm64" { ", shared with the graphics chip" } else { "" }
+    let swap = if m.swap_mb == 0 { "" } else { " · ${size_text(m.swap_mb)} of swap in use" }
+    rows.push("memory     ${(m.ram_mb + 512) / 1024} GB$shared · ${m.free_percent}% free now$swap")
+    rows.push("disk       ${m.disk_free_mb / 1024} GB free")
+    if !m.power.is_empty() {
+        rows.push("power      ${if m.power == "battery" { "on battery" } else { "on mains" }}${if m.charge > 0 { ", ${m.charge}%" } else { "" }}${if m.power == "battery" { " (large models drain it quickly)" } else { "" }}")
+    }
+    let room = room_mb(m, floor_percent)
+    rows.push(if room == 0 {
+        "room       none right now: free memory is at the $floor_percent% octo keeps free. /rest or closing an app makes room"
+    } else {
+        "room       about ${size_text(room)} of model now (octo keeps $floor_percent% of memory free)"
+    })
+    rows
 }
 
 /// A program that serves models over the OpenAI chat API.
@@ -20,10 +69,12 @@ pub struct Runtime {
 }
 
 /// The runtimes octo knows how to drive, and the program each is started with.
-pub const KINDS: [str; 5] = ["splash", "fermion", "apfel", "ollama", "lmstudio"]
+pub const KINDS: [str; 6] = ["splash", "fermion", "llamacpp", "apfel", "ollama", "lmstudio"]
 
 pub fn program(kind: str) -> str {
-    if kind == "lmstudio" { "lms" } else { kind.clone() }
+    if kind == "lmstudio" { return "lms" }
+    if kind == "llamacpp" { return "llama-server" }
+    kind.clone()
 }
 
 /// A model on this machine, or one a runtime here can fetch.
@@ -39,6 +90,8 @@ pub struct Found {
     context: u64 = 0
     /// Base URL of a server that serves it right now, if one is running.
     url: str = ""
+    /// The weights file, for a runtime that is started with a file and not with a name.
+    path: str = ""
 }
 
 /// Memory a model needs while loaded: its weights, room for the conversation, and the runtime itself.
@@ -95,6 +148,8 @@ pub fn short_name(id: str) -> str {
 pub fn default_port(kind: str) -> u64 {
     if kind == "splash" { return 8000 }
     if kind == "fermion" { return 8001 }
+    // llama.cpp's own default, 8080, is the port most other tools take.
+    if kind == "llamacpp" { return 8002 }
     if kind == "lmstudio" { return 1234 }
     // apfel and ollama share a default; `ports` moves the second one.
     11434
@@ -110,6 +165,37 @@ pub fn start_line(kind: str, id: str, port: u64) -> str {
     ""
 }
 
+/// The flags a model family asks for in its own model card, for llama.cpp's server: how it
+/// samples, and how much it may think before it answers. Empty for a family octo has not run.
+pub fn family_flags(id: str) -> str {
+    let low = std.text.lower(id)
+    if low.contains("minicpm5") { return "--min-p 0 --temp 1.0 --top-p 0.95 --reasoning-budget 2048" }
+    if low.contains("muse-glimmer") { return "-ctk q8_0 -ctv q8_0 --temp 1.0 --top-p 0.95 --top-k 64 --reasoning-budget 2048" }
+    ""
+}
+
+/// The window llama.cpp's server is started with: the model's own when it is known, else one
+/// that leaves a 16 GB machine room for the weights.
+priv fn window_for(f: Found) -> u64 {
+    if f.context > 0 { f.context } else { 32768 }
+}
+
+/// The command that starts a server for one model that was found. Like `start_line`, for the
+/// runtimes that are started with a weights file: llama.cpp takes the file, or the model's
+/// name on Hugging Face (its first start then downloads the file).
+///
+/// One conversation at a time (`-np 1`), and 1.5 GB for conversations set aside (`-cram`):
+/// when the brain and a hand share the model, the hand's short request would otherwise make
+/// the server read the brain's whole conversation again on its next turn. Measured on a
+/// 6,200-token conversation: 4.5 s for the brain's turn with it kept. Reading it again
+/// would take about 18 s at the 349 tokens a second that model reads at.
+pub fn start_of(f: Found, port: u64) -> str {
+    if f.kind != "llamacpp" { return start_line(f.kind, f.id, port) }
+    let which = if f.path.is_empty() { "-hf ${f.id}" } else { "-m '${f.path}'" }
+    let extra = family_flags(f.id)
+    "llama-server $which --alias ${short_name(f.id)} --host 127.0.0.1 --port $port -c ${window_for(f)} -np 1 -ngl 999 -fa on --jinja --no-webui -cram 1536${if extra.is_empty() { "" } else { " $extra" }}"
+}
+
 /// The URL that makes a running server give its memory back without stopping. Empty when it has none.
 pub fn release_url(kind: str, port: u64) -> str {
     if kind == "splash" { return "http://127.0.0.1:$port/v1/memory/release" }
@@ -118,7 +204,10 @@ pub fn release_url(kind: str, port: u64) -> str {
 
 /// The model id sent in each request.
 pub fn request_id(kind: str, id: str) -> str {
-    if kind == "apfel" { "apple-foundationmodel" } else { id.clone() }
+    if kind == "apfel" { return "apple-foundationmodel" }
+    // llama.cpp's server answers to the alias it was started with.
+    if kind == "llamacpp" { return short_name(id) }
+    id.clone()
 }
 
 /// How to install a runtime with one command. Empty when there is no such command for this system.
@@ -128,7 +217,7 @@ pub fn install_line(kind: str, os: str) -> str {
     if kind == "apfel" && os == "macos" { return "brew install apfel" }
     if kind == "ollama" && os == "macos" { return "brew install ollama" }
     if kind == "ollama" && os == "linux" { return "curl -fsSL https://ollama.com/install.sh | sh" }
-    if kind == "llama" && os == "macos" { return "brew install llama.cpp" }
+    if kind == "llamacpp" && os == "macos" { return "brew install llama.cpp" }
     ""
 }
 
@@ -136,6 +225,7 @@ pub fn install_line(kind: str, os: str) -> str {
 pub fn about(kind: str) -> str {
     if kind == "splash" { return "GGUF and MLX models; frees memory without stopping" }
     if kind == "fermion" { return "the Neutrino models" }
+    if kind == "llamacpp" { return "any GGUF file, served by llama.cpp; loads in seconds, stopped to free memory" }
     if kind == "apfel" { return "the small model built into macOS 26; nothing to download" }
     if kind == "ollama" { return "models pulled with `ollama pull`" }
     if kind == "lmstudio" { return "models downloaded in LM Studio; start its server yourself" }
@@ -156,7 +246,7 @@ pub struct Body {
 /// Whether octo can put this model in a slot: it is here, it is a chat model, it fits, and either
 /// octo can start its server or one is already answering.
 priv fn usable(m: Machine, f: Found) -> bool {
-    f.on_disk && is_chat(f.id) && fits(m, f) && (!start_line(f.kind, f.id, 1).is_empty() || !f.url.is_empty())
+    f.on_disk && is_chat(f.id) && fits(m, f) && (!start_of(f, 1).is_empty() || !f.url.is_empty())
 }
 
 /// The larger of two candidates, or the only one.
@@ -282,6 +372,14 @@ priv struct Entry {
 
 /// The config for a proposed body, as the text of an octo.toml. Empty when there is no brain.
 pub fn render(m: Machine, body: Body, mode: str) -> str {
+    let parts = render_body(m, body)
+    if parts.is_empty() { return "" }
+    "# Written by `octo setup`. Edit freely; run `octo setup` again to rebuild it from what is on this machine.\n\n$parts\n[permissions]\nmode = \"$mode\"   # read-only | ask | auto\n"
+}
+
+/// The `[body]` and `[models.*]` parts of a config for a body: who sits in which slot, and how
+/// each model is reached and started. Empty when there is no brain.
+pub fn render_body(m: Machine, body: Body) -> str {
     let brain = body.brain ?? return ""
     let entries: Vec<Entry> = []
     let slot_names: Vec<str> = []
@@ -311,19 +409,18 @@ pub fn render(m: Machine, body: Body, mode: str) -> str {
             },
         }
     }
-    let out = "# Written by `octo setup`. Edit freely; run `octo setup` again to rebuild it from what is on this machine.\n\n"
+    let out = ""
     out.push("[body]\nbrain      = \"${slot_names[0]}\"\nhand_write = \"${slot_names[1]}\"\nhand_run   = \"${slot_names[1]}\"\nleg_find   = \"${slot_names[2]}\"\nleg_read   = \"${slot_names[2]}\"\n")
     for e in entries {
         out.push("\n[models.${e.name}]\nurl = \"http://127.0.0.1:${e.port}/v1\"\nmodel = \"${request_id(e.f.kind, e.f.id)}\"\n")
         if e.f.context > 0 { out.push("context = ${e.f.context}\n") }
         if e.heavy { out.push("heavy = true\n") }
-        let start = start_line(e.f.kind, e.f.id, e.port)
+        let start = start_of(e.f, e.port)
         if !start.is_empty() { out.push("start = \"$start\"\n") }
         let release = release_url(e.f.kind, e.port)
         if !release.is_empty() { out.push("release = \"$release\"\n") }
         if e.heavy { out.push("ready_seconds = 180\n") }
     }
-    out.push("\n[permissions]\nmode = \"$mode\"   # read-only | ask | auto\n")
     out
 }
 
@@ -371,6 +468,44 @@ pub fn gguf_found(row: str) -> Option<Found> {
     .Some(Found { kind: "splash", id, size_mb: kb / 1024 })
 }
 
+/// One line of the listing of octo's own models folder: "<kilobytes><tab><path of a .gguf file>".
+/// The file's name without its ending is what the model is called.
+pub fn file_found(row: str) -> Option<Found> {
+    let cols = row.split("\t")
+    if cols.len() != 2 { return .None }
+    let kb = std.num.parse_u64(cols[0].trim()) ?? return .None
+    let path: str = cols[1].trim().clone()
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1]
+    if !file.ends_with(".gguf") || !is_chat(file) { return .None }
+    .Some(Found { kind: "llamacpp", id: file[0..file.len() - 5].clone(), size_mb: kb / 1024, path })
+}
+
+/// Where the machine draws its power from, read from what the system says about its battery:
+/// "battery", "mains", or "" when it has none or does not say.
+pub fn power_of(said: str) -> str {
+    let low = std.text.lower(said)
+    if low.contains("battery power") || low.contains("discharging") { return "battery" }
+    if low.contains("ac power") || low.contains("charging") || low.contains("full") || low.contains("charged") { return "mains" }
+    ""
+}
+
+/// The battery's charge in percent, from the same words. 0 when they hold none.
+pub fn charge_of(said: str) -> u64 {
+    let at: Option<u64> = try said.find("%")
+    if at is .Some(i) {
+        let from = i
+        while from > 0 && said.byte(from - 1) >= '0' && said.byte(from - 1) <= '9' { from -= 1 }
+        return std.num.parse_u64(said[from..i]) ?? 0
+    }
+    // Linux gives the charge as a line of its own.
+    for l in said.lines() {
+        let n = std.num.parse_u64(l.trim()) ?? 101
+        if n <= 100 { return n }
+    }
+    0
+}
+
 /// A size as `ollama list` prints it ("4.7 GB", "812 MB"), in MB.
 pub fn size_mb_of(number: str, unit: str) -> u64 {
     let parts = number.split(".")
@@ -411,3 +546,310 @@ pub fn best_offer(m: Machine) -> Option<Offer> {
     }
     best
 }
+
+// ---------- bodies for different kinds of work ----------
+
+/// What is known about a model family from this project's own task suite, run on a 16 GB
+/// Apple-silicon laptop with the model as the brain. Nothing here is taken from a model's
+/// own claims. `passed` is out of the `ran` tasks it was given (the suite has `SUITE`);
+/// `speed` is tokens a second while it writes.
+pub struct Known {
+    /// A part of the model's id, in lower case.
+    family: str
+    passed: u64 = 0
+    ran: u64 = 0
+    speed: u64 = 0
+    /// What stood out, in a few words.
+    words: str = ""
+    /// It runs, and is too slow to work with on such a machine: any other brain goes first.
+    slow: bool = false
+}
+
+/// How many tasks the suite behind `known` has.
+pub const SUITE: u64 = 13
+
+pub fn known() -> Vec<Known> {
+    [
+        Known { family: "inkling-2-mini", passed: 13, ran: 13, speed: 45, words: "every task, as the only model in the body" },
+        Known { family: "minicpm5-15b", passed: 4, ran: 4, speed: 39, words: "thinks at length: a task took 2 to 7 times as long" },
+        Known { family: "muse-glimmer", speed: 9, words: "loads in 16 GB, and is too slow to work with there", slow: true },
+    ]
+}
+
+/// What is known about a model, for a person: "13 of 13 tasks · writes at 45 tokens/s · ...".
+pub fn known_text(k: Known) -> str {
+    let parts: Vec<str> = []
+    if k.ran > 0 { parts.push("${k.passed} of ${k.ran} tasks of octo's suite") }
+    if k.speed > 0 { parts.push("writes at ${k.speed} tokens/s") }
+    if !k.words.is_empty() { parts.push(k.words.clone()) }
+    std.text.join(parts, " · ")
+}
+
+/// What is known about the family a model belongs to, if anything.
+pub fn known_for(id: str) -> Option<Known> {
+    let low = std.text.lower(id)
+    for k in known() {
+        if low.contains(k.family) { return .Some(k.clone()) }
+    }
+    .None
+}
+
+/// A body suited to one kind of work.
+pub struct Combo {
+    /// What to call it: "steady", "solo", "desktop" or "light".
+    name: str
+    /// The kind of work it is for.
+    use: str = ""
+    body: Body = Body {}
+    /// It is meant to work with the eye loaded next to the brain.
+    eye: bool = false
+    /// Its brain and its hands are two large models that take turns in memory.
+    turns: bool = false
+    /// The most it holds in memory at once, by the rule of thumb, in MB.
+    peak_mb: u64 = 0
+    /// What it costs, in a sentence.
+    note: str = ""
+}
+
+/// Whether `a` is the better brain of two: one that is not known to be too slow, then more
+/// tasks of the suite passed when both are known, the known one when only one is, else the
+/// larger.
+priv fn better(a: Found, b: Found, prefer: str) -> bool {
+    let ka = known_for(a.id)
+    let kb = known_for(b.id)
+    let sa = match ka { .Some(k) => k.slow, .None => false }
+    let sb = match kb { .Some(k) => k.slow, .None => false }
+    if sa != sb { return sb }
+    let pa = match ka { .Some(k) => k.passed, .None => 0 }
+    let pb = match kb { .Some(k) => k.passed, .None => 0 }
+    if pa != pb { return pa > pb }
+    // Between equals, the brain the person already uses stays: changing it would only cost a load.
+    let ha = !prefer.is_empty() && (a.id == prefer || request_id(a.kind, a.id) == prefer)
+    let hb = !prefer.is_empty() && (b.id == prefer || request_id(b.kind, b.id) == prefer)
+    if ha != hb { return ha }
+    a.size_mb > b.size_mb
+}
+
+/// Whether two models are builds of the same model: their names start with the same two
+/// words ("inkling-2-mini-gguf:q2" and "inkling-2-mini-other-gguf:iq2" do).
+priv fn kin(a: Found, b: Found) -> bool {
+    stem(a.id) == stem(b.id)
+}
+
+priv fn stem(id: str) -> str {
+    let parts = id.split("/")
+    let last: str = std.text.lower(parts[parts.len() - 1])
+    let name: str = last[0..(last.find(":") ?? last.len())].clone()
+    let words = name.split("-")
+    if words.len() < 2 { name } else { "${words[0]}-${words[1]}" }
+}
+
+/// The best brain among the usable models that `ok` lets through.
+priv fn best_brain(m: Machine, found: Vec<Found>, room_mb: u64, prefer: str) -> Option<Found> {
+    let best: Option<Found> = .None
+    for f in found {
+        if usable(m, f) && f.size_mb > 0 && roomy(f) && f.kind != "server" && needs_mb(f) <= room_mb {
+            best = match best {
+                .None => .Some(f.clone()),
+                .Some(b) => if better(f, b, prefer) { .Some(f.clone()) } else { .Some(b.clone()) },
+            }
+        }
+    }
+    best
+}
+
+/// The smallest model that can still hold a conversation: at least 1 GB of weights.
+priv fn smallest_brain(m: Machine, found: Vec<Found>) -> Option<Found> {
+    let best: Option<Found> = .None
+    for f in found {
+        if usable(m, f) && f.size_mb >= 1000 && roomy(f) && f.kind != "server" {
+            best = match best {
+                .None => .Some(f.clone()),
+                .Some(b) => if f.size_mb < b.size_mb { .Some(f.clone()) } else { .Some(b.clone()) },
+            }
+        }
+    }
+    best
+}
+
+/// A small model for the legs: the smallest one that is not heavy and is not `brain`.
+priv fn small_legs(m: Machine, found: Vec<Found>, brain: Found) -> Option<Found> {
+    let legs: Option<Found> = .None
+    for f in found {
+        if usable(m, f) && !is_heavy(m, f) && f.kind != "server" && (f.id != brain.id || f.kind != brain.kind) {
+            legs = match legs {
+                .None => .Some(f.clone()),
+                .Some(l) => if f.size_mb < l.size_mb { .Some(f.clone()) } else { .Some(l.clone()) },
+            }
+        }
+    }
+    legs
+}
+
+priv fn same(a: Found, b: Found) -> bool {
+    a.kind == b.kind && a.id == b.id
+}
+
+/// The bodies this machine can run from the models that were found, one per kind of work.
+/// `eye_mb` is what the eye takes when it is installed (0 when it is not): a body for the
+/// desktop keeps room for it next to the brain. A body is left out when no model here can
+/// carry it, and a body that would be the same as one before it is left out too. `prefer`
+/// names the brain in use now ("" for none): between two equally good brains it stays.
+///
+/// - steady: the best brain, and a second model in the hands when there is one, so each does
+///   what it is better at. Two large models take turns in memory, which costs seconds per turn.
+/// - solo: the best brain in every slot. Nothing takes turns, so it is the quickest to answer.
+/// - desktop: the best brain that leaves room for the eye. Work on the screen is many short
+///   steps, so nothing may take turns.
+/// - light: the smallest model that can hold a conversation, alone: for battery, or a machine
+///   that is busy with other things.
+pub fn combos(m: Machine, found: Vec<Found>, eye_mb: u64, prefer: str) -> Vec<Combo> {
+    let out: Vec<Combo> = []
+    let all = m.ram_mb * 70 / 100
+    let top = best_brain(m, found, all, prefer) ?? return out
+    // steady
+    let second: Option<Found> = .None
+    for f in found {
+        // A second model is another model: a second build of the brain's own adds nothing.
+        if usable(m, f) && f.size_mb >= 1000 && roomy(f) && f.kind != "server" && !same(f, top) && !kin(f, top) {
+            second = match second {
+                .None => .Some(f.clone()),
+                .Some(b) => if f.size_mb > b.size_mb { .Some(f.clone()) } else { .Some(b.clone()) },
+            }
+        }
+    }
+    let legs = small_legs(m, found, top)
+    if second is .Some(h) {
+        let both = needs_mb(top) + needs_mb(h) - 1024
+        let turns = both > all
+        out.push(Combo {
+            name: "steady",
+            use: "when a second model writes better than the brain: one plans, the other writes",
+            body: Body { brain: .Some(top.clone()), hands: .Some(h.clone()), legs: legs.clone() },
+            turns,
+            peak_mb: if turns { std.num.max(needs_mb(top), needs_mb(h)) } else { both },
+            note: if turns { "the two large models take turns in memory: every change of hands waits for a load" } else { "both models stay loaded" },
+        })
+    }
+    // solo
+    out.push(Combo {
+        name: "solo",
+        use: "most work: code, questions, everyday use",
+        body: Body { brain: .Some(top.clone()), hands: .Some(top.clone()), legs: legs.clone() },
+        peak_mb: needs_mb(top),
+        note: "one model thinks and writes, so nothing takes turns in memory and nothing waits for a load",
+    })
+    // desktop
+    if eye_mb > 0 {
+        // The eye is small and its memory use is steady, so the two together may take a
+        // little more of the machine than one model alone: three quarters of its memory.
+        let eye_part = eye_mb * 115 / 100
+        let with_eye = m.ram_mb * 75 / 100
+        let beside: Option<Found> = if with_eye > eye_part { best_brain(m, found, with_eye - eye_part, prefer) } else { Option.None }
+        if beside is .Some(b) {
+            out.push(Combo {
+                name: "desktop",
+                use: "using the computer with /desk: many short steps, with the eye loaded",
+                body: Body { brain: .Some(b.clone()), hands: .Some(b.clone()), legs: .None },
+                eye: true,
+                peak_mb: needs_mb(b) + eye_part,
+                note: if same(b, top) { "the brain and the eye stay loaded together" } else { "a smaller brain than the best one here, so that the eye fits next to it" },
+            })
+        }
+    }
+    // light
+    let small = smallest_brain(m, found)
+    if small is .Some(l) {
+        if !same(l, top) {
+            out.push(Combo {
+                name: "light",
+                use: "while other apps need the memory",
+                body: Body { brain: .Some(l.clone()), hands: .Some(l.clone()), legs: .None },
+                peak_mb: needs_mb(l),
+                note: "the smallest model here that can hold a conversation: it leaves the most room, and it gets less right",
+            })
+        }
+    }
+    out
+}
+
+/// The body with this name, if the machine can run it.
+pub fn combo_named(list: Vec<Combo>, name: str) -> Option<Combo> {
+    for c in list {
+        if c.name == name { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Why each slot of a body holds what it holds, in the rows `octo setup` shows.
+pub fn combo_why(c: Combo) -> Vec<str> {
+    let rows: Vec<str> = []
+    let label = "the \"${c.name}\" body"
+    if c.body.brain is .Some(b) { rows.push("brain: ${b.id} (${b.kind}, ${size_text(b.size_mb)}): $label, for ${c.use}") }
+    match c.body.hands {
+        .Some(h) => rows.push("hands: ${h.id} (${h.kind}, ${size_text(h.size_mb)}): ${c.note}"),
+        .None => rows.push("hands: none"),
+    }
+    match c.body.legs {
+        .Some(l) => rows.push("legs: ${l.id} (${l.kind}): small enough to stay loaded next to a large model"),
+        .None => rows.push("legs: none, so they work by reflex (plain search and whole-file reads)"),
+    }
+    rows
+}
+
+/// Which of the bodies fits what a person wants to do: "desktop" when the tentacles are on
+/// and there is such a body, else "solo". Being on battery does not change it: the small
+/// body saves power only by getting less right, which is for the person to choose.
+pub fn suggested(list: Vec<Combo>, desk: bool) -> str {
+    if desk && list.any({ c => c.name == "desktop" }) { return "desktop" }
+    if list.any({ c => c.name == "solo" }) { return "solo" }
+    if list.len() > 0 { list[0].name.clone() } else { "" }
+}
+
+/// One slot of a body for a person: the model's id without its owner, or "by reflex".
+priv fn slot_text(f: Option<Found>) -> str {
+    match f {
+        .Some(x) => {
+            let parts = x.id.split("/")
+            parts[parts.len() - 1].clone()
+        },
+        .None => "by reflex (no model)",
+    }
+}
+
+/// A body in rows, for a person choosing: what it is for, who sits where, what it holds in
+/// memory against what the machine has room for, and what it costs.
+pub fn combo_rows(m: Machine, c: Combo, floor_percent: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    rows.push("${c.name}: ${c.use}")
+    let brain = c.body.brain
+    let hands = c.body.hands
+    let same_hands = match brain {
+        .Some(b) => match hands {
+            .Some(h) => same(b, h),
+            .None => false,
+        },
+        .None => false,
+    }
+    rows.push("  brain   ${slot_text(brain)}")
+    // What this project measured with that model as the brain, when it measured anything.
+    let seen = match brain { .Some(b) => match known_for(b.id) { .Some(k) => known_text(k), .None => "" }, .None => "" }
+    if !seen.is_empty() { rows.push("  seen    $seen") }
+    rows.push("  hands   ${if same_hands { "the same model" } else { slot_text(hands) }}")
+    rows.push("  legs    ${slot_text(c.body.legs)}${if c.eye { " · eye loaded" } else { "" }}")
+    let room = room_mb(m, floor_percent)
+    let fit = if room == 0 || c.peak_mb == 0 {
+        ""
+    } else if c.peak_mb <= room {
+        " · fits the room there is now"
+    } else if c.peak_mb <= room * 115 / 100 {
+        // Both figures are rules of thumb: within a seventh of each other is "tight", not "no".
+        " · about all the room there is now (${size_text(room)}): it will be tight"
+    } else {
+        " · more than the room there is now (${size_text(room)}): close an app, or /rest first"
+    }
+    rows.push("  memory  about ${size_text(c.peak_mb)} at once$fit")
+    rows.push("  note    ${c.note}")
+    rows
+}
+

@@ -9,7 +9,7 @@ priv fn chat(text: str) -> str {
 
 test "a hand's edit reaches the project only through the gate" {
     provide { octo.body.Voice.Script([chat(FIX)]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        let got = write("inv.py", "available must subtract reserved stock")
+        let got = write("inv.py", "available must subtract reserved stock", false)
         assert got == "changed inv.py\ntests after the change:\nall 4 tests pass"
         let writes = octo.body.FakeGripCtrl.writes()
         assert writes.len() == 1 && writes[0].0 == "inv.py"
@@ -20,7 +20,7 @@ test "a hand's edit reaches the project only through the gate" {
 
 test "an edit that does not apply gets one retry" {
     provide { octo.body.Voice.Script([chat("I would subtract the reserved amount."), chat(FIX)]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        assert write("inv.py", "fix it").starts_with("changed inv.py")
+        assert write("inv.py", "fix it", false).starts_with("changed inv.py")
         let asked = octo.body.ScriptCtrl.asked()
         assert asked.len() == 2 && asked[1].contains("That could not be applied: no SEARCH/REPLACE block found in the reply")
     }
@@ -28,21 +28,21 @@ test "an edit that does not apply gets one retry" {
 
 test "two bad replies change nothing" {
     provide { octo.body.Voice.Script([chat("no"), chat("still no")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        assert write("inv.py", "fix it").starts_with("refused by the gate: the hand's edit could not be applied")
+        assert write("inv.py", "fix it", false).starts_with("refused by the gate: the hand's edit could not be applied")
         assert octo.body.FakeGripCtrl.writes().len() == 0
     }
 }
 
 test "a protected path is refused before any model is asked" {
     provide { octo.body.Voice.Script([chat(FIX)]), octo.body.Eyes.Memory([("tests/test_inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        assert write("tests/test_inv.py", "make it pass") == "refused by the gate: files under tests/ may not be changed."
+        assert write("tests/test_inv.py", "make it pass", false) == "refused by the gate: files under tests/ may not be changed."
         assert octo.body.ScriptCtrl.asked().len() == 0
     }
 }
 
 test "a hand that goes mute is reported, not fatal" {
     provide { octo.body.Voice.Script([]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        assert write("inv.py", "fix it") == "the hand failed. Try again."
+        assert write("inv.py", "fix it", false) == "the hand failed. Try again."
     }
 }
 
@@ -61,7 +61,7 @@ test "run: a plain request for the tests needs no model" {
     }
     provide { octo.body.Voice.Absent, octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
         assert run("list the files").starts_with("this body has no model in the hand_run slot")
-        assert write("inv.py", "fix it") == "this body has no model in the hand_write slot, so nothing can be changed."
+        assert write("inv.py", "fix it", false) == "this body has no model in the hand_write slot, so nothing can be changed."
     }
 }
 
@@ -84,15 +84,56 @@ test "run: a shell line goes through the gate, even wrapped in a code fence" {
 test "a file that does not exist yet is written whole and goes through the gate" {
     let reply = chat("Here it is:\n```sh\n#!/bin/sh\necho hi\n```\nDone.")
     provide { octo.body.Voice.Script([reply]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        assert write("scripts/new.sh", "a script that prints hi").starts_with("changed scripts/new.sh")
+        assert write("scripts/new.sh", "a script that prints hi", false).starts_with("changed scripts/new.sh")
         let writes = octo.body.FakeGripCtrl.writes()
         assert writes.len() == 1 && writes[0].0 == "scripts/new.sh" && writes[0].1 == "#!/bin/sh\necho hi\n"
         let asked = octo.body.ScriptCtrl.asked()[0]
         assert asked.contains("New file: scripts/new.sh") && asked.contains("a script that prints hi")
     }
     provide { octo.body.Voice.Script([chat("   ")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
-        assert write("empty.txt", "nothing").starts_with("the hand wrote nothing")
+        assert write("empty.txt", "nothing", false).starts_with("the hand wrote nothing")
         assert octo.body.FakeGripCtrl.writes().len() == 0
+    }
+}
+
+test "whole: a short file is written anew through the gate, and a long one is not" {
+    let messy = "# Report\n\nold line\nold line\n# Report\n\nold line\n"
+    let reply = chat("```md\n# Report\n\nOne finding.\n```")
+    provide { octo.body.Voice.Script([reply.clone()]), octo.body.Eyes.Memory([("report.md", messy.clone())]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("report.md", "A title and one finding.", true).starts_with("changed report.md")
+        let writes = octo.body.FakeGripCtrl.writes()
+        assert writes.len() == 1 && writes[0].0 == "report.md" && writes[0].1 == "# Report\n\nOne finding.\n"
+        // The hand is shown the file as it is, and told that all of it goes.
+        let asked = octo.body.ScriptCtrl.asked()[0]
+        assert asked.contains("all of it is replaced") && asked.contains("old line") && asked.contains("A title and one finding.")
+    }
+    // The same file comes back: nothing is written.
+    provide { octo.body.Voice.Script([chat("```\n${messy.clone()}```")]), octo.body.Eyes.Memory([("report.md", messy.clone())]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("report.md", "the same", true).starts_with("the hand changed nothing")
+        assert octo.body.FakeGripCtrl.writes().len() == 0
+    }
+    // A file too long for one reply is not written anew, and no model is asked.
+    let long = std.text.repeat("a line of a long file\n", 500)
+    provide { octo.body.Voice.Script([reply.clone()]), octo.body.Eyes.Memory([("big.md", long)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        let said = write("big.md", "shorter", true)
+        assert said.starts_with("not rewritten: big.md has 500 lines") && said.contains("Change it in parts")
+        assert octo.body.ScriptCtrl.asked().len() == 0 && octo.body.FakeGripCtrl.writes().len() == 0
+    }
+    // A file that is not there yet is created, whole or not.
+    provide { octo.body.Voice.Script([reply.clone()]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert write("new.md", "A title and one finding.", true).starts_with("changed new.md")
+        assert octo.body.ScriptCtrl.asked()[0].contains("New file: new.md")
+    }
+}
+
+test "an edit that cannot be applied names the way to replace the whole file" {
+    provide { octo.body.Voice.Script([chat("no"), chat("still no")]), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        let said = write("inv.py", "rewrite it all", false)
+        assert said.starts_with("refused by the gate: the hand's edit could not be applied") && said.contains("\"whole\": true")
+    }
+    let long = std.text.repeat("a line of a long file\n", 500)
+    provide { octo.body.Voice.Script([chat("no"), chat("still no")]), octo.body.Eyes.Memory([("big.md", long)]), octo.body.Grip.Fake, octo.body.Ledger.Quiet } {
+        assert !write("big.md", "rewrite it all", false).contains("whole")
     }
 }
 

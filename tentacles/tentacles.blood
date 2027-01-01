@@ -164,11 +164,92 @@ pub fn chosen(reply: str) -> str {
     ""
 }
 
-/// tentacle_act: one action on the desktop. An action written in its exact form goes straight to
-/// the gate; a wish in plain words is first turned into a form by the tentacle's model.
+/// tentacle_act: one action on the desktop, or a short plan of them. An action written in its
+/// exact form goes straight to the gate; a wish in plain words is first turned into a form by
+/// the tentacle's model. A plan is several exact actions, one per line.
 pub fn act(instruction: str) -> str needs { octo.body.Voice, octo.body.Desk, octo.body.Ledger } {
     let why = octo.body.Desk.ready()
     if !why.is_empty() { octo.body.Ledger.note("gate", "the desktop cannot be used: $why"); return "the desktop cannot be used: $why" }
+    if octo.reflex.is_plan(instruction) { return plan(octo.reflex.plan_steps(instruction)) }
+    one(instruction)
+}
+
+/// What a step came to, without the screen that follows it: the first line of what the gate
+/// or the desktop tool said.
+priv fn came_of(form: str, result: str) -> str {
+    let end = result.find(octo.reflex.SCREEN_NOW) ?? result.len()
+    let head: str = result[0..end].clone()
+    let rows = head.lines()
+    // A step that was carried out comes back as the action and, under it, what came of it.
+    if rows.len() >= 2 && rows[0].trim() == form.trim() { return octo.reflex.one_line(rows[1], 160) }
+    octo.reflex.one_line(head, 160)
+}
+
+/// A plan: steps the brain wrote in one go, because it could already see what they need.
+/// Each step goes through the same gate as a single action, in order, so the person is asked
+/// exactly as often as for single steps. The brain is not asked between them: that is what
+/// makes a plan quick. It stops, and the brain decides again, at the first step that
+///   - the gate or the desktop tool turns down,
+///   - was sent without the tool being able to say that anything changed, or
+///   - names a control the screen does not name at that moment.
+/// Only the first step may be looked for by sight; a later one never is.
+priv fn plan(steps: Vec<str>) -> str needs { octo.body.Voice, octo.body.Desk, octo.body.Ledger } {
+    let total = std.num.min(steps.len(), octo.reflex.PLAN_MAX)
+    let done: Vec<str> = []
+    // The line that says why the plan stopped early, and the first step that was not tried.
+    let stopped = ""
+    let next: u64 = total
+    let last = ""
+    // Steps that were sent without the desktop tool seeing a change (typed text, a key).
+    let unseen: u64 = 0
+    for i in 0..total {
+        let form: str = steps[i].clone()
+        if i > 0 {
+            let fresh: Option<str> = try octo.body.Desk.look()
+            let block = match fresh {
+                .Some(listing) => octo.reflex.plan_blocked(form, listing),
+                .None => "the screen could not be read before it",
+            }
+            if !block.is_empty() {
+                stopped = "It stopped before step ${i + 1}, which was not tried: $block."
+                next = i
+                octo.body.Ledger.note("gate", "step ${i + 1} of $total not tried: $block")
+                break
+            }
+        }
+        let came = if i == 0 { one(form) } else { by_name(form) }
+        let what = came_of(form, came)
+        if !octo.reflex.step_carried(form, came) && octo.reflex.wait_of(form) == 0 {
+            // Nothing was carried out before it: the brain gets the refusal as for a single step.
+            if i == 0 { return "$came\n${if steps.len() == 2 { "The other step of the plan was not tried." } else { "The other ${steps.len() - 1} steps of the plan were not tried." }}" }
+            stopped = "It stopped at step ${i + 1}: $form: $what"
+            next = i + 1
+            octo.body.Ledger.note("gate", "step ${i + 1} of $total: ${octo.reflex.one_line(what, 120)}")
+            break
+        }
+        done.push("$form: $what")
+        last = came.clone()
+        octo.body.Ledger.note("gate", "step ${i + 1} of $total · ${octo.reflex.one_line(form, 60)} · ${octo.reflex.one_line(what, 80)}")
+        // The desktop tool never confirms typed text or a key. That does not end the plan: the
+        // screen is read again before the next step, which is tried only when its control is
+        // still named there, and the brain is told which steps were sent without a confirmation.
+        if octo.reflex.step_unseen(came) { unseen += 1 }
+    }
+    if stopped.is_empty() && steps.len() > total { stopped = "A plan holds at most ${octo.reflex.PLAN_MAX} steps." }
+    let left: Vec<str> = []
+    for k in next..steps.len() { left.push(steps[k].clone()) }
+    let counted = octo.reflex.plan_report(steps.len(), done, stopped, left)
+    let report = if unseen == 0 { counted } else { "$counted\n${octo.reflex.plan_caution(unseen)}" }
+    // The screen as it is after the last step that was carried out.
+    let at: Option<u64> = try last.find(octo.reflex.SCREEN_NOW)
+    match at {
+        .Some(i) => "$report${last[i..]}",
+        .None => "$report\nThe screen could not be read after it: look with tentacle_see before the next action.",
+    }
+}
+
+/// One action on the desktop.
+priv fn one(instruction: str) -> str needs { octo.body.Voice, octo.body.Desk, octo.body.Ledger } {
     let wish: str = instruction.trim().clone()
     let forms = "Write the action yourself, in exactly one of these forms:\n${octo.reflex.ACTION_FORMS}"
     let form: str = if octo.reflex.exact_action(wish) {

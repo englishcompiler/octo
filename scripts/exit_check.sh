@@ -122,6 +122,20 @@ wait "$(cat "$work/cmd/pid")" 2>/dev/null || true
 i=0; while pgrep -f "sleep 3$p" >/dev/null 2>&1 && [ $i -lt 30 ]; do sleep 0.2; i=$((i+1)); done
 if pgrep -f "sleep 3$p" >/dev/null 2>&1; then bad "kill -9 during a command: the command is ended"; pkill -f "sleep 3$p" || true; else ok "kill -9 during a command: the command is ended"; fi
 
+echo "a bench that is cut off stops the servers its scenario started"
+port; conf benchcase "$p" "" "python3 $here/fake_server.py serve $p 30"
+mkdir -p "$work/benchcase/scn/one/files"
+printf 'task = "say hello"\n' > "$work/benchcase/scn/one/scenario.toml"
+printf 'hello\n' > "$work/benchcase/scn/one/files/a.txt"
+printf 'exit 0\n' > "$work/benchcase/scn/one/check.sh"
+( cd "$work/benchcase/proj" && exec env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$work/benchcase/home" "$octo" --config "$work/benchcase/octo.toml" bench "$work/benchcase/scn" --out "$work/benchcase/out" ) > "$work/benchcase/log" 2>&1 &
+echo $! > "$work/benchcase/pid"
+i=0; while [ $i -lt 60 ] && ! server "$p"; do sleep 0.25; i=$((i+1)); done
+still "$p" "the bench started the brain's server for its scenario"
+kill -KILL "$(cat "$work/benchcase/pid")" 2>/dev/null || true
+wait "$(cat "$work/benchcase/pid")" 2>/dev/null || true
+gone "$p" "kill -9 during a bench: the server is stopped" 10
+
 echo "an open microphone is closed with octo"
 port; mkdir -p "$work/earcase/say"
 printf 'while [ ! -s "$2/next" ]; do sleep 0.1; done\n' > "$work/earcase/rec.sh"

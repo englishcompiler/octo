@@ -19,11 +19,34 @@ pub fn machine() -> Machine needs { std.sys.Process } {
     } else {
         number(sh("awk '/MemTotal/{print $$2}' /proc/meminfo", 10)) / 1024
     }
+    // What follows is told to the person and used to say how much model fits; nothing is
+    // decided on it that a missing answer could break.
+    let chip = if mac { sh("sysctl -n machdep.cpu.brand_string", 10) } else { sh("awk -F: '/model name/{print $$2; exit}' /proc/cpuinfo", 10) }
+    let system = if mac { "macOS ${sh("sw_vers -productVersion", 10)}" } else { sh(". /etc/os-release 2>/dev/null && printf '%s' \"$$PRETTY_NAME\"", 10) }
+    // Swap in use, in MB: "total = 4096.00M  used = 2665.75M  free = …" on macOS.
+    let swap_mb = if mac {
+        number(sh("sysctl -n vm.swapusage | sed -n 's/.*used = \\([0-9]*\\).*/\\1/p'", 10))
+    } else {
+        number(sh("awk '/SwapTotal/{t=$$2} /SwapFree/{f=$$2} END{print int((t-f)/1024)}' /proc/meminfo", 10))
+    }
+    let batt = if mac { sh("pmset -g batt", 10) } else { sh("cat /sys/class/power_supply/BAT*/status /sys/class/power_supply/BAT*/capacity 2>/dev/null", 10) }
     Machine {
         os: if mac { "macos" } else { "linux" },
         arch: sh("uname -m", 10),
         ram_mb,
         disk_free_mb: number(sh("df -Pk \"$$HOME\" 2>/dev/null | tail -1 | awk '{print $$4}'", 10)) / 1024,
+        chip: octo.reflex.one_line(chip, 60),
+        cores: number(if mac { sh("sysctl -n hw.ncpu", 10) } else { sh("nproc", 10) }),
+        fast_cores: if mac { number(sh("sysctl -n hw.perflevel0.physicalcpu 2>/dev/null", 10)) } else { 0 },
+        system: octo.reflex.one_line(system, 60),
+        free_percent: if mac {
+            number(sh("memory_pressure | awk '/free percentage/{gsub(\"%\",\"\",$$NF); print $$NF}'", 20))
+        } else {
+            number(sh("awk '/MemTotal/{t=$$2} /MemAvailable/{a=$$2} END{if (t>0) print int(a*100/t)}' /proc/meminfo", 10))
+        },
+        swap_mb,
+        power: power_of(batt),
+        charge: charge_of(batt),
     }
 }
 
@@ -33,7 +56,14 @@ pub fn runtimes() -> Vec<Runtime> needs { std.sys.Process } {
         let prog = program(kind)
         let installed = !sh("command -v $prog", 10).is_empty()
         // LM Studio's command starts its background service whenever it runs, so it is not asked for a version.
-        let version = if installed && kind != "lmstudio" { octo.reflex.one_line(sh("$prog --version 2>/dev/null | head -1", 20), 40) } else { "" }
+        // llama.cpp's server says its version on the other stream, after the word "version:".
+        let version = if !installed || kind == "lmstudio" {
+            ""
+        } else if kind == "llamacpp" {
+            octo.reflex.one_line(sh("$prog --version 2>&1 | sed -n 's/^version: *//p' | head -1 | cut -d' ' -f1", 20), 40)
+        } else {
+            octo.reflex.one_line(sh("$prog --version 2>/dev/null | head -1", 20), 40)
+        }
         out.push(Runtime { kind: kind.clone(), installed, version })
     }
     out
@@ -53,6 +83,29 @@ pub fn disk_models(rts: Vec<Runtime>) -> Vec<Found> needs { std.sys.Process } {
         for row in listing.lines() {
             if gguf_found(row) is .Some(f) {
                 if f.size_mb >= 200 && !out.any({ o => o.id == f.id }) { out.push(f) }
+            }
+        }
+    }
+    if has(rts, "llamacpp") {
+        // Weights octo was given for llama.cpp live in octo's own folder. A GGUF file in the
+        // Hugging Face cache is listed here only when Splash is not there to serve it.
+        let own = "D=\"$${XDG_DATA_HOME:-$$HOME/.local/share}/octo/models\""
+        let rows = sh("$own; for f in \"$$D\"/*.gguf; do [ -e \"$$f\" ] && printf '%s\\t%s\\n' \"$$(du -skL \"$$f\" | cut -f1)\" \"$$f\"; done", 60)
+        for row in rows.lines() {
+            if file_found(row) is .Some(f) {
+                if f.size_mb >= 200 && !out.any({ o => o.id == f.id }) { out.push(f) }
+            }
+        }
+        if !has(rts, "splash") {
+            let cache = "H=\"$${HF_HUB_CACHE:-$${HF_HOME:-$$HOME/.cache/huggingface}/hub}\""
+            let listing = sh("$cache; for f in \"$$H\"/models--*/snapshots/*/*.gguf; do [ -e \"$$f\" ] && printf '%s\\t%s\\t%s\\n' \"$$(du -skL \"$$f\" | cut -f1)\" \"$${f#$$H/}\" \"$$f\"; done", 120)
+            for row in listing.lines() {
+                let cols = row.split("\t")
+                if cols.len() == 3 {
+                    if gguf_found("${cols[0]}\t${cols[1]}") is .Some(f) {
+                        if f.size_mb >= 200 && !out.any({ o => o.id == f.id }) { out.push(Found { kind: "llamacpp", id: f.id.clone(), size_mb: f.size_mb, path: cols[2].clone() }) }
+                    }
+                }
             }
         }
     }
@@ -110,7 +163,7 @@ pub struct Served {
 pub fn serving() -> Vec<Served> needs { http.Client } {
     let out: Vec<Served> = []
     let quick = http.RequestOptions { timeout: .Some(http.ClientTimeout { connect_ms: 700, headers_ms: 2500, total_ms: 2500, idle_ms: 2500 }) }
-    for port in [8000u64, 8001, 8080, 1234, 11434] {
+    for port in [8000u64, 8001, 8002, 8080, 1234, 11434] {
         let url = "http://127.0.0.1:$port/v1"
         if (try http.Client.get("$url/models", quick)) is .Ok(resp) {
             let body = std.text.from_utf8_lossy(resp.bytes())

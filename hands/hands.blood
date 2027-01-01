@@ -4,6 +4,10 @@ namespace octo.hands
 
 const WRITE_SYSTEM: str = "You edit one file. Reply ONLY with edit blocks in exactly this format:\n<<<<<<< SEARCH\n(lines copied exactly from the file)\n=======\n(the lines that replace them)\n>>>>>>> REPLACE\nKeep each SEARCH short: the lines that change plus one line around them, copied exactly with their indentation. Change only what the instruction asks. No explanations."
 const CREATE_SYSTEM: str = "You write one new file. Reply ONLY with the complete content of the file inside one code fence (three backticks before and after). No explanations."
+const REWRITE_SYSTEM: str = "You write one file anew. You are shown what it holds now, for reference only: it is replaced completely. Reply ONLY with the complete new content of the file inside one code fence (three backticks before and after). No explanations."
+/// The longest file a hand writes anew in one go. A hand's reply has room for about this much;
+/// a longer file written whole would come back with its end missing.
+const WHOLE_MAX: u64 = 8000
 const RUN_SYSTEM: str = "You operate a project. You choose exactly one command. Reply with JSON only, no other text."
 
 priv fn q(s: str) -> str { octo.reflex.q(s) }
@@ -40,7 +44,8 @@ priv fn Job.say(mut j: Job, user: str) -> Option<str> needs { octo.body.Voice, o
 
 /// hand_write: change one file according to an instruction. The hand proposes edit blocks; the gate
 /// behind `Grip.write` decides whether the change stays.
-pub fn write(path: str, instruction: str) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Ledger } {
+/// `whole` asks for an existing file to be written anew instead of changed line by line.
+pub fn write(path: str, instruction: str, whole: bool) -> str needs { octo.body.Voice, octo.body.Eyes, octo.body.Grip, octo.body.Ledger } {
     octo.body.Grip.may_write(path) catch {
         octo.body.Refused { why } => return "refused by the gate: $why.",
     }
@@ -52,6 +57,7 @@ pub fn write(path: str, instruction: str) -> str needs { octo.body.Voice, octo.b
             return "cannot open $path: $why\nfiles in project:\n${std.text.join(octo.legs.file_list(), "\n")}"
         },
     }
+    if whole { return rewrite(path, old, instruction) }
     let job = Job.new(.HandWrite, WRITE_SYSTEM, 3000)
     let fence = "```"
     let first = job.say("File: $path\n$fence\n$old$fence\n\nInstruction: $instruction") ?? return "the hand failed. Try again."
@@ -63,12 +69,36 @@ pub fn write(path: str, instruction: str) -> str needs { octo.body.Voice, octo.b
             octo.body.Ledger.fallback("hand_write_retry")
             let again = job.say("That could not be applied: ${e.why}\nSend the edit blocks again, copying the SEARCH lines exactly from the file.") ?? return "the hand failed. Try again."
             octo.reflex.apply_blocks(old, again) catch {
-                octo.reflex.BadEdit { why } => return "refused by the gate: the hand's edit could not be applied (${octo.reflex.clip(why, 300)}). Nothing was changed.",
+                octo.reflex.BadEdit { why } => {
+                    // A brain that wants the file replaced has a way to say so, and is told it
+                    // here: without it, it asks for the same impossible edit again and again.
+                    let way = if old.len() <= WHOLE_MAX { " If all of $path should be replaced, call hand_write again with \"whole\": true and say everything the file must contain." } else { "" }
+                    return "refused by the gate: the hand's edit could not be applied (${octo.reflex.clip(why, 300)}). Nothing was changed.$way"
+                },
             }
         },
     }
     if new == old { return "the hand changed nothing. Give a more exact instruction: name the function and the exact change." }
     let change = octo.body.Grip.write(path, new) catch {
+        octo.body.Refused { why } => return "refused by the gate: $why. Nothing was changed.",
+    }
+    change.text.clone()
+}
+
+/// hand_write with `whole`: the hand writes an existing, short file anew from the instruction.
+/// The gate decides as for any change: the person is shown what goes and what comes, the
+/// checks run, and a change that makes things worse is undone.
+priv fn rewrite(path: str, old: str, instruction: str) -> str needs { octo.body.Voice, octo.body.Grip, octo.body.Ledger } {
+    if old.len() > WHOLE_MAX {
+        return "not rewritten: $path has ${old.lines().len()} lines, too long to be written anew in one go without losing its end. Change it in parts: call hand_write without whole and name the lines to change."
+    }
+    let job = Job.new(.HandWrite, REWRITE_SYSTEM, 3000)
+    let fence = "```"
+    let reply = job.say("File: $path\nWhat it holds now (for reference only, all of it is replaced):\n$fence\n$old$fence\n\nWhat the new file must contain:\n$instruction") ?? return "the hand failed. Try again."
+    let text = octo.reflex.fenced(reply)
+    if text.trim().is_empty() { return "the hand wrote nothing. Say exactly what the file must contain." }
+    if text == old { return "the hand changed nothing: the file it wrote is the file as it was. Say what must be different." }
+    let change = octo.body.Grip.write(path, text) catch {
         octo.body.Refused { why } => return "refused by the gate: $why. Nothing was changed.",
     }
     change.text.clone()

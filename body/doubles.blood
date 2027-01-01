@@ -135,6 +135,33 @@ pub layer Ledger.Quiet: Ledger {
     }
 }
 
+pub struct NotesState {
+    notes: Vec<str> = []
+}
+
+/// A ledger that keeps its notes in the order they were written, as "who: text".
+pub layer Ledger.Kept: Ledger, LedgerCtrl {
+    let st: std.sync.Mutex<NotesState> = std.sync.Mutex.new<NotesState>(NotesState {})
+
+    fn note(who: str, text: str) {
+        std.sync.Mutex.with<NotesState, ()>(st, |mut s: NotesState| -> () { s.notes.push("$who: $text") })
+    }
+    fn fallback(what: str) {
+        let _ = what
+    }
+    fn spent(who: str, ms: u64, tokens_in: u64, tokens_out: u64) {
+        let _ = who
+        let _ = ms + tokens_in + tokens_out
+    }
+    fn notes() -> Vec<str> {
+        std.sync.Mutex.with<NotesState, Vec<str>>(st, |mut s: NotesState| -> Vec<str> { s.notes.clone() })
+    }
+}
+
+pub service LedgerCtrl {
+    fn notes() -> Vec<str>;
+}
+
 pub struct AnswersState {
     answers: Vec<str>
     next: u64 = 0
@@ -272,7 +299,8 @@ pub struct FakeDeskState {
 }
 
 /// A desktop for tests: one fixed screen, a record of what was done to it, and a person who
-/// refuses anything that mentions "Erase".
+/// refuses anything that mentions "Erase". Like the real desktop tool it confirms a click and
+/// cannot confirm typed text: that is answered as sent, with no change seen.
 pub layer Desk.Fake(screen: str): Desk, FakeDeskCtrl {
     let st: std.sync.Mutex<FakeDeskState> = fake_desk_new()
 
@@ -281,6 +309,7 @@ pub layer Desk.Fake(screen: str): Desk, FakeDeskCtrl {
     fn act(action: str) -> str fails { Refused } {
         if action.contains("Erase") { fail Refused { why: "the person said no" } }
         std.sync.Mutex.with<FakeDeskState, ()>(st, |mut s: FakeDeskState| -> () { s.acts.push(action.clone()) })
+        if action.starts_with("type ") { return "sent. The desktop tool could not see whether anything changed (No confirmed target change): look before relying on it." }
         "done"
     }
     fn picture() -> str fails { Refused } {

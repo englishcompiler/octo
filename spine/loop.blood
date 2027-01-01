@@ -14,6 +14,9 @@ pub struct Plan {
     has_tests: bool = true
     /// How many bytes of conversation the brain's window holds.
     budget_bytes: u64 = 90_000
+    /// How many rounds of `turns` a task may take. A further round is given only while the
+    /// work moves: the round before it kept an edit or carried out a step on the desktop.
+    rounds: u64 = 1
 }
 
 /// How a task ended.
@@ -39,6 +42,19 @@ pub struct Outcome {
     writes: u64 = 0
     /// Actions on the desktop.
     acts: u64 = 0
+    /// Calls for a step on the desktop, carried out or not.
+    tried: u64 = 0
+    /// Steps that changed something and stayed: an edit the gate kept, a step on the desktop
+    /// that was carried out. A round of work without one has not moved the task on.
+    progress: u64 = 0
+    /// The turns ran out before the brain finished.
+    out_of_turns: bool = false
+    /// The brain's model could not be reached.
+    quiet: bool = false
+    /// How many rounds of turns the task took.
+    rounds: u64 = 1
+    /// A round changed nothing that stayed, so no further round was given.
+    stalled: bool = false
 }
 
 priv struct Seen {
@@ -83,7 +99,7 @@ priv fn limb(c: octo.brain.Call, mut reach: octo.legs.Reach) -> str needs { octo
     if c.name == "leg_find" { return octo.legs.find(c.arg("what"), reach) }
     if c.name == "leg_read" { return octo.legs.read(c.arg("path"), c.arg("question"), c.arg("lines"), mut reach) }
     if c.name == "hand_run" { return octo.hands.run(c.arg("goal")) }
-    if c.name == "hand_write" { return octo.hands.write(c.arg("path"), c.arg("instruction")) }
+    if c.name == "hand_write" { return octo.hands.write(c.arg("path"), c.arg("instruction"), octo.reflex.truthy(c.arg("whole"))) }
     "no such limb: ${c.name}"
 }
 
@@ -99,7 +115,26 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
     // The controls that were looked for by sight in the app in front and not found.
     let missed: Vec<str> = []
     let shed_told = false
-    for turn in 1..=plan.turns {
+    // A brain that does not answer is asked once more: its server may have been restarting.
+    let asked_again = false
+    // What had moved when the round began.
+    let moved_before: u64 = 0
+    let all_rounds = std.num.max(plan.rounds, 1)
+    for turn in 1..=(plan.turns * all_rounds) {
+        if turn > 1 && (turn - 1) % plan.turns == 0 {
+            // The turns of a round are used up and the task is not finished. It goes on only
+            // while it moves: a round that changed nothing that stayed would be followed by
+            // another one like it.
+            if out.progress == moved_before {
+                out.stalled = true
+                out.text = "stopped by the spine: ${plan.turns} turns went by without a change that stayed, so no further round was started"
+                break
+            }
+            moved_before = out.progress
+            out.rounds = (turn - 1) / plan.turns + 1
+            octo.body.Ledger.note("spine", "round ${out.rounds} of $all_rounds: the work is moving, so it goes on")
+            mind.nudge("You have used ${turn - 1} turns and the task is not finished. Because your last turns changed something that stayed, you have ${plan.turns} more. Do not start over: go on from what is done.")
+        }
         let room = enough_memory(plan.min_free, shed_told)
         shed_told = room.1
         if !room.0 {
@@ -121,6 +156,12 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
         let step = match try mind.next() {
             .Ok(t) => t,
             .Err(e) => {
+                if !asked_again && !Halt.wanted() {
+                    asked_again = true
+                    octo.body.Ledger.note("spine", "the brain did not answer (${octo.reflex.one_line(e.why, 100)}): asking it once more")
+                    continue
+                }
+                out.quiet = true
                 out.text = "the brain went quiet: ${e.why}"
                 break
             },
@@ -131,11 +172,12 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
             octo.body.Ledger.note("brain", "NO LIMB CALL: ${octo.reflex.one_line(step.said, 80)}")
             mind.hear("You must call a limb.")
         } else {
-            let names: Vec<str> = []
-            for c in step.calls { names.push("${c.name} ${octo.reflex.one_line(c.args, 400)}") }
-            octo.body.Ledger.note("brain", "turn $turn -> ${std.text.join(names, " ; ")}")
             let wrote = false
             for c in step.calls {
+                // One note a call, written as that call starts. A brain may ask for several
+                // steps in one turn: on the screen and in the record each step's result then
+                // stands under its own row, and not under the last row of the turn.
+                octo.body.Ledger.note("brain", "turn $turn -> ${c.name} ${octo.reflex.one_line(c.args, 400)}")
                 let key = "${c.name} ${c.args} ${out.writes}"
                 let result = if c.name == "answer" && unlooked && !sent_to_look {
                     // What a step did on the desktop is known only from the screen. An answer
@@ -169,7 +211,6 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                 } else if c.name == "tentacle_act" {
                     // An action is never repeated from memory, and it counts as doing something.
                     wrote = true
-                    out.acts += 1
                     let wanted = std.text.lower(octo.reflex.click_target(c.arg("action")))
                     let misses: u64 = 0
                     for m in missed {
@@ -181,6 +222,13 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                         "nothing was clicked, and it was not looked for again: \"${octo.reflex.click_target(c.arg("action"))}\" was looked for by sight $misses times in this window and not found. Take another way (if the app takes the keyboard, press the key: press 0), or answer and say what could not be done."
                     } else {
                         let came = limb(c, mut reach)
+                        // What counts is what was carried out: a plan for the steps it got
+                        // through, a single action for one, a refused or missed step for none.
+                        let carried = octo.reflex.plan_carried(came)
+                        let did: u64 = if carried > 0 { carried } else if octo.reflex.step_carried(c.arg("action"), came) { 1 } else { 0 }
+                        out.acts += did
+                        out.tried += 1
+                        if did > 0 { out.progress += 1 }
                         if came.starts_with("nothing was clicked") && !wanted.is_empty() { missed.push(wanted) }
                         // Another app or page: what could not be found there says nothing here.
                         let verb = std.text.lower(c.arg("action").trim())
@@ -208,11 +256,17 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                 if result.starts_with("refused by") || result.starts_with("UNDONE") || result.starts_with("not done") || result.starts_with("nothing was clicked") {
                     octo.body.Ledger.note("gate", octo.reflex.one_line(result, 150))
                 } else if c.name == "hand_write" && (result.starts_with("changed ") || result.starts_with("created ")) {
+                    out.progress += 1
                     octo.body.Ledger.note("gate", "kept: ${octo.reflex.one_line(octo.reflex.kept_line(result), 140)}")
                 } else if c.name == "tentacle_act" {
-                    // What came of a step on the desktop is shown too: done, or only sent.
+                    // What came of a step on the desktop is shown too: done, or only sent. A
+                    // plan has shown each of its steps as it went.
                     let rows = result.lines()
-                    if rows.len() >= 2 { octo.body.Ledger.note("gate", octo.reflex.one_line(rows[1], 150)) }
+                    if rows.len() >= 2 && octo.reflex.plan_carried(result) == 0 { octo.body.Ledger.note("gate", octo.reflex.one_line(rows[1], 150)) }
+                } else {
+                    // What a look or a run came to, in a few words, for the row under the call.
+                    let came = octo.reflex.outcome(c.name, result)
+                    if !came.is_empty() { octo.body.Ledger.note(c.name, "RESULT $came") }
                 }
                 if c.name == "tentacle_see" || result.contains(octo.reflex.SCREEN_NOW) {
                     mind.see(c.id, octo.reflex.clip(result, 7000))
@@ -223,9 +277,10 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
             if out.done { break }
             // The brain tends to keep looking: after six look-only turns the spine tells it to act.
             streak = if wrote { 0 } else { streak + 1 }
-            let left = plan.turns - turn
+            // The turns left in this round.
+            let left = ((turn - 1) / plan.turns + 1) * plan.turns - turn
             let failing = octo.body.Grip.failing() > 0
-            let stuck = failing || (out.writes == 0 && out.acts == 0)
+            let stuck = failing || (out.writes == 0 && out.tried == 0)
             if stuck && (streak >= 6 || left == 3) {
                 out.nudges += 1
                 streak = 0
@@ -241,6 +296,10 @@ pub fn run(plan: Plan, mut mind: octo.brain.Mind, mut reach: octo.legs.Reach) ->
                 break
             }
         }
+    }
+    if !out.done && out.text == "ran out of turns" {
+        out.out_of_turns = true
+        if all_rounds > 1 { out.text = "ran out of turns: all $all_rounds rounds of ${plan.turns} are used up" }
     }
     out
 }

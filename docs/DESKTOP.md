@@ -85,6 +85,41 @@ nothing is read and nothing is done. The built-in way of opening an app is for m
 give your own command as `open = "..."` under `[desk]`, with `{app}` where the name goes; octo
 then cannot check whose window is in front, so it takes no pictures.
 
+### Plans: several steps in one go
+
+A brain that already sees what a few steps need can ask for them together, one exact action a
+line, six at most:
+
+```
+click "Address and search bar"
+type "flights to Vietnam" into "Address and search bar"
+press Enter
+```
+
+octo carries them out in order **without asking the brain in between**, which is what makes a
+plan quick: a brain's turn costs seconds, a step does not. Nothing else changes.
+
+- **Every step passes the same gate as a single action.** In `ask` mode each step is asked
+  about; in `auto` mode a serious step still waits for your yes.
+- **A plan stops, and the brain decides again from the screen as it is then**, at the first
+  step that is refused, that the desktop tool does not carry out, or that names a control the
+  screen does not name at that moment. What was done stays done; the rest is not tried.
+- **Before every later step octo reads the screen again itself.** The desktop tool can confirm
+  a click, and cannot confirm typed text or a key. Such a step does not end the plan (or every
+  plan would end at its first typed word): the next step is tried only if the fresh screen
+  still names its control, and the brain is told how many steps went unconfirmed, with the
+  screen as it is after the last one.
+- **Only the first step may be looked for by sight.** A later step is never looked for in a
+  picture and nothing is guessed.
+- **Lines that are not all exact actions are not a plan.** They are one wish, as before.
+
+The idea is from Alibaba's SkyCUA, a computer-use model that keeps a fast path for actions and
+spends its slower reasoning only where it is unsure, handing its short plan to the fast
+actions that follow. SkyCUA itself needs a Linux machine with an NVIDIA card and 57 GB of
+weights; octo takes the idea and keeps its own gate. The same twelve harmful steps that
+[`scripts/hijack_check.sh`](../scripts/hijack_check.sh) tries one by one are tried again
+written as plans.
+
 ### Auto mode: what is asked and what is not
 
 In `ask` mode you say yes to every action. In `auto` mode (`/mode auto`, or Shift+Tab) octo

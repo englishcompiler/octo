@@ -194,3 +194,105 @@ pub fn condense_tests(code: u64, out: str) -> octo.body.Tests {
     let what = if known.len() > 0 && built { "the tests fail" } else { "the tests could not run" }
     octo.body.Tests { ran: 0, failing: [label], text: "$what (exit code $code):\n${tail(out, 12)}" }
 }
+
+/// The whole number at the start of `s` (after blanks), or 0.
+priv fn lead_number(s: str) -> u64 {
+    let t: str = s.trim().clone()
+    let end: u64 = 0
+    while end < t.len() && t.byte(end) >= '0' && t.byte(end) <= '9' { end += 1 }
+    std.num.parse_u64(t[0..end]) ?? 0
+}
+
+/// A row without the colon that ends it.
+priv fn no_colon(row: str) -> str {
+    let t: str = row.trim().clone()
+    if t.ends_with(":") { t[0..t.len() - 1].clone() } else { t }
+}
+
+priv fn count_of(n: u64, one: str, many: str) -> str {
+    "$n ${if n == 1 { one } else { many }}"
+}
+
+/// What came of a limb's call, in a few words, for the row under it on the screen: how many
+/// tests fail, how many matches a search found, which lines were read, how much of the screen
+/// came back. Empty when there is nothing short to say (what the gate decides has its own row).
+pub fn outcome(name: str, result: str) -> str {
+    let rows = result.lines()
+    if rows.len() == 0 { return "" }
+    let first: str = rows[0].trim().clone()
+    if name == "hand_run" {
+        if !first.starts_with("ran: ") { return octo.reflex.one_line(first, 110) }
+        if rows.len() < 2 { return "" }
+        let second: str = rows[1].trim().clone()
+        if !second.starts_with("exit code: ") { return octo.reflex.one_line(no_colon(second), 110) }
+        // A command: its exit code and how much it printed.
+        let printed: u64 = 0
+        let seen_output = false
+        for r in rows {
+            if seen_output && !r.trim().is_empty() { printed += 1 }
+            if !seen_output && r.starts_with("output") && r.trim().ends_with(":") { seen_output = true }
+        }
+        let code = lead_number(second[11..])
+        let timed = second.contains("timed out")
+        return "${if timed { "timed out" } else { "exit code $code" }} · ${if printed == 0 { "no output" } else { count_of(printed, "line", "lines") }}"
+    }
+    if name == "leg_find" {
+        let matches: u64 = 0
+        let files: Vec<str> = []
+        let defined: u64 = 0
+        for r in rows {
+            if r == "files in project:" { break }
+            if r.starts_with("'") && r.contains("' is defined at ") { defined += 1 }
+            let at: Option<u64> = try r.find("': ")
+            if r.starts_with("'") && at is .Some(i) && !r.contains("' is defined at ") { matches += lead_number(r[i + 3..]) }
+            // A hit is shown as "  path:line: text".
+            if r.starts_with("  ") && !r.trim().starts_with("...") {
+                let hit: str = r.trim().clone()
+                let file: str = hit[0..(hit.find(":") ?? hit.len())].clone()
+                if !file.is_empty() && !files.contains(file) { files.push(file) }
+            }
+        }
+        if matches == 0 && defined == 0 { return "no match" }
+        let parts: Vec<str> = []
+        if matches > 0 { parts.push("${count_of(matches, "match", "matches")}${if files.len() > 0 { " in ${count_of(files.len(), "file", "files")}" } else { "" }}") }
+        if defined > 0 { parts.push(count_of(defined, "definition", "definitions")) }
+        return std.text.join(parts, " · ")
+    }
+    if name == "leg_read" {
+        if !first.starts_with("file: ") { return octo.reflex.one_line(first, 110) }
+        // "file: PATH (N lines)"
+        let open = std.text.rfind(first, "(") ?? first.len()
+        let total = if open < first.len() { lead_number(first[open + 1..]) } else { 0 }
+        if rows.len() < 2 { return "" }
+        let second: str = rows[1].trim().clone()
+        if second.starts_with("lines ") {
+            let span: str = second[6..(second.find(" as ") ?? second.len())].clone()
+            return "lines $span of $total"
+        }
+        if second == "whole file:" { return "the whole file, ${count_of(total, "line", "lines")}" }
+        if second.starts_with("the first 400 lines") { return "the first 400 of $total lines" }
+        if second.starts_with("no question was given") { return "the outline of its $total lines" }
+        // A leg's model pointed at lines: how many are shown.
+        let shown: u64 = 0
+        let counting = false
+        for r in rows {
+            if counting && !r.trim().is_empty() && r.trim() != "(none)" { shown += 1 }
+            if r.starts_with("the lines it pointed at") { counting = true }
+        }
+        return "${count_of(shown, "line", "lines")} of $total"
+    }
+    if name == "tentacle_see" {
+        // A desktop that cannot be used has been said by the gate.
+        if first.starts_with("the desktop") { return "" }
+        if !first.starts_with("the screen, as text") { return octo.reflex.one_line(first, 110) }
+        let lines: u64 = 0
+        for i in 1..rows.len() {
+            if rows[i].trim().is_empty() { break }
+            lines += 1
+        }
+        let seen = if first.contains(" match your question") { "the ${count_of(lines, "line", "lines")} of the screen that match" } else { "${count_of(lines, "line", "lines")} of the screen" }
+        return if result.contains("What the seeing tentacle reads in a picture") { "$seen, and a picture of the window" } else { seen }
+    }
+    ""
+}
+

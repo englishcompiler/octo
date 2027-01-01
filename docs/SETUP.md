@@ -41,6 +41,33 @@ To remove octo: delete `~/.local/bin/octo`, `~/.config/octo` (the config),
 plus `~/.local/bin/deskdive` and `~/.local/bin/tinyasr-cli` if you installed computer use or
 voice. Models belong to their runtimes and stay where those keep them.
 
+### Coming from 0.8.0
+
+Nothing you have set up changes, and no setting has to be touched.
+
+- **The screen says less, and says it once.** A step is one row and its result one row; a
+  task closes in a row or two. `/last` shows the long record that used to follow every task.
+- **On the desktop the brain can plan a few steps at once.** Up to six exact actions in one
+  go, each through the same gate as a single step. See
+  [Plans](DESKTOP.md#plans-several-steps-in-one-go).
+- **A short file can be written anew.** A hand changes a file line by line; the brain can now
+  also ask for a short one (a report, a config, a file an edit left in a mess) to be replaced
+  in full. You are shown what goes and what comes, as for any change.
+- **Auto mode goes on while the work moves.** A task that uses up its turns gets another
+  round of them, three at most (`[limits] rounds`), as long as the round before kept an edit
+  or carried out a step on the desktop.
+- **Auto mode asks about a command it has no rule for**, where it used to refuse it, when you
+  are there to be asked: in the chat, or when octo's input is a terminal. Run from a script, a
+  pipe or another program it does not ask, so that it can never sit waiting for an answer: the
+  command is not run and the brain is told why, as before. `octo bench` asks nobody anything.
+  Read-only mode and the deny list are still a no without a question.
+- **`/system` and `/combos` are new**: what this machine is, and which bodies it can run for
+  which kind of work. See [Bodies for kinds of work](#bodies-for-kinds-of-work).
+- **llama.cpp is a runtime octo can start**, for weights files you put in octo's own models
+  folder.
+- **A bench that is cut off stops its servers.** In 0.8.0 `octo bench` was the one command
+  that could leave a model server running when it was killed.
+
 ### Coming from 0.7.0
 
 Nothing you have set up changes. What changes is the end of a session:
@@ -144,7 +171,7 @@ Saying yes runs `octo setup` (which is also a command of its own, and `/setup` i
 It looks at the machine and writes `~/.config/octo/octo.toml`. It:
 
 1. reads the memory and free disk;
-2. finds the model runtimes that are installed (Splash, Fermion, apfel, Ollama, LM Studio);
+2. finds the model runtimes that are installed (Splash, Fermion, llama.cpp, apfel, Ollama, LM Studio);
 3. finds the models already on disk, with their real sizes, and the servers already answering;
 4. proposes a body from the models that fit the memory, and says why it chose each;
 5. asks **one question**: build this body?
@@ -188,10 +215,39 @@ has two heavy models loaded at once. `/models` shows the table for your machine.
 |---|---|---|---|
 | Splash | GGUF and MLX models from Hugging Face | yes; it can free memory without stopping | yes |
 | Fermion | the Neutrino models | yes | yes |
+| llama.cpp | a GGUF weights file in octo's own models folder (`~/.local/share/octo/models/`), or every GGUF model on disk when Splash is not installed | yes; octo stops its server to free the memory | yes, with two models |
 | apfel | the small model built into macOS 26 | yes | yes |
 | Ollama | models pulled with `ollama pull` | yes | **no**: written from its documentation |
 | LM Studio | models downloaded in LM Studio | no: start its server yourself | **no** |
 | anything else | any server with an OpenAI-style `/v1/chat/completions` | no: setup finds it if it is answering on port 8000, 8001, 8080, 1234 or 11434 | |
+
+### Bodies for kinds of work
+
+One body is not the best for everything. On a 16 GB laptop two large models cannot stay in
+memory together, so a second model in the hands makes every change of hands wait for a load;
+there, one model in every slot did the most work in the least time
+([the runs](MEASURED.md#which-models-for-which-work-090)). With more memory, or a second model
+that writes better than the brain, two are worth it. So octo works out, from the models on this
+machine and its memory, which bodies it can run:
+
+| Body | What it is | For |
+|---|---|---|
+| `solo` | the best brain in every slot | most work: code, questions, everyday use. Nothing takes turns in memory, so nothing waits for a load |
+| `steady` | the best brain, and a second model in the hands | when a second model writes better than the brain: one plans, the other writes |
+| `desktop` | the best brain that fits beside the eye | computer use |
+| `light` | the smallest model that can hold a conversation | while other apps need the memory |
+
+| In the chat | From the shell | What it does |
+|---|---|---|
+| `/system` | `octo system` | The machine as octo sees it: chip, cores, memory free now, swap, disk, power, how much model fits right now, the runtimes, and the body in use. |
+| `/combos` | `octo combos` | Each body this machine can run, with its models, the memory it needs at once, and which one octo suggests now and why. |
+| `/combo NAME` | | Use that body for this chat. The machine's config is not touched. |
+| | `octo setup --combo NAME` | Write that body into the machine's config (after the same question and test as any setup). |
+
+The figures beside a model (tasks passed, tokens a second) are from this project's own task
+suite on one 16 GB laptop, and only for models that were run there; see
+[Measured](MEASURED.md#which-models-for-which-work-090). A model with no figure has not been
+run, which says nothing against it.
 
 **You do not have to start anything, or stop anything.** A chat starts the brain's server when
 it opens and the other models when their limbs work, and stops them all when it ends. A single

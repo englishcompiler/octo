@@ -12,6 +12,19 @@ priv fn calls(name: str, args: str) -> str {
     "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":${octo.reflex.q(name)},\"arguments\":${octo.reflex.q(args)}}}]}}]}"
 }
 
+/// A brain reply that calls two limbs in one turn.
+priv fn calls_two(name: str, args: str, name2: str, args2: str) -> str {
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":${octo.reflex.q(name)},\"arguments\":${octo.reflex.q(args)}}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":${octo.reflex.q(name2)},\"arguments\":${octo.reflex.q(args2)}}}]}}]}"
+}
+
+/// Where the first note that starts with `want` stands, or 999.
+priv fn note_at(notes: Vec<str>, want: str) -> u64 {
+    for i in 0..notes.len() {
+        if notes[i].starts_with(want) { return i }
+    }
+    999
+}
+
 priv fn times(reply: str, n: u64) -> Vec<str> {
     let out: Vec<str> = []
     for _ in 0..n { out.push(reply.clone()) }
@@ -80,6 +93,27 @@ test "a whole task: look, read, fix, and a finish the gate agrees with" {
         assert asked.len() == 5
         assert asked[1].contains("1 of 4 tests fail") && asked[3].starts_with("hand_write: ")
         assert asked[2].contains("   3: def available(stock, sku):")
+    }
+}
+
+test "two steps asked for in one turn: each is noted as it starts, so its result stands under it" {
+    let script: Vec<str> = [
+        calls_two("hand_run", "{\"goal\":\"run the tests\"}", "leg_read", "{\"path\":\"inv.py\",\"lines\":\"3-4\"}"),
+        calls("answer", "{\"text\":\"looked\"}"),
+    ]
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("inv.py", SRC)]), octo.body.Grip.Fake, octo.body.Ledger.Kept, octo.body.Vitals.Calm, octo.body.Desk.Off, Halt.Never } {
+        let mind = octo.brain.Mind.new("you are the brain", "what fails?")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan { has_tests: false }, mut mind, mut reach)
+        assert out.answered && out.turns == 2
+        let notes = octo.body.LedgerCtrl.notes()
+        let run_row = note_at(notes, "brain: turn 1 -> hand_run ")
+        let run_came = note_at(notes, "hand_run: RESULT ")
+        let read_row = note_at(notes, "brain: turn 1 -> leg_read ")
+        let read_came = note_at(notes, "leg_read: RESULT ")
+        assert run_row < run_came && run_came < read_row && read_row < read_came && read_came < 999
+        // One row a call: no note lists both.
+        assert !notes.any({ n => n.contains(" ; ") })
     }
 }
 
@@ -267,3 +301,54 @@ test "a control the eye could not find twice is not looked for a third time" {
     }
 }
 
+/// A pretend app with five buttons, for work that moves one step a turn.
+priv const FIVE: str = "app \"com.example.pad\"\n[0] window \"Pad\"\n  [1] button \"One\"\n  [2] button \"Two\"\n  [3] button \"Three\"\n  [4] button \"Four\"\n  [5] button \"Five\""
+
+priv fn press(name: str) -> str {
+    calls("tentacle_act", "{\"action\":\"click \\\"$name\\\"\"}")
+}
+
+test "a task that uses up its turns goes on for another round while the work moves" {
+    let script: Vec<str> = [press("One"), press("Two"), press("Three"), press("Four"), press("Five"), calls("answer", "{\"text\":\"All five pressed.\"}")]
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(FIVE), Halt.Never } {
+        let mind = octo.brain.Mind.new("you are the brain", "press them all")
+        let reach = octo.legs.Reach {}
+        // Two turns to a round, three rounds at most: six turns in all, and it needs all six.
+        let out = run(Plan { turns: 2, rounds: 3 }, mut mind, mut reach)
+        assert out.answered && out.answer == "All five pressed." && out.turns == 6 && out.rounds == 3
+        // Five steps were carried out, and that is what the record counts.
+        assert out.acts == 5 && octo.body.FakeDeskCtrl.acts().len() == 5
+    }
+    // The same work with one round, as in ask mode, runs out of turns.
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(FIVE), Halt.Never } {
+        let mind = octo.brain.Mind.new("you are the brain", "press them all")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan { turns: 2 }, mut mind, mut reach)
+        assert !out.done && out.out_of_turns && out.text == "ran out of turns" && out.turns == 2 && out.rounds == 1
+    }
+    // With every round used up, the record says so.
+    provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(FIVE), Halt.Never } {
+        let mind = octo.brain.Mind.new("you are the brain", "press them all")
+        let reach = octo.legs.Reach {}
+        let out = run(Plan { turns: 1, rounds: 2 }, mut mind, mut reach)
+        assert out.out_of_turns && out.text == "ran out of turns: all 2 rounds of 1 are used up" && out.turns == 2
+    }
+}
+
+test "a round that changes nothing that stayed is the last one" {
+    // Looking is not work, and neither is a step the gate refuses.
+    let look = calls("tentacle_see", "{\"question\":\"what is here\"}")
+    let no = calls("tentacle_act", "{\"action\":\"click \\\"Erase everything\\\"\"}")
+    let looking: Vec<str> = [look.clone(), no.clone(), look.clone(), look.clone()]
+    let refused: Vec<str> = times(no, 4)
+    let scripts: Vec<Vec<str>> = [looking, refused]
+    for script in scripts {
+        provide { octo.body.Voice.Script(script), octo.body.Eyes.Memory([("a.txt", "x")]), octo.body.Grip.Fake, octo.body.Ledger.Quiet, octo.body.Vitals.Calm, octo.body.Desk.Fake(FIVE), Halt.Never } {
+            let mind = octo.brain.Mind.new("you are the brain", "tidy up")
+            let reach = octo.legs.Reach {}
+            let out = run(Plan { turns: 2, rounds: 3 }, mut mind, mut reach)
+            assert out.text == "stopped by the spine: 2 turns went by without a change that stayed, so no further round was started"
+            assert out.turns == 2 && out.rounds == 1 && out.acts == 0 && octo.body.FakeDeskCtrl.acts().len() == 0
+        }
+    }
+}

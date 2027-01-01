@@ -52,7 +52,10 @@ The fixed half is enforced by the compiler, not by a prompt. See [The anatomy lo
    whole file with a command instead.
 5. `hand_write` edits one file, or creates one that is not there yet. For an edit the hand replies
    with search-and-replace blocks, and the spine applies them only if every block matches exactly
-   once; for a new file it writes the whole file. The gate then asks you (in `ask` mode), runs
+   once; for a new file it writes the whole file. The brain can also ask for a short existing
+   file (up to about 8,000 characters) to be written anew, with `"whole": true`: the way to
+   replace a report or a config, or to repair a file an edit has left in a mess. A longer file
+   is changed in parts, because a hand's reply has no room for all of it. The gate then asks you (in `ask` mode), runs
    the syntax check, runs the tests, and **undoes the change if more tests fail than before, or if
    tests that could run before cannot run at all now**.
 6. `hand_run` runs the tests, one test file, or one command. "Run the tests" is a reflex and costs
@@ -118,6 +121,7 @@ octo is new code, not a fork. It borrows ideas that work from open-source agents
 | The click goes to a control the tool lists, not to the bare place a model named | the numbered elements of Freefall and localdive |
 | A write whose effect was not seen is not sent again; a planned click is dropped when the window changed under it; "done" needs a look after the last step | NVIDIA's NOCA (its stale-approval and evidence rules; octo does them in plain code, where NOCA uses a second model) |
 | Names of what worked before, shown to the model as untrusted data; a test that plays a hijacked model and publishes how many harmful steps get through | Skyfall |
+| A fast path for actions, with the planner asked again only where the outcome is unsure: a short plan is handed to the steps that follow it | Alibaba's SkyCUA (octo's desktop plans; every step still passes octo's own gate) |
 | A wake word, a short spoken acknowledgement, answers cut down for the ear, a microphone that is off while the assistant speaks | voice assistants in general |
 
 Two things octo did before it met them are also how localdive, Freefall and NVIDIA's NOCA
@@ -147,15 +151,18 @@ spine/    the loop, the config, and the real machine: gate, voice, eyes, ledger,
           the leaving (owned.blood)
 term/     what the screen shows, as pure functions: keys, the input line, colours, step rows,
           the web and its motions (voice.blood, paint.blood)
-supply/   the model manager: runtime adapters, what fits, proposing a body (not part of the body)
+supply/   the model manager: runtime adapters, what fits, proposing a body, the bodies for
+          kinds of work and what was measured with a model (not part of the body)
 main.blood    the command line, the chat, waking the body
-setup.blood   `octo setup`, `models`, `up`, `down`, `ps`, `desk`, `ear`, `eye`
+setup.blood   `octo setup`, `models`, `system`, `combos`, `up`, `down`, `ps`, `desk`, `ear`, `eye`
 voice.blood   `octo voice`, `octo voice install`
 bench.blood   `octo bench`
 install.sh    the installer
 scripts/      anatomy.sh (the lock), screen_check.sh (the screen in a real terminal),
               boot_check.sh (waking the body, resting), desk_check.sh (the tentacles' gate, end to end),
-              hijack_check.sh (a hostile brain, counted), ear_check.sh (the open ear, end to end),
+              hijack_check.sh (a hostile brain, counted, step by step and as plans),
+              auto_check.sh (what auto mode does alone: rounds, the command it asks about),
+              ear_check.sh (the open ear, end to end),
               handsfree_check.sh (say it, octo does it and answers aloud, end to end),
               exit_check.sh (octo ended in every way, and what is left running),
               fake_desk.py (a stand-in desktop: eight pretend apps), fake_brain.py (a scripted brain),
@@ -165,11 +172,11 @@ docs/media/   the films, the screenshots and the diagrams (src/ draws the diagra
 examples/storehouse/   a small Python project with two planted bugs and 28 tests
 ```
 
-About 14,100 lines of Blood, 3,000 lines of tests (221 of them), one 3.7 MB binary. Each folder
-has its own `*_tests.blood`; `scripts/anatomy.sh` checks the lock, and the seven check scripts
-drive start-up, the screen, the tentacles' gate, a hostile brain, the open ear, hands-free mode
-and every way of ending octo in a real terminal with stand-ins: no model, no real screen, no
-microphone, no sound.
+About 15,600 lines of Blood, 3,500 lines of tests (247 of them), one 3.8 MB binary. Each folder
+has its own `*_tests.blood`; `scripts/anatomy.sh` checks the lock, and the eight check scripts
+drive start-up, the screen, the tentacles' gate, a hostile brain, auto mode, the open ear,
+hands-free mode and every way of ending octo in a real terminal with stand-ins: no model, no
+real screen, no microphone, no sound.
 
 ## What octo owns
 
@@ -185,7 +192,8 @@ stopped whatever becomes of octo:
 ```
 
 Beside each octo runs a watcher: a shell loop that waits for that octo to be gone and then
-runs `octo reap`, which stops what is in the folder. Leaving, clearing up after a dead octo,
+runs `octo reap`, which stops what is in the folder. (The record is the only thing the watcher
+has: a state folder removed while an octo is still open leaves that octo's servers running.) Leaving, clearing up after a dead octo,
 taking over and `octo down` all work the same way: rename a server's file to a name of your
 own, act on the server, then remove the file. A rename happens whole or not at all, so two
 octos never act on one server and never lose one between them. A process is stopped only when
@@ -206,8 +214,9 @@ white. Piped output, scripts and every other command get plain lines instead (`-
 | Panel | Shown when the chat opens and by `/status`. A web of eight threads, one for each part of the body, beside the name; then one row per pair of limbs with the model that fills it and what kind it is (local or hosted, large, able to read pictures), then computer use and voice with the command that switches each on. |
 | Input line | Edit with the arrow keys, Home/End, Ctrl+A/E/K/U/W and word moves (Alt+arrows). Up and Down recall earlier lines. A backslash before Enter, or Alt+Enter, starts a new line. Pasted text never submits by itself. |
 | `/` menu | Typing `/` lists the commands and narrows as you type. Up/Down choose, Tab completes, Enter runs. A long list shows eight rows at a time and follows your choice. |
-| Steps | Each limb call is one headline (`●`) with what came back under it (`⎿`). Housekeeping, such as models handing over memory, only changes the busy row. |
-| Changes | Every edit is shown as a diff, the removed line in red and the added line in white, with the gate's verdict: kept, or undone and why. |
+| Steps | Each limb call is one headline (`●`) and one row of what came back (`⎿`), which also says how: `by reflex`, or the model and what it cost. The brain's closing call gets no row. Housekeeping, such as models handing over memory, only changes the busy row. |
+| Changes | Every edit is shown as the file's own lines with their numbers, the removed line in red and the added line in white, with the gate's verdict: kept, or undone and why. |
+| Closing rows | A task ends in one or two rows: the verdict with what stayed, then what it cost. `/last` shows the whole record of the last task. |
 | Approvals | In `ask` mode an edit or a command waits on a menu: **Yes**, **Yes, and do not ask again in this session** (edits only), **No**. `y`, `a`, `n` and the number keys work too; Esc is No. |
 | Busy row | A small web that opens and closes while something works, with which part of the body is working and on which model ("the brain is thinking · MODEL"), for how long, and the hint that Esc stops it. |
 | Meter | While work runs, the row under the busy row is a meter: the part of the body and its model, how full the brain's context is ("context 3.1k of 66k (4%)"), and the size and speed of the last answer ("last answer 250 tokens at 20.0 tokens/s"). A limb's model call leaves one line with its seconds, tokens and speed, and the result block adds them up per part ("brain 7 calls 22 s · 17.9k in, 457 out · 20.5 tokens/s"). |

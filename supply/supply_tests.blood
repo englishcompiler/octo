@@ -122,3 +122,140 @@ test "what octo offers a machine with nothing on it" {
     assert linux.kind == "fermion"
     assert best_offer(Machine { os: "macos", ram_mb: 4096 }) is .None
 }
+
+test "the machine told in rows, and the room it has for models" {
+    let m = Machine { os: "macos", arch: "arm64", ram_mb: 16384, disk_free_mb: 200_000, chip: "Apple M5", cores: 10, fast_cores: 4, system: "macOS 26.6", free_percent: 60, swap_mb: 0, power: "battery", charge: 78 }
+    assert room_mb(m, 15) == 7372 && room_mb(Machine { ram_mb: 16384, free_percent: 12 }, 15) == 0
+    let rows = machine_rows(m, 15)
+    assert rows.len() == 5
+    assert rows[0] == "machine    Apple M5 (arm64) · 10 cores (4 fast, 6 efficient) · macOS 26.6"
+    assert rows[1] == "memory     16 GB, shared with the graphics chip · 60% free now"
+    assert rows[2] == "disk       195 GB free"
+    assert rows[3] == "power      on battery, 78% (large models drain it quickly)"
+    assert rows[4] == "room       about 7.1 GB of model now (octo keeps 15% of memory free)"
+    // A machine that says little still gets rows, and one at the floor is told what makes room.
+    let bare = machine_rows(Machine { os: "linux", arch: "x86_64", ram_mb: 32768, disk_free_mb: 4096, free_percent: 10, swap_mb: 2048 }, 15)
+    assert bare.len() == 4 && bare[0] == "machine    x86_64 · linux" && bare[1] == "memory     32 GB · 10% free now · 2.0 GB of swap in use"
+    assert bare[3].starts_with("room       none right now")
+}
+
+test "where the power comes from, read from the system's own words" {
+    let mac = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t78%; discharging; 7:05 remaining present: true"
+    assert power_of(mac) == "battery" && charge_of(mac) == 78
+    let plugged = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true"
+    assert power_of(plugged) == "mains" && charge_of(plugged) == 100
+    assert power_of("Discharging\n64") == "battery" && charge_of("Discharging\n64") == 64
+    assert power_of("") == "" && charge_of("") == 0
+}
+
+test "a weights file in octo's own folder is a model llama.cpp can serve" {
+    let f = file_found("7335232\t/home/me/.local/share/octo/models/MiniCPM5-15B-A2.5B-Q3_K_M.gguf") ?? Found { kind: "", id: "" }
+    assert f.kind == "llamacpp" && f.id == "MiniCPM5-15B-A2.5B-Q3_K_M" && f.size_mb == 7163 && f.path.ends_with("/models/MiniCPM5-15B-A2.5B-Q3_K_M.gguf")
+    assert file_found("600000\t/x/mmproj-model-f16.gguf") is .None && file_found("12\t/x/notes.txt") is .None && file_found("nothing") is .None
+    assert program("llamacpp") == "llama-server" && default_port("llamacpp") == 8002 && request_id("llamacpp", f.id) == "minicpm5-15b-a2-5b-q3-k-m"
+    let line = start_of(f, 8002)
+    assert line.starts_with("llama-server -m '/home/me/.local/share/octo/models/MiniCPM5-15B-A2.5B-Q3_K_M.gguf' --alias minicpm5-15b-a2-5b-q3-k-m --host 127.0.0.1 --port 8002 -c 32768 ")
+    // The family's own sampling comes with it; a family octo has not run gets none.
+    assert line.ends_with(" --min-p 0 --temp 1.0 --top-p 0.95 --reasoning-budget 2048")
+    assert family_flags("Some-Other-Model-Q4") == "" && !start_of(Found { kind: "llamacpp", id: "Some-Other-Model-Q4", path: "/m/x.gguf" }, 8002).contains("--temp")
+    // A model that is not on disk is started by its name, and every other runtime as before.
+    assert start_of(Found { kind: "llamacpp", id: "org/Repo-GGUF:Q4_K_M", on_disk: false }, 8002).contains(" -hf org/Repo-GGUF:Q4_K_M ")
+    assert start_of(Found { kind: "fermion", id: "neutrino-2" }, 8001) == start_line("fermion", "neutrino-2", 8001)
+    assert install_line("llamacpp", "macos") == "brew install llama.cpp"
+}
+
+test "the bodies a laptop can run, one per kind of work" {
+    let m = laptop()
+    let list = combos(m, shelf(), 1017, "")
+    let names: Vec<str> = []
+    for c in list { names.push(c.name.clone()) }
+    assert std.text.join(names, ",") == "steady,solo,desktop,light"
+    let steady = combo_named(list, "steady") ?? Combo { name: "" }
+    let sb = steady.body.brain ?? Found { kind: "", id: "" }
+    let sh = steady.body.hands ?? Found { kind: "", id: "" }
+    let sl = steady.body.legs ?? Found { kind: "", id: "" }
+    // The brain is the model that passed most of the suite; the two large models take turns.
+    assert sb.id == "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL" && sh.id == "neutrino-2" && sl.kind == "apfel"
+    assert steady.turns && steady.peak_mb == 11046
+    let solo = combo_named(list, "solo") ?? Combo { name: "" }
+    let oh = solo.body.hands ?? Found { kind: "", id: "" }
+    assert oh.id == sb.id && !solo.turns && solo.peak_mb == 11046
+    let desk = combo_named(list, "desktop") ?? Combo { name: "" }
+    let db = desk.body.brain ?? Found { kind: "", id: "" }
+    assert desk.eye && db.id == sb.id && desk.peak_mb == 11046 + 1169 && desk.body.legs is .None
+    let light = combo_named(list, "light") ?? Combo { name: "" }
+    let lb = light.body.brain ?? Found { kind: "", id: "" }
+    assert lb.id == "neutrino-2" && light.peak_mb == 6333
+    // Without the eye there is no body for the desktop, and with one model there are no turns to take.
+    assert combo_named(combos(m, shelf(), 0, ""), "desktop") is .None
+    let one = combos(m, [Found { kind: "llamacpp", id: "MiniCPM5-15B-A2.5B-Q3_K_M", size_mb: 7163, path: "/m/a.gguf" }], 0, "")
+    assert one.len() == 1 && one[0].name == "solo"
+    assert combos(m, [], 1017, "").len() == 0
+    assert combo_named(list, "nope") is .None
+}
+
+test "which body is suggested, and how one is told to a person" {
+    let m = Machine { os: "macos", arch: "arm64", ram_mb: 16384, disk_free_mb: 200_000, free_percent: 70 }
+    let list = combos(m, shelf(), 1017, "")
+    assert suggested(list, false) == "solo" && suggested(list, true) == "desktop"
+    assert suggested(combos(m, shelf(), 0, ""), true) == "solo" && suggested([], false) == ""
+    let solo = combo_named(list, "solo") ?? Combo { name: "" }
+    let rows = combo_rows(m, solo, 15)
+    assert rows.len() == 7
+    assert rows[0] == "solo: most work: code, questions, everyday use"
+    assert rows[1] == "  brain   Inkling-2-Mini-GGUF:UD-Q2_K_XL"
+    // What this project measured with that model as the brain.
+    assert rows[2] == "  seen    13 of 13 tasks of octo's suite · writes at 45 tokens/s · every task, as the only model in the body"
+    assert rows[3] == "  hands   the same model"
+    assert rows[4] == "  legs    apple-foundationmodel"
+    // 70% free with 15% kept: room for 9011 MB, and this body holds 11046.
+    assert rows[5] == "  memory  about 10.7 GB at once · more than the room there is now (8.7 GB): close an app, or /rest first"
+    // Close to the room there is, a body is tight, not refused: 79% free leaves 10485 MB.
+    let roomy = Machine { os: "macos", arch: "arm64", ram_mb: 16384, disk_free_mb: 200_000, free_percent: 79 }
+    assert combo_rows(roomy, solo, 15)[5] == "  memory  about 10.7 GB at once · about all the room there is now (10.2 GB): it will be tight"
+    // A model nothing was measured with has no such row.
+    let light = combo_named(list, "light") ?? Combo { name: "" }
+    let lrows = combo_rows(m, light, 15)
+    assert lrows.len() == 6 && lrows[3] == "  legs    by reflex (no model)"
+    assert lrows[4] == "  memory  about 6.1 GB at once · fits the room there is now"
+    // A model that ran and was too slow is told so, and any other brain goes before it.
+    assert known_text(known_for("oracomputing/Muse-Glimmer-1.5-30B-Ora-2.5bpw") ?? Known { family: "" }) == "writes at 9 tokens/s · loads in 16 GB, and is too slow to work with there"
+    let two = combos(m, [Found { kind: "llamacpp", id: "Muse-Glimmer-1.5-30B-Ora-2.5bpw", size_mb: 8468, path: "/m/g.gguf" }, Found { kind: "llamacpp", id: "Some-Model-Q4", size_mb: 4000, path: "/m/s.gguf" }], 0, "")
+    let tb = (combo_named(two, "solo") ?? Combo { name: "" }).body.brain ?? Found { kind: "", id: "" }
+    assert tb.id == "Some-Model-Q4"
+    let why = combo_why(solo)
+    assert why.len() == 3 && why[0].starts_with("brain: unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL (splash, 8.5 GB): the \"solo\" body") && why[2].starts_with("legs: apple-foundationmodel (apfel)")
+}
+
+test "a body's slots and models as config text, with or without the permissions" {
+    let m = laptop()
+    let list = combos(m, [Found { kind: "llamacpp", id: "MiniCPM5-15B-A2.5B-Q3_K_M", size_mb: 7163, path: "/m/a.gguf" }, Found { kind: "apfel", id: "apple-foundationmodel", context: 4096 }], 0, "")
+    let solo = combo_named(list, "solo") ?? Combo { name: "" }
+    let text = render_body(m, solo.body)
+    assert text.starts_with("[body]\nbrain      = \"minicpm5-15b-a2-5b-q3-k-m\"\nhand_write = \"minicpm5-15b-a2-5b-q3-k-m\"") && !text.contains("[permissions]")
+    assert text.contains("\n[models.minicpm5-15b-a2-5b-q3-k-m]\nurl = \"http://127.0.0.1:8002/v1\"\nmodel = \"minicpm5-15b-a2-5b-q3-k-m\"\nheavy = true\nstart = \"llama-server -m '/m/a.gguf' --alias minicpm5-15b-a2-5b-q3-k-m ")
+    assert text.contains("leg_find   = \"apfel\"")
+    let whole = render(m, solo.body, "ask")
+    assert whole.starts_with("# Written by `octo setup`.") && whole.contains(text) && whole.ends_with("[permissions]\nmode = \"ask\"   # read-only | ask | auto\n")
+    assert render_body(m, Body {}) == "" && render(m, Body {}, "ask") == ""
+}
+
+test "between equally good brains the one in use stays, and a second build of the brain is no second model" {
+    let m = laptop()
+    let own = Found { kind: "splash", id: "someone/Inkling-2-Mini-Other-GGUF:IQ2_M", size_mb: 8300 }
+    let two: Vec<Found> = [Found { kind: "splash", id: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", size_mb: 8700 }, own.clone()]
+    // With nothing in use the larger of two equals is the brain.
+    let free = (combo_named(combos(m, two, 0, ""), "solo") ?? Combo { name: "" }).body.brain ?? Found { kind: "", id: "" }
+    assert free.id == "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL"
+    // The one the config names stays, by its id or by the name it is asked for under.
+    for name in [own.id.clone(), request_id(own.kind, own.id)] {
+        let kept = (combo_named(combos(m, two, 0, name), "solo") ?? Combo { name: "" }).body.brain ?? Found { kind: "", id: "" }
+        assert kept.id == own.id
+    }
+    // Two builds of one model do not make a body of two models.
+    assert combo_named(combos(m, two, 0, ""), "steady") is .None
+    // A model that passed more of the suite still goes first, whatever is in use.
+    let other: Vec<Found> = [two[0].clone(), Found { kind: "llamacpp", id: "Some-Model-Q4", size_mb: 4000, path: "/m/s.gguf" }]
+    let top = (combo_named(combos(m, other, 0, "Some-Model-Q4"), "solo") ?? Combo { name: "" }).body.brain ?? Found { kind: "", id: "" }
+    assert top.id == "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL"
+}
